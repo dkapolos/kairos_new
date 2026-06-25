@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment / secrets
+.env
+
+# Trained models & generated outputs
+outputs/*.pt
+outputs/*.json
+outputs/*.png
+outputs/pilot_kit/
+
+# Data files (do NOT commit licensed/large data)
+kairos/data/*.xlsx
+kairos/data/*.csv
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+.pytest_cache/

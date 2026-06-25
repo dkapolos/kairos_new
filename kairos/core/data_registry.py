@@ -1,0 +1,34 @@
+"""Registry of every data source KAIROS uses — transparency as a feature.
+
+A client deciding whether to trust an answer should see exactly what feeds it.
+"""
+SOURCES = [
+    {"name": "EU KLEMS national accounts", "provider": "local workbook",
+     "feeds": "core panel (VA, employment, CPI, ECI, GFCF), 94 analyzable variables",
+     "frequency": "annual 1995-2021"},
+    {"name": "EU KLEMS capital accounts", "provider": "local workbook",
+     "feeds": "investment & capital stock by asset (R&D, IT, software…)",
+     "frequency": "annual"},
+    {"name": "Eurostat STS (sector activity)", "provider": "Eurostat API",
+     "feeds": "nowcast 'activity' per sector", "frequency": "monthly, live"},
+    {"name": "Eurostat namq_10_a10", "provider": "Eurostat API",
+     "feeds": "quarterly resilience / recovery (5 crises)", "frequency": "quarterly, live"},
+    {"name": "Eurostat UNE_RT_M unemployment", "provider": "Eurostat API",
+     "feeds": "nowcast crisis signal (inverted)", "frequency": "monthly, live"},
+    {"name": "Google Trends", "provider": "pytrends",
+     "feeds": "nowcast demand/attention signal", "frequency": "monthly, live"},
+    {"name": "GDELT news tone", "provider": "GDELT API",
+     "feeds": "nowcast sentiment signal", "frequency": "monthly, live"},
+    {"name": "ECB yield curve", "provider": "ECB SDW",
+     "feeds": "leading indicator (validated: +1.16 SD pre-crisis)", "frequency": "monthly, live"},
+    {"name": "OECD CLI", "provider": "OECD API",
+     "feeds": "leading-indicator diagnostic", "frequency": "monthly, live"},
+    {"name": "World Bank WGI", "provider": "World Bank API",
+     "feeds": "governance vs resilience tests", "frequency": "annual, live"},
+    {"name": "World Bank GDP per capita (PPP)", "provider": "World Bank API",
+     "feeds": "convergence test", "frequency": "annual, live"},
+]
+
+
+def registry_text() -> str:
+    return " · ".join(f"{s['name']} ({s['frequency']}) → {s['feeds']}" for s in SOURCES)

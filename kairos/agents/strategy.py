@@ -1,0 +1,80 @@
+"""Real Options (Agent 8) and static Game Theory (Agent 9)."""
+from __future__ import annotations
+import numpy as np
+from itertools import product
+
+from ..core.state import KairosState
+
+
+def _log(s, m): s.setdefault("log", []).append(m)
+
+
+# --- Agent 8: Real Options via a small binomial lattice ---
+def _binomial_option(S0, K, sigma, r=0.03, T=1.0, steps=12, kind="expand"):
+    dt = T / steps
+    u = np.exp(sigma * np.sqrt(dt))
+    d = 1 / u
+    p = (np.exp(r * dt) - d) / (u - d)
+    p = min(max(p, 0.01), 0.99)
+    # terminal underlying values
+    ST = np.array([S0 * (u ** j) * (d ** (steps - j)) for j in range(steps + 1)])
+    if kind == "expand":
+        payoff = np.maximum(ST - K, 0)
+    else:  # abandon (put-like)
+        payoff = np.maximum(K - ST, 0)
+    # backward induction
+    disc = np.exp(-r * dt)
+    v = payoff
+    for _ in range(steps):
+        v = disc * (p * v[1:] + (1 - p) * v[:-1])
+    return float(v[0])
+
+
+def agent_real_options(s: KairosState) -> KairosState:
+    p = s["panel"]
+    fc = s["forecast"]["annual_growth"]
+    res = {}
+    for _, row in p.iterrows():
+        c = row["country"]
+        S0 = max(0.5, 1 + fc[c] * 5)            # value scaled by forecast
+        sigma = 0.25 + 0.4 * s["nowcast"]["crisis_prob"][c]  # vol rises in crisis
+        expand = _binomial_option(S0, 1.0, sigma, kind="expand")
+        abandon = _binomial_option(S0, 1.0, sigma, kind="abandon")
+        res[c] = {"expand_value": round(expand, 3),
+                  "abandon_value": round(abandon, 3),
+                  "sigma": round(sigma, 3)}
+    s["real_options"] = res
+    top = max(res, key=lambda c: res[c]["expand_value"])
+    _log(s, f"[Agent 8] Real options priced; highest expand value: {top}")
+    return s
+
+
+# --- Agent 9: static Nash equilibrium for a small entry/capacity game ---
+def agent_game_theory(s: KairosState) -> KairosState:
+    # 2-player, 3-action game (EXPAND, HOLD, EXIT) with payoffs shaped by crisis
+    crisis = float(np.mean(list(s["nowcast"]["crisis_prob"].values())))
+    actions = ["EXPAND", "HOLD", "EXIT"]
+    # base payoff matrix for player 1 (symmetric game)
+    base = {
+        ("EXPAND", "EXPAND"): (1, 1), ("EXPAND", "HOLD"): (3, 0), ("EXPAND", "EXIT"): (4, -1),
+        ("HOLD", "EXPAND"): (0, 3), ("HOLD", "HOLD"): (2, 2), ("HOLD", "EXIT"): (3, 0),
+        ("EXIT", "EXPAND"): (-1, 4), ("EXIT", "HOLD"): (0, 3), ("EXIT", "EXIT"): (1, 1),
+    }
+    # crisis penalizes EXPAND
+    def adj(a1, a2):
+        u1, u2 = base[(a1, a2)]
+        if a1 == "EXPAND": u1 -= 4 * crisis
+        if a2 == "EXPAND": u2 -= 4 * crisis
+        return u1, u2
+
+    # find pure-strategy Nash equilibria
+    nash = []
+    for a1, a2 in product(actions, repeat=2):
+        u1, u2 = adj(a1, a2)
+        best1 = all(adj(a1, a2)[0] >= adj(x, a2)[0] for x in actions)
+        best2 = all(adj(a1, a2)[1] >= adj(a1, y)[1] for y in actions)
+        if best1 and best2:
+            nash.append({"profile": (a1, a2), "payoff": (round(u1, 2), round(u2, 2))})
+    s["game_theory"] = {"crisis_level": round(crisis, 3), "nash_equilibria": nash}
+    _log(s, f"[Agent 9] Static Nash equilibria: {[n['profile'] for n in nash]}")
+    return s

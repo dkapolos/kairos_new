@@ -1,0 +1,392 @@
+import React, { useState, useRef, useEffect, useCallback } from "react";
+import {
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
+} from "recharts";
+
+/**
+ * KAIROS — chat UI
+ * Connects to the FastAPI backend (kairos/api.py):
+ *   GET  {API}/sectors   -> [{code, name}]
+ *   POST {API}/ask       -> {skill_id, routed_to, text, table, chart}
+ *
+ * Set the backend URL here (or via window.KAIROS_API).
+ */
+const API =
+  (typeof window !== "undefined" && window.KAIROS_API) ||
+  "http://localhost:8000";
+
+const PALETTE = {
+  ink: "#0E1A1B",        // near-black teal-navy (background)
+  panel: "#12252622",    // translucent panel
+  surface: "#0F2122",    // raised surface
+  line: "#1E3A3B",       // hairline
+  teal: "#2FB8A0",       // primary accent (signal green-teal)
+  tealDim: "#1C6B5E",
+  gold: "#C9A24B",       // secondary accent (sparingly)
+  text: "#E8EFEC",       // primary text
+  soft: "#8AA3A0",       // muted text
+  warn: "#D98A5B",       // caution
+};
+
+const STARTERS = [
+  "Where should I invest in IT services?",
+  "Is there a crisis signal in manufacturing?",
+  "Do institutions explain crisis resilience?",
+  "Show me a full analysis of sector M",
+];
+
+function useSectors() {
+  const [sectors, setSectors] = useState([]);
+  useEffect(() => {
+    fetch(`${API}/sectors`)
+      .then((r) => r.json())
+      .then((d) => Array.isArray(d) && setSectors(d))
+      .catch(() => setSectors([]));
+  }, []);
+  return sectors;
+}
+
+function SignalMark({ size = 26 }) {
+  // tiny oscilloscope-style signature glyph
+  return (
+    <svg width={size} height={size} viewBox="0 0 26 26" fill="none" aria-hidden>
+      <rect x="1" y="1" width="24" height="24" rx="5" stroke={PALETTE.teal} strokeWidth="1.2" opacity="0.5" />
+      <path d="M3 16 L8 16 L10 7 L13 19 L16 11 L18 16 L23 16"
+        stroke={PALETTE.teal} strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function DataTable({ table }) {
+  if (!table || !table.columns) return null;
+  const fmt = (v) =>
+    typeof v === "number"
+      ? Number.isInteger(v) ? v : v.toFixed(Math.abs(v) < 1 ? 3 : 2)
+      : v === null || v === undefined ? "—" : String(v);
+  return (
+    <div className="kx-tablewrap">
+      <table className="kx-table">
+        <thead>
+          <tr>{table.columns.map((c, i) => <th key={i}>{c}</th>)}</tr>
+        </thead>
+        <tbody>
+          {table.rows.slice(0, 24).map((row, ri) => (
+            <tr key={ri}>{row.map((v, ci) => <td key={ci}>{fmt(v)}</td>)}</tr>
+          ))}
+        </tbody>
+      </table>
+      {table.rows.length > 24 && (
+        <div className="kx-tablenote">+{table.rows.length - 24} more rows</div>
+      )}
+    </div>
+  );
+}
+
+function ChartView({ chart }) {
+  if (!chart || !chart.data || !chart.data.length) return null;
+  const { x, y, data } = chart;
+  const vals = data.map((d) => d[y]).filter((v) => typeof v === "number");
+  const max = Math.max(...vals, 0), min = Math.min(...vals, 0);
+  return (
+    <div className="kx-chart">
+      <ResponsiveContainer width="100%" height={Math.min(40 + data.length * 22, 360)}>
+        <BarChart data={data} layout="vertical" margin={{ top: 4, right: 18, bottom: 4, left: 8 }}>
+          <CartesianGrid horizontal={false} stroke={PALETTE.line} />
+          <XAxis type="number" domain={[Math.min(min, 0), max]} tick={{ fill: PALETTE.soft, fontSize: 11 }}
+            stroke={PALETTE.line} />
+          <YAxis type="category" dataKey={x} width={64} tick={{ fill: PALETTE.soft, fontSize: 11 }}
+            stroke={PALETTE.line} />
+          <Tooltip
+            cursor={{ fill: "#ffffff08" }}
+            contentStyle={{ background: PALETTE.surface, border: `1px solid ${PALETTE.line}`,
+              borderRadius: 8, color: PALETTE.text, fontSize: 12 }}
+            labelStyle={{ color: PALETTE.soft }} />
+          <Bar dataKey={y} radius={[0, 3, 3, 0]}>
+            {data.map((d, i) => (
+              <Cell key={i} fill={d[y] < 0 ? PALETTE.warn : PALETTE.teal} />
+            ))}
+          </Bar>
+        </BarChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function Message({ m }) {
+  const isUser = m.role === "user";
+  return (
+    <div className={`kx-msgrow ${isUser ? "user" : "bot"}`}>
+      <div className="kx-msg">
+        {!isUser && m.routed_to && (
+          <div className="kx-badge">routed · {m.routed_to}</div>
+        )}
+        {m.text && <div className="kx-text">{m.text}</div>}
+        {m.chart && <ChartView chart={m.chart} />}
+        {m.table && <DataTable table={m.table} />}
+        {m.error && <div className="kx-error">{m.error}</div>}
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  const sectors = useSectors();
+  const [sector, setSector] = useState("M");
+  const [quarter, setQuarter] = useState("2022Q1");
+  const [live, setLive] = useState(true);
+  const [advanced, setAdvanced] = useState(false);
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const scrollRef = useRef(null);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+  }, [messages, busy]);
+
+  const send = useCallback(async (text) => {
+    const q = (text ?? input).trim();
+    if (!q || busy) return;
+    setInput("");
+    setMessages((m) => [...m, { role: "user", text: q }]);
+    setBusy(true);
+    try {
+      const res = await fetch(`${API}/ask`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: q, sector, quarter }),
+      });
+      if (!res.ok) throw new Error(`Server responded ${res.status}`);
+      const d = await res.json();
+      setMessages((m) => [...m, {
+        role: "bot", text: d.text, table: d.table, chart: d.chart,
+        routed_to: d.routed_to, error: d.error,
+      }]);
+    } catch (e) {
+      setMessages((m) => [...m, {
+        role: "bot",
+        error: `Couldn't reach the KAIROS engine at ${API}. Make sure the API is running (uvicorn kairos.api:app --port 8000).`,
+      }]);
+    } finally {
+      setBusy(false);
+    }
+  }, [input, busy, sector, quarter]);
+
+  const onKey = (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+  };
+
+  return (
+    <div className="kx-root">
+      <style>{CSS}</style>
+
+      {/* Sidebar */}
+      <aside className="kx-side">
+        <div className="kx-brand">
+          <SignalMark />
+          <div>
+            <div className="kx-wordmark">KAIROS</div>
+            <div className="kx-tagline">EU strategic foresight</div>
+          </div>
+        </div>
+
+        <label className="kx-field">
+          <span>Sector</span>
+          <select value={sector} onChange={(e) => setSector(e.target.value)}>
+            {(sectors.length ? sectors : [{ code: "M", name: "Professional & technical" }])
+              .map((s) => <option key={s.code} value={s.code}>{s.code} — {s.name}</option>)}
+          </select>
+        </label>
+
+        <label className="kx-toggle">
+          <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} />
+          <span>Live data</span>
+        </label>
+
+        <button className="kx-advbtn" onClick={() => setAdvanced((a) => !a)}>
+          {advanced ? "▾" : "▸"} Advanced
+        </button>
+        {advanced && (
+          <label className="kx-field">
+            <span>Reference quarter</span>
+            <input value={quarter} onChange={(e) => setQuarter(e.target.value)} placeholder="2022Q1" />
+            <small>Only affects point-in-time nowcast questions.</small>
+          </label>
+        )}
+
+        <div className="kx-side-foot">
+          Decision-support analysis,<br />not investment advice.
+        </div>
+      </aside>
+
+      {/* Main */}
+      <main className="kx-main">
+        <div className="kx-thread" ref={scrollRef}>
+          {messages.length === 0 && (
+            <div className="kx-welcome">
+              <SignalMark size={40} />
+              <h1>What should we analyse?</h1>
+              <p>Ask about any EU sector or country — forecasts, crisis risk,
+                resilience, competition, valuation. Answers come with their numbers
+                and their uncertainty.</p>
+              <div className="kx-chips">
+                {STARTERS.map((s) => (
+                  <button key={s} className="kx-chip" onClick={() => send(s)}>{s}</button>
+                ))}
+              </div>
+            </div>
+          )}
+          {messages.map((m, i) => <Message key={i} m={m} />)}
+          {busy && (
+            <div className="kx-msgrow bot">
+              <div className="kx-msg kx-thinking">
+                <span /> <span /> <span />
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="kx-composer">
+          <textarea
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={onKey}
+            rows={1}
+            placeholder="Ask about a sector or country…  (English & Greek supported)"
+          />
+          <button className="kx-send" onClick={() => send()} disabled={busy || !input.trim()}>
+            Analyse
+          </button>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+const CSS = `
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+.kx-root {
+  display: grid; grid-template-columns: 270px 1fr; height: 100vh; width: 100%;
+  background:
+    radial-gradient(1200px 600px at 80% -10%, #15302d 0%, transparent 60%),
+    ${PALETTE.ink};
+  color: ${PALETTE.text};
+  font-family: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --serif: 'Newsreader', 'Iowan Old Style', Georgia, serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+}
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=JetBrains+Mono:wght@400;500&display=swap');
+
+/* Sidebar */
+.kx-side {
+  border-right: 1px solid ${PALETTE.line};
+  padding: 22px 18px; display: flex; flex-direction: column; gap: 18px;
+  background: linear-gradient(180deg, #0f201f 0%, transparent 100%);
+}
+.kx-brand { display: flex; align-items: center; gap: 11px; }
+.kx-wordmark { font-family: var(--serif); font-size: 21px; font-weight: 600; letter-spacing: .04em; }
+.kx-tagline { font-size: 11px; color: ${PALETTE.soft}; letter-spacing: .02em; margin-top: 1px; }
+.kx-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: ${PALETTE.soft}; }
+.kx-field span { text-transform: uppercase; letter-spacing: .12em; font-size: 10px; font-family: var(--mono); }
+.kx-field select, .kx-field input {
+  background: ${PALETTE.surface}; border: 1px solid ${PALETTE.line}; color: ${PALETTE.text};
+  border-radius: 8px; padding: 9px 10px; font-size: 13px; font-family: inherit; outline: none;
+}
+.kx-field select:focus, .kx-field input:focus { border-color: ${PALETTE.teal}; }
+.kx-field small { color: ${PALETTE.soft}; font-size: 11px; line-height: 1.4; }
+.kx-toggle { display: flex; align-items: center; gap: 9px; font-size: 13px; cursor: pointer; color: ${PALETTE.text}; }
+.kx-toggle input { accent-color: ${PALETTE.teal}; width: 15px; height: 15px; }
+.kx-advbtn {
+  background: none; border: none; color: ${PALETTE.soft}; text-align: left; cursor: pointer;
+  font-family: var(--mono); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; padding: 0;
+}
+.kx-advbtn:hover { color: ${PALETTE.teal}; }
+.kx-side-foot {
+  margin-top: auto; font-size: 11px; color: ${PALETTE.soft}; line-height: 1.5;
+  border-top: 1px solid ${PALETTE.line}; padding-top: 14px; font-style: italic;
+}
+
+/* Main */
+.kx-main { display: flex; flex-direction: column; min-width: 0; }
+.kx-thread { flex: 1; overflow-y: auto; padding: 30px 8% 12px; scroll-behavior: smooth; }
+.kx-thread::-webkit-scrollbar { width: 9px; }
+.kx-thread::-webkit-scrollbar-thumb { background: ${PALETTE.line}; border-radius: 9px; }
+
+.kx-welcome { max-width: 560px; margin: 9vh auto 0; text-align: center; }
+.kx-welcome h1 { font-family: var(--serif); font-weight: 600; font-size: 30px; margin: 18px 0 10px; letter-spacing: -.01em; }
+.kx-welcome p { color: ${PALETTE.soft}; line-height: 1.6; font-size: 14px; margin: 0 auto 26px; max-width: 460px; }
+.kx-chips { display: flex; flex-wrap: wrap; gap: 9px; justify-content: center; }
+.kx-chip {
+  background: ${PALETTE.surface}; border: 1px solid ${PALETTE.line}; color: ${PALETTE.text};
+  padding: 9px 14px; border-radius: 20px; font-size: 12.5px; cursor: pointer; transition: .16s;
+  font-family: inherit;
+}
+.kx-chip:hover { border-color: ${PALETTE.teal}; color: ${PALETTE.teal}; transform: translateY(-1px); }
+
+.kx-msgrow { display: flex; margin: 16px 0; }
+.kx-msgrow.user { justify-content: flex-end; }
+.kx-msg { max-width: 76%; }
+.kx-msgrow.user .kx-msg {
+  background: ${PALETTE.tealDim}; color: #fff; padding: 11px 15px; border-radius: 14px 14px 4px 14px;
+  font-size: 14px; line-height: 1.5;
+}
+.kx-msgrow.bot .kx-msg {
+  background: ${PALETTE.surface}; border: 1px solid ${PALETTE.line};
+  padding: 14px 16px; border-radius: 14px 14px 14px 4px;
+}
+.kx-badge {
+  font-family: var(--mono); font-size: 10px; letter-spacing: .06em; color: ${PALETTE.teal};
+  text-transform: lowercase; margin-bottom: 8px; opacity: .85;
+}
+.kx-text { font-size: 14px; line-height: 1.62; white-space: pre-wrap; }
+.kx-error { color: ${PALETTE.warn}; font-size: 13px; line-height: 1.5; }
+
+.kx-tablewrap { margin-top: 12px; overflow-x: auto; border: 1px solid ${PALETTE.line}; border-radius: 8px; }
+.kx-table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11.5px; }
+.kx-table th {
+  text-align: left; padding: 8px 11px; background: #0c1c1c; color: ${PALETTE.soft};
+  text-transform: uppercase; letter-spacing: .06em; font-size: 10px; font-weight: 500;
+  border-bottom: 1px solid ${PALETTE.line}; white-space: nowrap;
+}
+.kx-table td { padding: 7px 11px; border-bottom: 1px solid #142b2b; color: ${PALETTE.text}; white-space: nowrap; }
+.kx-table tr:last-child td { border-bottom: none; }
+.kx-table tr:hover td { background: #ffffff05; }
+.kx-tablenote { padding: 7px 11px; font-size: 11px; color: ${PALETTE.soft}; font-family: var(--mono); }
+.kx-chart { margin-top: 12px; }
+
+.kx-thinking { display: inline-flex; gap: 5px; align-items: center; }
+.kx-thinking span {
+  width: 6px; height: 6px; border-radius: 50%; background: ${PALETTE.teal};
+  animation: kxb 1.2s infinite ease-in-out;
+}
+.kx-thinking span:nth-child(2) { animation-delay: .2s; }
+.kx-thinking span:nth-child(3) { animation-delay: .4s; }
+@keyframes kxb { 0%, 60%, 100% { opacity: .25; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
+
+.kx-composer {
+  display: flex; gap: 10px; align-items: flex-end; padding: 14px 8% 22px;
+  border-top: 1px solid ${PALETTE.line}; background: linear-gradient(0deg, ${PALETTE.ink}, transparent);
+}
+.kx-composer textarea {
+  flex: 1; resize: none; background: ${PALETTE.surface}; border: 1px solid ${PALETTE.line};
+  color: ${PALETTE.text}; border-radius: 12px; padding: 13px 15px; font-size: 14px; font-family: inherit;
+  line-height: 1.5; max-height: 160px; outline: none;
+}
+.kx-composer textarea:focus { border-color: ${PALETTE.teal}; }
+.kx-send {
+  background: ${PALETTE.teal}; color: #06201c; border: none; border-radius: 12px;
+  padding: 13px 22px; font-size: 14px; font-weight: 600; cursor: pointer; font-family: inherit;
+  transition: .16s; white-space: nowrap;
+}
+.kx-send:hover:not(:disabled) { background: #3ed0b6; }
+.kx-send:disabled { opacity: .4; cursor: not-allowed; }
+
+@media (max-width: 760px) {
+  .kx-root { grid-template-columns: 1fr; }
+  .kx-side { display: none; }
+  .kx-thread { padding: 22px 18px 12px; }
+  .kx-composer { padding: 12px 18px 18px; }
+  .kx-msg { max-width: 90%; }
+}
+`;

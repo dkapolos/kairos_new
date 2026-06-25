@@ -1,0 +1,70 @@
+"""Real NPV quantification (Agent 10).
+
+Replaces the toy 5-year sum with a proper discounted-cash-flow model:
+
+  - Project free cash flows from a revenue base (VA_Q proxy) growing at the
+    forecast rate, over an explicit horizon.
+  - Discount at a risk-adjusted WACC that rises with the cell's crisis
+    probability and supply-chain risk (higher risk -> higher discount rate).
+  - Add a Gordon-growth terminal value at the horizon.
+  - Combine the static DCF with the Real Options expand value to get the
+    expanded (strategic) NPV and the option premium.
+"""
+from __future__ import annotations
+import numpy as np
+
+
+def _wacc(base_rate: float, crisis_prob: float, sc_risk_0_100: float) -> float:
+    """Risk-adjusted discount rate. Base + crisis premium + supply-chain premium."""
+    return base_rate + 0.06 * crisis_prob + 0.0008 * sc_risk_0_100
+
+
+def dcf_npv(revenue_base: float, growth: float, wacc: float,
+            horizon: int = 5, fcf_margin: float = 0.15,
+            terminal_growth: float = 0.015) -> dict:
+    """Standard DCF with explicit horizon + Gordon terminal value."""
+    flows = []
+    rev = revenue_base
+    pv = 0.0
+    for t in range(1, horizon + 1):
+        rev = rev * (1 + growth)
+        fcf = rev * fcf_margin
+        disc = fcf / ((1 + wacc) ** t)
+        flows.append(round(disc, 2))
+        pv += disc
+    # terminal value (Gordon growth), guard against wacc <= terminal_growth
+    last_fcf = rev * fcf_margin * (1 + terminal_growth)
+    if wacc > terminal_growth + 1e-4:
+        tv = last_fcf / (wacc - terminal_growth)
+    else:
+        tv = last_fcf / 0.02
+    tv_pv = tv / ((1 + wacc) ** horizon)
+    return {"pv_explicit": round(pv, 2), "pv_terminal": round(tv_pv, 2),
+            "npv": round(pv + tv_pv, 2), "wacc": round(wacc, 4),
+            "discounted_flows": flows}
+
+
+def npv_panel(panel, forecast: dict, nowcast: dict, supply_chain: dict,
+              real_options: dict, base_rate: float = 0.04) -> dict:
+    out = {}
+    sc = supply_chain.get("by_country", {})
+    for _, row in panel.iterrows():
+        c = row["country"]
+        rev_base = float(row["VA_Q"]) / 1000.0          # scale to a project size
+        growth = forecast.get(c, {}).get("adjusted_growth", 0.0)
+        cp = float(nowcast.get("crisis_prob", {}).get(c, 0.0))
+        scr = float(sc.get(c, {}).get("risk_score", 0.0))
+        wacc = _wacc(base_rate, cp, scr)
+        d = dcf_npv(rev_base, growth, wacc)
+        option_val = real_options.get(c, {}).get("expand_value", 0.0) * rev_base * 0.1
+        expanded = d["npv"] + option_val
+        out[c] = {
+            "static_npv": d["npv"],
+            "wacc": d["wacc"],
+            "option_value": round(option_val, 2),
+            "expanded_npv": round(expanded, 2),
+            "option_premium_pct": round(100 * option_val / (abs(d["npv"]) + 1e-6), 1),
+            "pv_explicit": d["pv_explicit"],
+            "pv_terminal": d["pv_terminal"],
+        }
+    return out
