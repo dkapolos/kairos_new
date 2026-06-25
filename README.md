@@ -1,89 +1,64 @@
+# KAIROS
 
-## Walk-forward validation, resilience dashboard, MC-3 (new)
+**An agentic AI framework for strategic foresight in EU productivity networks.**
 
-The institutional-resilience edge is now validated and visualised honestly:
+KAIROS turns a plain-language question — *"where should I invest in IT services?"*,
+*"do institutions explain crisis resilience?"* — into a full quantitative analysis
+over real EU economic data: forecasts, crisis early-warning, cross-sector and
+cross-country spillovers, supply-chain risk, valuation, competitive strategy, and
+a rigorous institutional-resilience research programme. Every answer comes with its
+numbers **and its uncertainty**.
 
-```bash
-# resilience scoring + walk-forward (out-of-sample) validation
-python -m kairos.run resilience --sector M
+It does the work of an experienced economic analyst in minutes instead of weeks,
+and it is built to know — and state — its own limits.
 
-# HTML dashboard of the edge (VoC colours, in-sample R², walk-forward verdict)
-python -m kairos.run resilience-dashboard --sector M
+![KAIROS architecture](docs/architecture.svg)
 
-# MC-3: block-bootstrap 95% CIs + Model Confidence Set
-python -m kairos.run bootstrap-mcs --sector M
-```
-
-- **Walk-forward**: learns the VoC->resilience pattern on earlier crises only and
-  predicts the next unseen crisis (Spearman ρ per held-out crisis). This is the
-  honest test; in-sample R² overstates predictive power.
-- **MC-3 bootstrap**: moving-block bootstrap CIs (preserve time dependence) +
-  Hansen-Lunde-Nash Model Confidence Set for forecast methods.
-
-Honest finding: in-sample institutions explain R²≈0.36-0.56 in knowledge sectors
-(M/J/K), but walk-forward ρ≈0.16-0.26 and CME/MME bootstrap CIs overlap — the
-signal points the right way but is weak on only 3 historical crises. Treat as
-indicative, not proven.
-
-
-## Institutional resilience scoring (the core product)
-
-Measures, per sector-country cell, how well it withstood the historical crises
-(2008 GFC, 2012 Euro debt, 2020 COVID) via real value-added drawdown, then tests
-whether Varieties-of-Capitalism structure explains the differences.
-
-```bash
-python -m kairos.run resilience --sector K     # financial services
-python -m kairos.run resilience --sector J     # ICT
-```
-Or in chat: "which countries are most resilient to crises in ICT?"
-
-Empirical finding on the real EU KLEMS panel: VoC institutions explain resilience
-strongly in services (R²≈0.46 ICT, 0.56 finance — CME economies most resilient)
-but weakly in manufacturing (R²≈0.12), which is driven more by global value
-chains than domestic institutions.
-
-## Leading indicators (crisis timing)
-
-`diagnose-leading` tests which signals actually lead crises. On the live panel,
-the yield-curve spread leads (separation ≈1.16 SD) while the production index and
-ESI are coincident/inverted. Fetchers: OECD CLI, ECB yield curve, Eurostat ESI.
-
-```bash
-KAIROS_NOWCAST_LIVE=1 python -m kairos.run diagnose-leading
-```
-
-
-### Data files — all now read as REAL data
-Put these in `kairos/data/` and the loader reads them natively (no synthetic):
-- `national_accounts_by_sector.xlsx` → VA_Q, EMP (sheet-per-sector, header row 2)
-- `capital_accounts_by_sector.xlsx`  → I_GFCF (same layout)
-- `CPI2025_Results.xlsx`              → CPI score (sheet "CPI Timeseries", header row 4, by ISO3; nearest-year fallback)
-- `growth_proj_eci_rankings.csv`      → ECI (economic complexity)
-
-Confirmed loading REAL data for CPI, ECI, EMP, I_GFCF, VA_Q across sectors
-M, J, K, C, G. The CPI file needs the `calamine` engine (installed as a core dep)
-because some builds trip openpyxl.
-
-# KAIROS — Multi-Agent Strategic Decision-Support System
-
-A runnable implementation of the KAIROS architecture: a **LangGraph orchestration**
-of specialized agents (with a local **Ollama / Qwen3** LLM as the reasoning brain),
-plus a **MADDPG multi-agent reinforcement-learning** competitive module.
-
-Built to run on **Apple Silicon (M-series Mac)** — PyTorch uses the **MPS** backend,
-no CUDA required. Ollama runs the LLM locally.
-
-> Scope note: this is a *proof-of-concept skeleton*, not a production system. It runs
-> end-to-end today on synthetic data and reads your real EU KLEMS / CPI / ECI files
-> when present. Numbers it produces are illustrative until validated on real outcomes.
+> **Decision-support analysis, not investment advice.** Outputs are model estimates
+> with quantified uncertainty. No prediction has yet been validated against a live
+> investment over time; the human makes the decision.
 
 ---
 
-## 1. Prerequisites
+## What it does
 
-### 1.1 Python
-Python 3.10–3.12. Create a virtual environment:
+A LangGraph orchestration of specialised agents, routed by a local LLM
+(Ollama / Qwen3), with a MADDPG multi-agent reinforcement-learning module for
+competitive strategy. The engine is reachable three ways: a **chat app**, a **CLI**,
+and a **REST API** for web frontends.
+
+Core capabilities (each is a chat skill *and* a CLI command):
+
+| Area | What it answers |
+|------|-----------------|
+| **Forecasting** | Per-country growth projections with crisis overlay (AR / LSTM). |
+| **Crisis nowcasting** | Live early-warning from high-frequency signals (yield curve, unemployment, policy uncertainty, credit spread, Eurostat activity). |
+| **Cross-sector spillovers** | Within-country sector linkages — correlations, elasticities, Granger causality. |
+| **Cross-country spillovers** | Within-sector country network — *which country leads?* — with the common EU trend removed to avoid spurious links. |
+| **Supply-chain risk** | HHI concentration + multi-tier bullwhip cascade; highest-risk nodes. |
+| **Valuation** | DCF NPV + real-options value, shown next to crisis probability (risk-aware). |
+| **Competition (game theory + RL)** | Nash equilibria + a trained MADDPG policy that beats every static baseline. |
+| **Institutional resilience** | Does Varieties-of-Capitalism structure explain crisis resilience? Annual, quarterly, governance (WGI) and recovery tests. |
+| **Convergence** | Horse-race: does catch-up growth explain recovery better than institutions? |
+| **Econometrics on demand** | ADF, correlation matrices, fixed-effects elasticities, Granger — on any of ~94 workbook variables. |
+| **Validation** | Walk-forward backtests, bootstrap CIs (MC-3), adaptive Monte-Carlo backtest (MC-2), paired-seed RL evaluation. |
+| **Transparency** | Lists every data source and measures whether each adds independent signal. |
+
+### A headline empirical finding
+
+Built to *confirm* that institutions (Varieties of Capitalism) explain crisis
+resilience, the framework **rejected that hypothesis** across four independent tests
+on a clean panel of 23 countries × 5 crises. A convergence test then showed that
+**initial GDP per capita explains recovery better than institutions** — catch-up
+growth, not institutions. A defensible, publishable negative result, and a
+demonstration that the framework is rigorous enough to refute its own author's
+hypothesis.
+
+---
+
+## Quick start
+
+### 1. Install
 
 ```bash
 cd kairos
@@ -93,253 +68,152 @@ pip install --upgrade pip
 pip install -e .
 ```
 
-### 1.2 Ollama + Qwen3 (the LLM brain)
-Install Ollama from https://ollama.com (macOS app), then pull the model.
-The **correct** Ollama tag is `qwen3:30b-a3b` (there is no "3.5"; "a3b" = MoE,
-30.5B total / 3.3B active params). For better tool-following, the 2507 instruct
-build is recommended:
+Python 3.10–3.12. Runs on **Apple Silicon** (PyTorch uses the MPS backend, no CUDA
+needed) and on CPU.
+
+### 2. The LLM brain (Ollama + Qwen3)
+
+Install [Ollama](https://ollama.com), then pull the model used by the project:
 
 ```bash
-# default used by this project:
-ollama pull qwen3:30b-a3b
-
-# (recommended, stronger instruction-following / tool use)
-ollama pull qwen3:30b-a3b-instruct-2507-q4_K_M
+ollama pull qwen3.5:35b-a3b
+ollama serve            # keep running in another terminal
 ```
 
-Keep the server running in another terminal:
-```bash
-ollama serve
-```
+Without Ollama, a transparent keyword router is used as a fallback — the system
+still runs, it just doesn't phrase answers in natural language.
 
-On a 32GB M5 the q4_K_M build (~19GB) fits comfortably alongside the OS.
+### 3. Add your data (optional)
 
-### 1.3 Configure
-Copy `.env.example` to `.env` and adjust if needed:
-```bash
-cp .env.example .env
-```
-
----
-
-
-### EU KLEMS file format (important)
-The loader now reads the **real EU KLEMS layout**: one sheet per NACE sector,
-with the title on row 1 and real headers on row 2 (`NACE Code, Geo Code, Country,
-Year, COMP, EMP, ..., VA_Q`). Geo codes are Eurostat 2-letter (DE, EL, ...) and
-are mapped to ISO3 automatically (EL→GRC, etc.). Sectors M, J, K, C, G all load
-real VA_Q and EMP. Put `national_accounts_by_sector.xlsx` and
-`capital_accounts_by_sector.xlsx` in `kairos/data/`. CPI/ECI/I_GFCF use synthetic
-fallback until you add those files too.
-
-## 2. Put your data in (optional — runs without it)
-
-Drop your project files into `kairos/data/`. Recognized filenames:
+Drop these into `kairos/data/` (see `kairos/data/README.md`):
 
 | File | Used for |
 |------|----------|
-| `national_accounts_by_sector.xlsx` | VA_Q, EMP per country/sector/year |
-| `capital_accounts_by_sector.xlsx`  | I_GFCF (capital input) |
-| `CPI2025_Results.xlsx`             | Corruption Perceptions Index (institutional quality) |
-| `growth_proj_eci_rankings.csv`     | ECI complexity + growth projections |
-| `wgidataset_with_sourcedata2025.xlsx` | Worldwide Governance Indicators |
-| `MSTI_sept2025.xlsx` / OECD MSTI    | R&D / innovation intensity |
+| `national_accounts_by_sector.xlsx` | value added, employment, 94 analyzable variables |
+| `capital_accounts_by_sector.xlsx` | investment & capital stock by asset (R&D, IT, software…) |
+| `CPI2025_Results.xlsx` | Corruption Perceptions Index |
+| `growth_proj_eci_rankings.csv` | economic complexity + growth projections |
 
-If a file is missing, that feature is filled from a synthetic generator so the
-pipeline always runs. The loader is column-tolerant: it searches for VA_Q, EMP,
-I_GFCF, CPI, ECI, country, year, VoC headers case-insensitively.
+WGI governance, GDP per capita, and several nowcast sources are fetched **live**
+from public APIs (World Bank, Eurostat, ECB, OECD) — no local file needed. With no
+files at all, a synthetic generator keeps the pipeline runnable.
+
+### 4. Run it
+
+```bash
+# Chat app (recommended): upload data, ask questions, see tables & charts
+streamlit run kairos/dashboard/chat.py
+
+# One-shot chat from the terminal
+python -m kairos.run chat "Where should I invest in IT services?"
+
+# Full orchestration for one sector
+python -m kairos.run orchestrate --sector M --quarter 2022Q1
+```
+
+Queries work in **English and Greek** — the router recognises both.
 
 ---
 
-## 3. Run
+## The three interfaces
 
+### Chat app (Streamlit)
 ```bash
-# A) 16-agent orchestration (now with REAL econometrics + nowcasting):
-python -m kairos.run orchestrate --sector M --quarter 2022Q1
-
-# B) Train the MADDPG competitive RL module:
-python -m kairos.run train-maddpg --episodes 300
-
-# C) 3-crisis historical validation (real backtest logic):
-python -m kairos.run validate --sector M
-
-# D) Everything wired together:
-python -m kairos.run full --sector M --quarter 2022Q1
-```
-
-
-
-## Chat interface (LLM router)
-
-Ask in plain language (English or Greek); the LLM picks which agents to run and
-the answer shows **which agent it chose and why** (transparency by design).
-
-```bash
-# terminal chat (one question):
-python -m kairos.run chat "Where is supply-chain risk highest?"
-python -m kairos.run chat "which country has the highest value added?"
-# Queries work in English and Greek (the router recognises both).
-
-# full chat app with file upload + charts:
-pip install -e ".[dashboard]"
 streamlit run kairos/dashboard/chat.py
 ```
+Pick a sector, toggle live data, ask in plain language. Each answer shows the
+routed skill, a natural-language explanation, and a table / chart where relevant.
 
-The chat app lets the user upload .xlsx/.csv data in the sidebar (saved to the
-data dir), type a question, and see the routed skill, the rationale, the ordered
-list of agents that ran, plus a table and chart. With Ollama running, the LLM
-routes; without it, a transparent keyword router is used as fallback.
-
-
-
-
-## MC-1: DGP generators + model-selection accuracy (new)
-
-Seven data-generating processes with known ground truth (linear/OLS, EGLS,
-GLSAR, cointegrated I(1), dynamic-GMM, structural-break, true-hybrid). A
-diagnostic-driven selector classifies which family produced each sample, scored
-as an accuracy benchmark (the thesis's "LLM selection accuracy" metric).
-
+### REST API (FastAPI) — for a web frontend
 ```bash
-python -m kairos.run dgp-benchmark --samples 100 --selector rule
-python -m kairos.run dgp-benchmark --samples 100 --selector llm   # uses Ollama
+uvicorn kairos.api:app --port 8000      # or double-click run_api.command (macOS)
 ```
-Rule selector reaches ~90% overall accuracy across the 7 families. The LLM
-selector reads the same diagnostics and falls back to the rule selector if the
-LLM is unavailable.
+- `GET /health` — status + LLM availability
+- `GET /sectors` — available NACE sectors `[{code, name}]`
+- `POST /ask` — `{"question": "...", "sector": "M", "quarter": "2022Q1"}` →
+  `{skill_id, routed_to, text, table, chart}`
 
-## Advanced econometrics / robustness suite (new)
+Interactive docs at `http://localhost:8000/docs`. A ready React UI lives in
+[`frontend/`](frontend/).
 
-Four thesis-grade robustness methods on the real EU KLEMS panel:
-- **FMOLS** — Fully Modified OLS cointegrating vector (endogeneity-corrected)
-- **VECM** — error-correction model (long-run vector + speed of adjustment α)
-- **GMM** — Arellano-Bond dynamic-panel GMM (persistence ρ)
-- **Hansen threshold** — single-threshold regression with γ* grid search
-
+### CLI
 ```bash
-python -m kairos.run robustness --sector M
-python -m kairos.run robustness --sector C --country DEU
+python -m kairos.run --help
 ```
-Or in chat (the router picks the sector from your words):
+Selected commands:
 ```bash
-python -m kairos.run chat "run FMOLS and VECM robustness checks for manufacturing"
+python -m kairos.run showcase --sector M               # run the whole framework once
+python -m kairos.run resilience --sector K             # institutional resilience + walk-forward
+python -m kairos.run convergence --sector C            # catch-up vs institutions
+python -m kairos.run cross-country --sector C          # EU productivity network
+python -m kairos.run analyze --vars VA_Q,I_RD --sector C   # econometrics on any variables
+python -m kairos.run mc2 --sector C                    # adaptive Monte-Carlo backtest
+python -m kairos.run train-maddpg --episodes 1500      # train the competitive RL policy
+python -m kairos.run rl-eval --episodes 300            # MADDPG vs baselines
+python -m kairos.run source-diagnostic --sector C      # which sources add real signal
 ```
-
-## Forecasting & cross-sector analysis (new)
-
-**LSTM forecaster (Agent 3)** — a real PyTorch LSTM trained per sector across the
-country panel, with the VoC class as a static covariate. Runs on **MPS** (Apple
-Silicon) or CPU automatically. Toggle vs the AR fallback:
-```bash
-KAIROS_FORECAST=lstm python -m kairos.run orchestrate --sector C   # default
-KAIROS_FORECAST=ar   python -m kairos.run orchestrate --sector C   # AR fallback
-```
-
-**Cross-sector spillovers** — correlation matrix + Granger causality + OLS
-spillover elasticities between ANY sectors you name (not hard-coded to M→J→K→C):
-```bash
-python -m kairos.run cross-sector --sectors M,J,K,C --target M
-python -m kairos.run cross-sector --sectors C,J     --target C
-```
-Or just ask in chat — the router extracts the sectors from your question:
-```bash
-python -m kairos.run chat "how does manufacturing influence finance and ICT?"
-```
-
-### Dashboards
-```bash
-# standalone HTML (no server; open the file in a browser):
-python -m kairos.run dashboard --sector M --quarter 2022Q1
-
-# interactive Streamlit app:
-pip install -e ".[dashboard]"
-streamlit run kairos/dashboard/app.py
-```
-The HTML export needs internet only to load Plotly from CDN for the charts; the
-tables and KPIs render offline.
-
-
-### Sector coverage (all NACE sectors, not just M)
-Live nowcasting now picks the right Eurostat dataset per sector:
-- Services (M, J, K, G) → `sts_sepr_m` (Index of Services Production)
-- Manufacturing (C), Construction (F) → `sts_inpr_m` (Industrial Production Index)
-
-```bash
-pip install -e ".[nowcast]"
-# all sectors at once:
-KAIROS_NOWCAST_LIVE=1 python -m kairos.run nowcast --sectors M,J,K,C,G
-# a single sector through the full pipeline:
-python -m kairos.run orchestrate --sector C --quarter 2022Q1
-```
-Each sector pulls its own production index + sector-specific Google Trends terms.
-Note: financial/public services are excluded from sts_sepr_m by Eurostat, so for
-K the activity proxy is weaker — the macro tone/trends signal carries more weight.
-
-### Live nowcasting (your machine only)
-The nowcasting agent uses synthetic high-frequency data by default. To pull
-**real** Eurostat + Google Trends + GDELT data and run the Dynamic Factor Model:
-```bash
-pip install -e ".[nowcast]"
-KAIROS_NOWCAST_LIVE=1 python -m kairos.run orchestrate --sector M --quarter 2022Q1
-```
-(Network access to Eurostat/Google/GDELT is required; if a source is down it
-falls back to synthetic for that source and still produces a nowcast.)
-
-Outputs (JSON recommendation, dashboard, RL curves, validation table) → `outputs/`.
-
-## What is now REAL vs still a proxy
-
-> Update: forecast, supply chain, NPV and XAI are now real models too. Install
-> SHAP for exact Shapley values: `pip install -e ".[xai]"` (otherwise XAI uses
-> permutation importance, a model-agnostic Shapley approximation).
-
-| Component | Status |
-|-----------|--------|
-| Data loader (EU KLEMS / CPI / ECI / capital accounts) | **Real** — reads your files, year+sector filtered, builds continuous VoC Distance Index (VDI) |
-| Diagnostics (Agent 1) | **Real** — ADF stationarity + production-function panel regression (HAC errors), per VoC |
-| Crisis transmission (Agent 5) | **Real** — CRISIS elasticity by VoC (GIRF-amplification analogue) |
-| Nowcasting (Agent 1.5) | **Real model** — Dynamic Factor Model; live fetchers for Eurostat/Trends/GDELT |
-| Real Options (Agent 8) | **Real** — binomial lattice, backward induction |
-| Game Theory / Nash (Agent 9) | **Real** — pure-strategy equilibria, crisis-adjusted payoffs |
-| MADDPG competitive RL (Agent 9.5) | **Real** — centralized critic / decentralized actor, trains & converges |
-| 3-Crisis validation | **Real** — pseudo-real-time backtest, lead-time + value-capture |
-| Forecast (Agent 3) | **Real** — per-country AR(p) on Δln(VA_Q) + crisis overlay |
-| Supply chain (Agent 4) | **Real** — HHI concentration + 3-tier bullwhip cascade |
-| NPV (Agent 10) | **Real** — DCF with risk-adjusted WACC + Gordon terminal value |
-| XAI (Agent 7.5/7.6) | **Real** — gradient-boosted surrogate + SHAP/permutation attribution + cross-validated R² + counterfactual search |
+Live-data commands need `KAIROS_NOWCAST_LIVE=1` (Eurostat / World Bank / ECB / OECD).
 
 ---
 
-## 4. What maps to the thesis
+## Web frontend (React)
 
-| Thesis agent | Code |
-|--------------|------|
-| 0 Strategic setup … 11 Output | `kairos/agents/*.py` |
-| 1.5 Nowcasting | `agents/nowcasting.py` |
-| 8 Real Options | `agents/real_options.py` |
-| 9 Game Theory (static Nash) | `agents/game_theory.py` |
-| **9.5 Multi-Agent Competitive RL (MADDPG)** | `kairos/rl/maddpg.py` + `market_env.py` |
-| LangGraph orchestration | `kairos/core/graph.py` |
-| Ollama/Qwen brain | `kairos/core/llm.py` |
-
-See `ARCHITECTURE.md` for the data flow.
-
-## REST API (for a web frontend)
-
-KAIROS ships a FastAPI server that exposes the engine to any frontend
-(e.g. a React/Lovable chat UI).
+A polished chat UI is in [`frontend/`](frontend/):
 
 ```bash
-# start the API (or double-click run_api.command on macOS)
-uvicorn kairos.api:app --reload --port 8000
+uvicorn kairos.api:app --port 8000          # backend, in one terminal
+cd frontend && npm install && npm run dev   # frontend → http://localhost:5173
 ```
 
-Endpoints:
+---
 
-- `GET /health` — status + LLM availability
-- `GET /sectors` — available NACE sectors `[{code, name}]`
-- `POST /ask` — body `{"question": "...", "sector": "M", "quarter": "2022Q1"}`
-  returns `{skill_id, routed_to, text, table, chart}` as plain JSON.
+## How it works
 
-Interactive docs: `http://localhost:8000/docs`.
-CORS defaults to open; set `KAIROS_CORS_ORIGINS` to your UI domain in production.
+A shared **state object** flows through an ordered pipeline of agents; each reads
+what previous agents wrote and adds its own result — like the stages of a recursive
+system of equations, where one stage's output is the next stage's input.
+
+```
+question → router (LLM) → setup → diagnostics → nowcasting → forecast
+        → supply chain → transmission → real options → game theory
+        → competitive RL → valuation → explanation → answer
+```
+
+Complex questions (an investment recommendation) run the full chain; targeted
+questions (a single correlation matrix) route to just the relevant agent.
+
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the full data flow.
+
+---
+
+## Validation & honesty
+
+KAIROS is built to quantify its own uncertainty, not hide it:
+
+- **Walk-forward backtests** — predictions use only past data (no look-ahead).
+- **Bootstrap CIs (MC-3)** — moving-block bootstrap + Model Confidence Set.
+- **Adaptive Monte Carlo (MC-2)** — runs until the simulation error converges.
+- **Paired-seed RL evaluation** — MADDPG vs random/static baselines on identical seeds.
+- **Source diagnostics** — every data source is checked for independent signal;
+  redundant ones (e.g. OECD CLI for the nowcast) were measured and removed.
+
+What it does **not** do: it has no realized track record yet; NPVs are relative,
+not firm valuations; crisis probabilities are model outputs, not calibrated truth;
+it doesn't know market prices, a specific company, or timing.
+
+---
+
+## Tests
+
+```bash
+pip install pytest
+python -m pytest -q          # 23 tests
+```
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE). KAIROS is a research and decision-support tool, not
+investment advice. Data sources (EU KLEMS, Eurostat, World Bank, OECD, ECB) retain
+their own licenses.
