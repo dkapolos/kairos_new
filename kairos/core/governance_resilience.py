@@ -4,11 +4,14 @@ The 3-way VoC typology (CME/MME/DME) is coarse and didn't survive the larger
 quarterly sample. Here we test richer, CONTINUOUS institutional measures from the
 World Bank Worldwide Governance Indicators (WGI), fetched live:
 
-  RL.EST  Rule of Law
-  GE.EST  Government Effectiveness
-  RQ.EST  Regulatory Quality
-  CC.EST  Control of Corruption
-  GV.EST  (Voice & Accountability VA.EST), PV.EST Political Stability
+  GOV_WGI_RL.EST  Rule of Law
+  GOV_WGI_GE.EST  Government Effectiveness
+  GOV_WGI_RQ.EST  Regulatory Quality
+  GOV_WGI_CC.EST  Control of Corruption
+  GOV_WGI_VA.EST  Voice & Accountability
+  GOV_WGI_PV.EST  Political Stability
+(World Bank source id 3 — the bare "RL.EST"-style codes under source 75 were
+retired; see the WGI dict below.)
 
 And — crucially — we separate two outcomes the VoC literature conflates:
   * drawdown  (depth of the fall)         — severity of the shock
@@ -21,14 +24,23 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .live_cache import cached_fetch
+
 WGI = {
-    "RL.EST": "rule_of_law",
-    "GE.EST": "govt_effectiveness",
-    "RQ.EST": "regulatory_quality",
-    "CC.EST": "control_of_corruption",
-    "VA.EST": "voice_accountability",
-    "PV.EST": "political_stability",
+    # World Bank reorganized their source catalog: source=75 used to be
+    # "Worldwide Governance Indicators" but now points to an unrelated "ESG
+    # Data" source, and the bare "RL.EST"-style indicator codes were retired
+    # in favour of "GOV_WGI_"-prefixed ones under the new source=3. Verified
+    # live against api.worldbank.org — the old codes/source now 404 (or return
+    # "Invalid value"/"indicator not found") for every single indicator.
+    "GOV_WGI_RL.EST": "rule_of_law",
+    "GOV_WGI_GE.EST": "govt_effectiveness",
+    "GOV_WGI_RQ.EST": "regulatory_quality",
+    "GOV_WGI_CC.EST": "control_of_corruption",
+    "GOV_WGI_VA.EST": "voice_accountability",
+    "GOV_WGI_PV.EST": "political_stability",
 }
+WGI_SOURCE = 3  # "Worldwide Governance Indicators" (was 75, now repurposed)
 
 # our ISO3 -> World Bank ISO3 (same for EU, but keep a hook)
 ISO3 = ["AUT", "BEL", "BGR", "CZE", "DEU", "DNK", "EST", "GRC", "ESP", "FIN",
@@ -36,18 +48,17 @@ ISO3 = ["AUT", "BEL", "BGR", "CZE", "DEU", "DNK", "EST", "GRC", "ESP", "FIN",
         "SWE", "SVN", "SVK"]
 
 
+@cached_fetch()
 def fetch_wgi(year: int = 2019) -> pd.DataFrame | None:
     """Fetch the 6 WGI governance estimates for EU countries for a given year
     from the World Bank API. Returns [country, <6 indicators>] or None."""
     import requests
-    iso2_to_iso3 = {}  # WB returns iso3 in 'countryiso3code' already
     out = {}
     for code, name in WGI.items():
         vals = {}
-        # WGI indicators are plain codes like RL.EST under source 75.
         urls = [
             f"https://api.worldbank.org/v2/country/all/indicator/{code}"
-            f"?date={year}&format=json&per_page=500&source=75",
+            f"?date={year}&format=json&per_page=500&source={WGI_SOURCE}",
             f"https://api.worldbank.org/v2/country/all/indicator/{code}"
             f"?date={year}&format=json&per_page=500",
         ]
@@ -97,7 +108,7 @@ def governance_resilience(sector: str = "K", year: int = 2019) -> dict:
                 "Check internet, or the indicator codes/source may have changed.",
                 "sector": sector,
                 "tried_url": f"https://api.worldbank.org/v2/country/all/indicator/"
-                             f"RL.EST?date={year}&format=json&source=75"}
+                             f"GOV_WGI_RL.EST?date={year}&format=json&source={WGI_SOURCE}"}
     d = res.merge(wgi, on="country", how="inner").dropna()
     if len(d) < 10:
         return {"error": "too few merged cells", "sector": sector, "n": len(d)}

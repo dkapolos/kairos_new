@@ -20,7 +20,10 @@ import io
 import numpy as np
 import pandas as pd
 
+from .live_cache import cached_fetch
 
+
+@cached_fetch()
 def fetch_eurostat_esi(geo: str = "EU27_2020") -> pd.Series | None:
     """Eurostat Economic Sentiment Indicator (monthly). Code ei_bssi_m_r2,
     indicator BS-ESI-I. Returns a monthly Series or None."""
@@ -66,6 +69,7 @@ def fetch_eurostat_esi(geo: str = "EU27_2020") -> pd.Series | None:
     return None
 
 
+@cached_fetch()
 def fetch_oecd_cli(country_iso3: str = "EA20") -> pd.Series | None:
     """OECD Composite Leading Indicator (amplitude-adjusted), monthly.
 
@@ -127,6 +131,7 @@ def fetch_oecd_cli(country_iso3: str = "EA20") -> pd.Series | None:
     return None
 
 
+@cached_fetch()
 def fetch_yield_curve(country: str = "EA") -> pd.Series | None:
     """Term spread (10y minus short rate), monthly. Inversion (negative) is the
     classic recession leading signal. Uses ECB SDW for the euro area.

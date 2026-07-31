@@ -19,6 +19,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .live_cache import cached_fetch
+
 # NACE A*10 sector code in namq_10_a10 -> our sector letter
 # Eurostat namq_10_a10 publishes the A*10 breakdown; single NACE letters map to
 # their A*10 group (an approximation where the group aggregates several letters).
@@ -57,6 +59,7 @@ GEO_TO_ISO3 = {
 }
 
 
+@cached_fetch()
 def fetch_quarterly_va(sector: str = "C") -> pd.DataFrame | None:
     """Quarterly gross value added (chain-linked volume, calendar-adjusted) per
     country for one sector, from Eurostat namq_10_a10. Returns a tidy frame
@@ -129,9 +132,16 @@ def _quarter_drawdown(g: pd.DataFrame, trough_q: str, pre: int = 4, post: int = 
     always > 0; zeros/negatives are missing-data artifacts), and the drawdown is
     bounded in [0, 1] by construction. Returns None if the window is unusable.
     """
-    t = pd.Period(trough_q, freq="Q").to_timestamp()
-    win = g[(g["quarter"] >= t - pd.offsets.QuarterBegin(pre)) &
-            (g["quarter"] <= t + pd.offsets.QuarterBegin(post))].copy()
+    tp = pd.Period(trough_q, freq="Q")
+    # Period-based arithmetic, NOT pd.offsets.QuarterBegin: QuarterBegin's default
+    # anchor is the Mar/Jun/Sep/Dec grid, one+ months off the Jan/Apr/Jul/Oct grid
+    # `g["quarter"]`/`tp` actually live on — it silently truncated the intended
+    # window by up to a full quarter on each end (verified: for trough_q="2009Q1",
+    # `t - QuarterBegin(4)` lands on 2008-03-01, not the intended 2008-01-01).
+    window_start = (tp - pre).to_timestamp()
+    window_end = (tp + post).to_timestamp()
+    win = g[(g["quarter"] >= window_start) &
+            (g["quarter"] <= window_end)].copy()
     win = win[win["va"] > 0]                          # drop zero/negative artifacts
     if len(win) < 3:
         return None
@@ -230,10 +240,12 @@ def _recovery_quarters(g: pd.DataFrame, trough_q: str, pre: int = 4,
     If not recovered within `post` quarters (or data ends), the observation is
     CENSORED at the observed horizon — reported, not hidden.
     """
-    t = pd.Period(trough_q, freq="Q").to_timestamp()
+    tp = pd.Period(trough_q, freq="Q")
+    t = tp.to_timestamp()
     g = g[g["va"] > 0].sort_values("quarter")
-    pre_win = g[(g["quarter"] >= t - pd.offsets.QuarterBegin(pre)) & (g["quarter"] < t)]
-    post_win = g[(g["quarter"] >= t) & (g["quarter"] <= t + pd.offsets.QuarterBegin(post))]
+    # Period-based arithmetic — see the identical note in _quarter_drawdown above.
+    pre_win = g[(g["quarter"] >= (tp - pre).to_timestamp()) & (g["quarter"] < t)]
+    post_win = g[(g["quarter"] >= t) & (g["quarter"] <= (tp + post).to_timestamp())]
     if len(pre_win) < 2 or len(post_win) < 3:
         return None
     pre_peak = float(pre_win["va"].max())

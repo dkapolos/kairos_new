@@ -41,6 +41,47 @@ c4.metric("Crisis prob", rec.get("crisis_prob", "—"))
 st.subheader("Executive narrative")
 st.info(rec.get("narrative", "—"))
 
+# --- agent decisions & automatic review ---
+st.subheader("Agent decisions & automatic review")
+from kairos.core.config import CFG as _CFG
+if _CFG.langsmith_active:
+    st.success(f"🔍 LangSmith tracing ON · project **{_CFG.langsmith_project}** — "
+               f"see every agent's LLM call at https://smith.langchain.com")
+else:
+    st.caption("LangSmith tracing off. Set LANGSMITH_TRACING=1 and LANGSMITH_API_KEY "
+              "in .env to inspect every agent's LLM call (prompt/response) in "
+              "LangSmith.")
+
+mc = d["model_choice"]
+critic = d["critic"]
+
+def _verdict_badge(v: dict):
+    verdict = v.get("verdict", "not_evaluated")
+    if verdict == "sound":
+        st.success(f"✅ sound — {v.get('reasoning', '')}")
+    elif verdict == "questionable":
+        st.warning(f"⚠️ questionable — {v.get('reasoning', '')}")
+    else:
+        st.caption(f"— not evaluated ({v.get('reasoning', '')})")
+
+dc1, dc2 = st.columns(2)
+with dc1:
+    st.markdown(f"**Agent 2 — model selection:** {mc.get('method', '—')}")
+    st.caption(mc.get("reason", ""))
+    st.markdown("_Critic review:_")
+    _verdict_badge(critic.get("model_selection", {}))
+with dc2:
+    st.markdown("**Agent 11 — executive narrative critic:**")
+    _verdict_badge(critic.get("output_narrative", {}))
+
+fm = d["forecast_meta"]
+if fm.get("model") == "LSTM":
+    status = "cached model" if fm.get("cached") else "freshly trained (first use for this sector)"
+    st.caption(f"**Agent 3 — forecaster:** LSTM, {status} · "
+              f"backtest val RMSE={fm.get('val_rmse')}, MAE={fm.get('val_mae')} "
+              f"({fm.get('n_train_windows')} training windows) — see per-country "
+              f"80% intervals in the table below.")
+
 # --- cell table + charts ---
 left, right = st.columns([3, 2])
 with left:

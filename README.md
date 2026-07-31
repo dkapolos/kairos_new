@@ -65,7 +65,7 @@ cd kairos
 python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
-pip install -e .
+pip install -e ".[nowcast,xai,dashboard]"
 ```
 
 Python 3.10–3.12. Runs on **Apple Silicon** (PyTorch uses the MPS backend, no CUDA
@@ -126,12 +126,13 @@ routed skill, a natural-language explanation, and a table / chart where relevant
 
 ### REST API (FastAPI) — for a web frontend
 ```bash
-uvicorn kairos.api:app --port 8000      # or double-click run_api.command (macOS)
+python3 run_api.py                      # or: uvicorn kairos.api:app --port 8000
+                                         # or double-click run_api.command (macOS)
 ```
 - `GET /health` — status + LLM availability
 - `GET /sectors` — available NACE sectors `[{code, name}]`
-- `POST /ask` — `{"question": "...", "sector": "M", "quarter": "2022Q1"}` →
-  `{skill_id, routed_to, text, table, chart}`
+- `POST /ask` — `{"question": "...", "sector": "M", "quarter": "2022Q1", "live": true}` →
+  `{skill_id, routed_to, sector, text, table, chart, router_critic, critic}`
 
 Interactive docs at `http://localhost:8000/docs`. A ready React UI lives in
 [`frontend/`](frontend/).
@@ -161,7 +162,7 @@ Live-data commands need `KAIROS_NOWCAST_LIVE=1` (Eurostat / World Bank / ECB / O
 A polished chat UI is in [`frontend/`](frontend/):
 
 ```bash
-uvicorn kairos.api:app --port 8000          # backend, in one terminal
+python3 run_api.py                          # backend, in one terminal
 cd frontend && npm install && npm run dev   # frontend → http://localhost:5173
 ```
 
@@ -174,13 +175,21 @@ what previous agents wrote and adds its own result — like the stages of a recu
 system of equations, where one stage's output is the next stage's input.
 
 ```
-question → router (LLM) → setup → diagnostics → nowcasting → forecast
-        → supply chain → transmission → real options → game theory
+question → router (LLM) → setup → diagnostics → nowcasting → model selection
+        → forecast → supply chain → transmission → real options → game theory
         → competitive RL → valuation → explanation → answer
 ```
 
 Complex questions (an investment recommendation) run the full chain; targeted
 questions (a single correlation matrix) route to just the relevant agent.
+
+Two independent LLM "critic" nodes sit right after the model-selection and
+executive-narrative steps — each re-reviews that decision and flags it
+sound/questionable with its own reasoning (`kairos/agents/critic.py`), rather
+than trusting the first LLM call blindly. The router's skill choice gets the
+same treatment for every question. LangSmith tracing (optional, see
+`.env.example`) makes every one of these LLM calls individually inspectable,
+tagged by which agent made it.
 
 See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the full data flow.
 
@@ -207,7 +216,7 @@ it doesn't know market prices, a specific company, or timing.
 
 ```bash
 pip install pytest
-python -m pytest -q          # 23 tests
+python -m pytest -q          # 24 tests
 ```
 
 ---

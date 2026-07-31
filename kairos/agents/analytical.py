@@ -6,8 +6,8 @@ key and append a human-readable line to state['log']. Where an LLM adds value
 a deterministic fallback so the graph runs without the LLM.
 """
 from __future__ import annotations
+import zlib
 import numpy as np
-import pandas as pd
 
 from ..core.state import KairosState
 from ..core.llm import get_llm
@@ -57,14 +57,18 @@ def agent_diagnostics(s: KairosState) -> KairosState:
 # --- Agent 1.5: Nowcasting engine (real DFM + per-cell adjustment) ---
 def agent_nowcasting(s: KairosState) -> KairosState:
     from ..core import nowcasting as N
-    import os
-    live = os.getenv("KAIROS_NOWCAST_LIVE", "0") == "1"
+    from ..core.live_context import get_live
+    live = get_live()
     nc = N.nowcast(live=live, sector=s["sector"])   # sector-specific nowcast
     s["nowcast_macro"] = nc
     macro_cp = nc["crisis_probability"]
 
     p = s["panel"]
-    rng = np.random.default_rng(hash(s["quarter"]) % (2**32))
+    # zlib.crc32, NOT the builtin hash(): Python randomizes str hashing per
+    # process (PYTHONHASHSEED) by default, so the same quarter string used to
+    # seed different noise on every process restart — breaking "same question,
+    # same quarter -> same numbers" across server restarts or multiple workers.
+    rng = np.random.default_rng(zlib.crc32(s["quarter"].encode()))
     conc = p["tier1_concentration"].to_numpy()
     cpi = p["CPI"].to_numpy() / 100
     vdi = p["VDI"].to_numpy()
@@ -98,6 +102,7 @@ def agent_model_selection(s: KairosState) -> KairosState:
                    "method for an EU sector-country panel and justify briefly.",
             user=f"Diagnostics: {diag}. Alerts: {s['nowcast']['alert_countries']}. "
                  'Return {"method": "...", "reason": "..."}.',
+            agent="model_selection",
         )
         s["model_choice"] = out or fallback
     else:
@@ -116,7 +121,7 @@ def agent_forecast(s: KairosState) -> KairosState:
     use_lstm = os.getenv("KAIROS_FORECAST", "lstm").lower() == "lstm"
     if use_lstm:
         from ..core.lstm_forecaster import forecast_panel_lstm
-        fc = forecast_panel_lstm(panel_ts, nowcast=s["nowcast"])
+        fc = forecast_panel_lstm(panel_ts, nowcast=s["nowcast"], sector=s["sector"])
         meta = fc.pop("_meta", {"model": "LSTM"})
     else:
         from ..core.forecasting import forecast_panel
@@ -124,7 +129,10 @@ def agent_forecast(s: KairosState) -> KairosState:
         meta = {"model": "AR(p)"}
     s["forecast"] = {"annual_growth": {c: v["adjusted_growth"] for c, v in fc.items()},
                      "detail": fc, "meta": meta}
-    _log(s, f"[Agent 3] Forecast ({meta.get('model')}, device={meta.get('device','-')}) generated")
+    cache_note = (" · cached" if meta.get("cached") else " · freshly trained") if "cached" in meta else ""
+    rmse_note = f", backtest RMSE={meta['val_rmse']}" if meta.get("val_rmse") is not None else ""
+    _log(s, f"[Agent 3] Forecast ({meta.get('model')}, device={meta.get('device','-')}"
+            f"{cache_note}{rmse_note}) generated")
     return s
 
 

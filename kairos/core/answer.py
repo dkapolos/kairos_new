@@ -1,9 +1,22 @@
 """Turn a router result (state + skill) into a concise chat answer + structured data."""
 from __future__ import annotations
+import numpy as np
 import pandas as pd
 
 
 def summarize(result: dict) -> dict:
+    """Wraps _summarize so a "the live toggle had no effect here" note (set by
+    router.py for skills with no offline fallback at all) always gets
+    surfaced, regardless of which of _summarize's many early `return out`
+    branches actually produced the answer."""
+    out = _summarize(result)
+    note = result.get("live_note")
+    if note and out.get("text"):
+        out["text"] = f"{out['text']}\n\n_Note: {note}_"
+    return out
+
+
+def _summarize(result: dict) -> dict:
     s = result["state"]
     sid = result["skill_id"]
     panel = s.get("panel")
@@ -388,9 +401,24 @@ def summarize(result: dict) -> dict:
         npv = s.get("npv", {})
         growth = (s.get("forecast") or {}).get("annual_growth", {})
         cprob = (s.get("nowcast") or {}).get("crisis_prob", {})
-        detail = (s.get("forecast") or {}).get("detail", {})
-        vol = {c: d.get("sigma") for c, d in detail.items()
-               if isinstance(d, dict) and isinstance(d.get("sigma"), (int, float))}
+        # Historical per-country growth volatility (std of annual Δlog(VA_Q)),
+        # NOT real_options' "sigma" — that's a binomial-lattice OPTION-PRICING
+        # volatility calibrated for an underlying near S0≈1.0 (typically
+        # 0.25-0.65), a completely different quantity from an annual-growth
+        # standard deviation (typically a few percentage points for a real
+        # economy). Reusing real_options sigma here previously made
+        # `var5 = g - 1.645*sg` swing to roughly -50% to -80% for EVERY
+        # country regardless of actual conditions, so the traffic light below
+        # always came out BLACK — a real bug (degenerate/useless output), not
+        # a calibration nuance.
+        panel_ts = s.get("panel_ts")
+        vol: dict[str, float] = {}
+        if panel_ts is not None:
+            for c, sub in panel_ts.sort_values("year").groupby("country"):
+                va = sub["VA_Q"].to_numpy()
+                if len(va) > 2:
+                    g_hist = np.diff(np.log(np.clip(va, 1e-6, None)))
+                    vol[c] = float(np.std(g_hist))
         # resilience (annual, fast) to enrich the decision
         try:
             from .resilience import cell_resilience
@@ -398,18 +426,32 @@ def summarize(result: dict) -> dict:
                            [["country", "resilience_score"]].values)
         except Exception:  # noqa: BLE001
             res_map = {}
-        rows = []
+        cells = []
         for c in panel["country"]:
             g = float(growth.get(c, 0.0))
             p = float(cprob.get(c, 0.0))
             sg = float(vol.get(c, abs(g) * 0.5 + 0.02))
             var5 = g - 1.645 * sg                      # 5% annual growth VaR
+            cells.append((c, g, p, sg, var5))
+        # VaR5 cutoffs are calibrated to THIS panel's own var5 distribution
+        # (15th/40th percentile), not fixed absolute percentage points. Real
+        # historical growth volatility for EU economies runs ~5-8% annually, so
+        # 1.645*that alone (~0.08-0.13) already exceeds a fixed -0.10/-0.05 cut
+        # regardless of the growth forecast — a fixed absolute bar made the
+        # light degenerate to almost-all RED/BLACK across every sector tested,
+        # not just a genuinely-bad one. Same quantile-calibration philosophy
+        # already used for the threshold in nowcasting.backtest_lead_time.
+        var5_vals = np.array([c[4] for c in cells])
+        var5_black_cut = float(np.quantile(var5_vals, 0.15))
+        var5_red_cut = float(np.quantile(var5_vals, 0.40))
+        rows = []
+        for c, g, p, sg, var5 in cells:
             r = res_map.get(c)
             v = npv.get(c, {}).get("expanded_npv") if isinstance(npv.get(c), dict) else None
-            # traffic light: prob + downside + resilience
-            if p >= 0.6 or var5 < -0.10:
+            # traffic light: prob + downside (relative to this panel) + resilience
+            if p >= 0.6 or var5 < var5_black_cut:
                 light = "BLACK"
-            elif p >= 0.4 or var5 < -0.05:
+            elif p >= 0.4 or var5 < var5_red_cut:
                 light = "RED"
             elif p >= 0.25 or (r is not None and r < 40):
                 light = "YELLOW"
@@ -490,7 +532,12 @@ def explain(question: str, result: dict, summary: dict) -> str:
         return None
     extras = []
     for key in ("crisis_prob", "growth", "npv"):
-        v = s.get(key) or (s.get("forecast") or {}).get("annual_growth") if key == "growth" else s.get(key)
+        if key == "growth":
+            v = (s.get("forecast") or {}).get("annual_growth")
+        elif key == "crisis_prob":
+            v = (s.get("nowcast") or {}).get("crisis_prob")
+        else:
+            v = s.get(key)
         if isinstance(v, dict) and v:
             clean = {k: _scalar(x) for k, x in v.items()}
             clean = {k: x for k, x in clean.items() if x is not None}
@@ -503,7 +550,7 @@ def explain(question: str, result: dict, summary: dict) -> str:
             f"Computed results (the ONLY facts you may use):\n{ctx}\n\n"
             f"Skill used: {result.get('skill_title', result.get('skill_id', ''))}")
     try:
-        text = llm.chat(_EXPLAIN_SYSTEM, user, temperature=0.3)
+        text = llm.chat(_EXPLAIN_SYSTEM, user, temperature=0.3, agent="chat_explain")
         return (text or "").strip()
     except Exception:  # noqa: BLE001
         return ""

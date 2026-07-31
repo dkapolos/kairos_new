@@ -3,6 +3,7 @@
 Usage:
     python -m kairos.run orchestrate --sector M --quarter 2022Q1
     python -m kairos.run train-maddpg --episodes 300
+    python -m kairos.run train-lstm --sector M
     python -m kairos.run full --sector M --quarter 2022Q1
 """
 from __future__ import annotations
@@ -49,6 +50,21 @@ def cmd_orchestrate(args):
 
 def cmd_train(args):
     train_maddpg(episodes=args.episodes, n_agents=args.agents)
+
+
+def cmd_train_lstm(args):
+    from .core.lstm_forecaster import train_lstm_forecaster
+    from .data.loader import NACE_SECTORS
+    sectors = list(NACE_SECTORS.keys()) if args.sector == "all" else [args.sector]
+    for sec in sectors:
+        try:
+            out = train_lstm_forecaster(sec)
+            m = out["meta"]
+            console.print(f"[green]sector {sec}:[/] {m['epochs_trained']} epochs, "
+                          f"val RMSE={m['val_rmse']}, val MAE={m['val_mae']} "
+                          f"→ {CFG.out_dir / f'lstm_forecaster_{sec}.pt'}")
+        except Exception as e:  # noqa: BLE001
+            console.print(f"[yellow]sector {sec}: skipped ({e})[/]")
 
 
 def cmd_full(args):
@@ -597,6 +613,10 @@ def main():
     t.add_argument("--episodes", type=int, default=300)
     t.add_argument("--agents", type=int, default=3)
     t.set_defaults(func=cmd_train)
+
+    tl = sub.add_parser("train-lstm", help="train (and cache) the LSTM forecaster")
+    tl.add_argument("--sector", default="M", help="NACE sector code, or 'all'")
+    tl.set_defaults(func=cmd_train_lstm)
 
     f = sub.add_parser("full", help="train RL then orchestrate end-to-end")
     f.add_argument("--sector", default="M")

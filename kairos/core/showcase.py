@@ -13,9 +13,9 @@ from .config import CFG
 
 
 def run_showcase(sector: str = "M", quarter: str = "2022Q1", live: bool = True) -> dict:
-    import os
     if live:
-        os.environ.setdefault("KAIROS_NOWCAST_LIVE", "1")
+        from .live_context import force_live
+        force_live()
     out: dict = {"sector": sector, "blocks": {}}
 
     def _safe(name, fn):
@@ -29,10 +29,17 @@ def run_showcase(sector: str = "M", quarter: str = "2022Q1", live: bool = True) 
     _safe("forecast", lambda: _trim(run_skill("forecast_growth", sector, quarter)))
     _safe("nowcast", lambda: _trim(run_skill("crisis_nowcast", sector, quarter)))
     _safe("supply_chain", lambda: _trim(run_skill("supply_chain_risk", sector, quarter)))
-    _safe("cross_sector", lambda: _trim(run_skill("cross_sector", sector, quarter)))
+    # cross_sector and robustness are "setup"-only skills in router.py — their real
+    # computation lives in cross_sector_analysis()/robustness_suite(), called
+    # directly here (same as router.answer()'s special-case branches do), not via
+    # run_skill() which would only ever run agent_setup.
+    from .cross_sector import cross_sector_analysis
+    _cs_secs = sorted({sector, "M", "J", "K", "C"})
+    _safe("cross_sector", lambda: {"cross_sector": cross_sector_analysis(_cs_secs, target=sector)})
     _safe("valuation", lambda: _trim(run_skill("valuation_npv", sector, quarter)))
     _safe("competition", lambda: _trim(run_skill("competition", sector, quarter)))
-    _safe("robustness", lambda: _trim(run_skill("robustness", sector, quarter)))
+    from .advanced_econ import robustness_suite
+    _safe("robustness", lambda: {"robustness": robustness_suite(sector)})
 
     # --- analytics that compute directly ---
     from .source_diagnostic import source_contribution
@@ -124,8 +131,9 @@ def _key_findings(blocks: dict) -> list[str]:
     r = g("cross_sector")
     if isinstance(r, dict) and r.get("cross_sector"):
         cs = r["cross_sector"]
-        f.append(f"Spillovers: R²={cs.get('spillover_r2','—')}, "
-                 f"{len(cs.get('granger_links', []))} significant Granger links.")
+        sig_links = [gl for gl in cs.get("granger", []) if gl.get("significant")]
+        f.append(f"Spillovers: R²={cs.get('spillover', {}).get('overall', {}).get('r2','—')}, "
+                 f"{len(sig_links)} significant Granger links.")
     r = g("valuation")
     if isinstance(r, dict) and r.get("npv"):
         npv = r["npv"]

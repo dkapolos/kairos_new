@@ -26,6 +26,16 @@ from ..agents.strategy import agent_real_options, agent_game_theory
 from ..agents.decision import (
     agent_competitive_rl, agent_npv, agent_xai, agent_output,
 )
+from ..agents.critic import (
+    agent_model_selection_critic, agent_output_critic, critique_skill_choice,
+)
+
+# Run right after the matching agent in run_skill()'s loop, mirroring the
+# critic nodes graph.py inserts into the LangGraph PIPELINE — without this,
+# the router/chat/API path (this file) would show no automatic review at all
+# for model_selection/output, while the dashboard/CLI path (graph.py) would.
+CRITICS_AFTER = {"model_selection": agent_model_selection_critic,
+                 "output": agent_output_critic}
 
 AGENTS = {
     "setup": agent_setup,
@@ -257,8 +267,13 @@ def extract_sectors(question: str) -> list[str]:
             tok = tok.strip().upper()
             if tok in _KNOWN_SECTORS and tok not in found:
                 found.append(tok)
-    # standalone capital letters in the ORIGINAL text like "M, J, K"
-    for tok in re.findall(r"\b([A-Z])\b", question):
+    # standalone capital letters in the ORIGINAL text like "M, J, K" — excludes
+    # letters adjacent to '&' or another word-char, so common abbreviations like
+    # "R&D" or "S&P" don't get silently misread as "sector R"/"sector S" (a real
+    # bug: "relationship between R&D investment and value added" used to route
+    # to sector R — Arts/entertainment — with no indication in the response that
+    # a different sector than requested was actually used).
+    for tok in re.findall(r"(?<![\w&])([A-Z])(?![\w&])", question):
         if tok in _KNOWN_SECTORS and tok not in found:
             found.append(tok)
     # friendly words
@@ -314,6 +329,7 @@ def route(question: str) -> dict:
             user=(f'User question: "{question}"\n'
                   'Return {"skill_id": "<one id from the list>", '
                   '"rationale": "<one sentence why>"}'),
+            agent="router",
         )
         if out and out.get("skill_id") in SKILL_BY_ID:
             return {"skill_id": out["skill_id"],
@@ -328,12 +344,16 @@ def run_skill(skill_id: str, sector: str = "M", quarter: str = "2022Q1",
     s = state or new_state(sector, quarter)
     for name in skill.agents:
         s = AGENTS[name](s)
+        critic_fn = CRITICS_AFTER.get(name)
+        if critic_fn is not None:
+            s = critic_fn(s)
     return s
 
 
 def answer(question: str, sector: str = "M", quarter: str = "2022Q1") -> dict:
     """Full router pass: choose skill, run it, return result + transparency."""
     decision = route(question)
+    router_critic = critique_skill_choice(question, decision)
     skill = SKILL_BY_ID[decision["skill_id"]]
     extra = {}
     if skill.id == "resilience":
@@ -374,8 +394,15 @@ def answer(question: str, sector: str = "M", quarter: str = "2022Q1") -> dict:
         from ..agents.analytical import agent_setup
         state = agent_setup(new_state(sector, quarter))  # minimal context
     elif skill.id == "source_diagnostic":
-        import os
-        os.environ.setdefault("KAIROS_NOWCAST_LIVE", "1")
+        from .live_context import get_live, force_live
+        # Same reasoning as convergence/quarterly_resilience below: this tool
+        # is meaningless without live data, so force_live() overrides an
+        # explicit live:false — surface that instead of silently ignoring it.
+        if not get_live():
+            extra["live_note"] = ("This analysis needs live nowcast source data and "
+                                  "always fetches it — the 'Live data' toggle has no "
+                                  "effect for this question.")
+        force_live()
         secs = extract_sectors(question)
         sec = secs[0] if secs else sector
         from ..core.source_diagnostic import source_contribution
@@ -389,6 +416,15 @@ def answer(question: str, sector: str = "M", quarter: str = "2022Q1") -> dict:
         from .state import new_state
         state = new_state(sector, quarter)
     elif skill.id == "showcase":
+        from .live_context import get_live
+        # run_showcase() defaults to live=True and force_live()s internally
+        # regardless of the request's toggle (it runs ~18 sub-analyses, most
+        # of which need live data) — same as source_diagnostic/convergence
+        # above, surface that instead of silently ignoring live:false.
+        if not get_live():
+            extra["live_note"] = ("This runs the full framework including several "
+                                  "live-data-only analyses — the 'Live data' toggle "
+                                  "has no effect here.")
         secs = extract_sectors(question)
         sec = secs[0] if secs else sector
         from ..core.showcase import run_showcase
@@ -421,8 +457,18 @@ def answer(question: str, sector: str = "M", quarter: str = "2022Q1") -> dict:
         from ..agents.analytical import agent_setup
         state = agent_setup(new_state(sector, quarter))
     elif skill.id == "convergence":
-        import os
-        os.environ.setdefault("KAIROS_NOWCAST_LIVE", "1")
+        from .live_context import get_live, force_live
+        # convergence_test()/fetch_gdp_per_capita() have no offline path at all
+        # (deliberately — an "evidence tool" that refuses to fabricate rather
+        # than silently degrading), so force_live() here doesn't actually
+        # override anything the function itself checks; it always fetches
+        # live regardless of the user's toggle. Surface that explicitly
+        # instead of silently ignoring an explicit live:false request.
+        if not get_live():
+            extra["live_note"] = ("This analysis needs live World Bank/Eurostat data and "
+                                  "always fetches it — the 'Live data' toggle has no "
+                                  "effect for this question.")
+        force_live()
         secs = extract_sectors(question)
         sec = secs[0] if secs else sector
         from ..core.convergence import convergence_test
@@ -463,8 +509,16 @@ def answer(question: str, sector: str = "M", quarter: str = "2022Q1") -> dict:
         from ..agents.analytical import agent_setup
         state = agent_setup(new_state(sector, quarter))
     elif skill.id in ("quarterly_resilience", "governance", "recovery"):
-        import os
-        os.environ.setdefault("KAIROS_NOWCAST_LIVE", "1")   # these need live data
+        from .live_context import get_live, force_live
+        # Same as convergence above: these have no offline fallback at all,
+        # so force_live() doesn't override anything the functions themselves
+        # check — they always fetch live. Surface that when the user
+        # explicitly asked for offline data instead of silently ignoring it.
+        if not get_live():
+            extra["live_note"] = ("This analysis needs live Eurostat/World Bank data and "
+                                  "always fetches it — the 'Live data' toggle has no "
+                                  "effect for this question.")
+        force_live()
         secs = extract_sectors(question)
         sec = secs[0] if secs else sector
         extra["sectors_used"] = [sec]
@@ -493,6 +547,7 @@ def answer(question: str, sector: str = "M", quarter: str = "2022Q1") -> dict:
         "skill_title": skill.title,
         "rationale": decision["rationale"],
         "router_source": decision["source"],
+        "router_critic": router_critic,
         "agents_run": skill.agents,
         "state": state,
         **extra,

@@ -19,12 +19,15 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .live_cache import cached_fetch
+
 GDP_INDICATOR = "NY.GDP.PCAP.PP.KD"          # GDP per capita, PPP, constant intl $
 ISO3 = ["AUT", "BEL", "BGR", "CZE", "DEU", "DNK", "EST", "GRC", "ESP", "FIN",
         "FRA", "HRV", "HUN", "ITA", "LTU", "LVA", "NLD", "POL", "PRT", "ROU",
         "SWE", "SVN", "SVK"]
 
 
+@cached_fetch()
 def fetch_gdp_per_capita(year: int = 2000) -> pd.Series | None:
     """Initial GDP per capita (PPP) per country from the World Bank API."""
     import requests

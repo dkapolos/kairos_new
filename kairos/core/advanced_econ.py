@@ -215,7 +215,9 @@ def hansen_threshold(df: pd.DataFrame, dep: str, regressor: str,
     b, *_ = np.linalg.lstsq(Z, y, rcond=None)
     sse_linear = float(np.sum((y - Z @ b) ** 2))
     n = len(y)
-    f_stat = (sse_linear - best["sse"]) / (best["sse"] / (n - 4)) if best["sse"] > 0 else np.nan
+    # nested F-test: threshold model adds 2 params (separate intercept+slope per
+    # regime) over the pooled linear model, so the numerator is divided by q=2.
+    f_stat = ((sse_linear - best["sse"]) / 2) / (best["sse"] / (n - 4)) if best["sse"] > 0 else np.nan
     return {"method": "Hansen single threshold", "n": int(n),
             "threshold_var": threshold_var,
             "gamma_star": round(best["gamma"], 4),

@@ -54,9 +54,12 @@ def forecast_panel(panel_ts: pd.DataFrame, nowcast: dict | None = None,
     out = {}
     for c, sub in panel_ts.sort_values("year").groupby("country"):
         dlog = _safe_log(sub["VA_Q"].to_numpy())
-        dlog = np.diff(dlog)                      # Δln ≈ growth rate
-        base_growth = _ar_forecast(dlog, h=4)     # quarterly-ish steps
-        annual = (1 + base_growth) ** 4 - 1 if abs(base_growth) < 0.5 else base_growth * 4
+        dlog = np.diff(dlog)                      # Δln ≈ ANNUAL growth rate (panel_ts is
+                                                    # one row per country-YEAR; VA_Q's "_Q"
+                                                    # suffix means chain-linked volume, not
+                                                    # quarterly — see data/variables.py)
+        base_growth = _ar_forecast(dlog, h=4)     # mean of the next 4 years' growth
+        annual = base_growth                      # already annual — no compounding needed
         cp = float(crisis_prob.get(c, 0.0))
         # crisis overlay: haircut up to 12 pp at crisis_prob = 1
         adjusted = annual - 0.12 * cp

@@ -15,13 +15,18 @@ from ..agents.strategy import agent_real_options, agent_game_theory
 from ..agents.decision import (
     agent_competitive_rl, agent_npv, agent_xai, agent_output,
 )
+from ..agents.critic import agent_model_selection_critic, agent_output_critic
 
-# ordered pipeline (node name -> function)
+# ordered pipeline (node name -> function). The two "*_critic" nodes are
+# independent LLM reviews of the decision made by the node right before them
+# (see kairos/agents/critic.py) — they don't change state other agents read,
+# they just annotate state["critic"] so a bad LLM call is flagged, not just run.
 PIPELINE = [
     ("setup", agent_setup),
     ("diagnostics", agent_diagnostics),
     ("nowcasting", agent_nowcasting),
     ("model_selection", agent_model_selection),
+    ("model_selection_critic", agent_model_selection_critic),
     ("forecast", agent_forecast),
     ("supply_chain", agent_supply_chain),
     ("transmission", agent_transmission),
@@ -31,6 +36,7 @@ PIPELINE = [
     ("npv", agent_npv),
     ("xai", agent_xai),
     ("output", agent_output),
+    ("output_critic", agent_output_critic),
 ]
 
 

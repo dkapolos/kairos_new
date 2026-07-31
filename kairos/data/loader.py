@@ -11,13 +11,65 @@ Column detection is fuzzy (headers vary), and a synthetic fallback fills any
 feature whose file is missing so the pipeline always runs.
 """
 from __future__ import annotations
+import io
 import re
+import zipfile
 from pathlib import Path
 import numpy as np
 import pandas as pd
 from rich.console import Console
 
 from ..core.config import CFG
+
+# Namespace prefixes used by ISO/IEC 29500 "Strict" OOXML (conformance="strict"
+# in workbook.xml) -> the "Transitional" equivalents every common Python xlsx
+# reader (openpyxl, calamine) actually understands. Excel can save either
+# flavour; a Strict export makes openpyxl report ZERO sheets (silently, no
+# error) because it can't resolve <sheet> entries under a namespace it
+# doesn't recognize — this bit CPI2025_Results.xlsx, which loader.py's own
+# fallback logic then silently papered over with synthetic CPI data on every
+# load. See _read_possibly_strict_ooxml below.
+_STRICT_OOXML_NS = {
+    b"http://purl.oclc.org/ooxml/spreadsheetml/main":
+        b"http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+    b"http://purl.oclc.org/ooxml/officeDocument/relationships":
+        b"http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    b"http://purl.oclc.org/ooxml/officeDocument/customProperties":
+        b"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties",
+    b"http://purl.oclc.org/ooxml/officeDocument/docPropsVTypes":
+        b"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes",
+    b"http://purl.oclc.org/ooxml/officeDocument/extendedProperties":
+        b"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties",
+    b"http://purl.oclc.org/ooxml/drawingml/main":
+        b"http://schemas.openxmlformats.org/drawingml/2006/main",
+    b"http://purl.oclc.org/ooxml/drawingml/chart":
+        b"http://schemas.openxmlformats.org/drawingml/2006/chart",
+    b"http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing":
+        b"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",
+}
+
+
+def _read_possibly_strict_ooxml(path: Path):
+    """Return something pandas can read (the path itself, or an in-memory
+    rewritten copy) — transparently converts a Strict-OOXML .xlsx to
+    Transitional so openpyxl can actually see its sheets."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            wb_xml = zf.read("xl/workbook.xml")
+            if b"purl.oclc.org/ooxml" not in wb_xml:
+                return path  # normal Transitional file — no conversion needed
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
+                for item in zf.infolist():
+                    data = zf.read(item.filename)
+                    if item.filename.endswith((".xml", ".rels")):
+                        for old, new in _STRICT_OOXML_NS.items():
+                            data = data.replace(old, new)
+                    zout.writestr(item, data)
+            buf.seek(0)
+            return buf
+    except Exception:  # noqa: BLE001
+        return path  # any issue inspecting/rewriting -> let the normal path try and fail
 
 console = Console()
 
@@ -108,16 +160,6 @@ def _read_csv(path: Path):
     return pd.read_csv(path) if path.exists() else None
 
 
-def _read_excel_sheets(path: Path):
-    if not path.exists():
-        return None
-    try:
-        return pd.read_excel(path, sheet_name=None)  # dict of all sheets
-    except Exception as e:  # noqa: BLE001
-        console.print(f"[yellow]Could not read {path.name}: {e}[/]")
-        return None
-
-
 # ---------- individual feature loaders ----------
 def _load_eci(d: Path, year: int) -> dict[str, float] | None:
     df = _read_csv(d / "growth_proj_eci_rankings.csv")
@@ -140,10 +182,15 @@ def _load_cpi(d: Path, year: int) -> dict[str, float] | None:
         return None
     # The real file has a title banner; the timeseries sheet has headers on row 4
     # (header=3) with columns 'ISO3' and 'CPI score YYYY'. Some builds of this file
-    # trip openpyxl, so fall back to the calamine engine.
+    # trip openpyxl, so fall back to the calamine engine. Also transparently
+    # handles a Strict-OOXML export (see _read_possibly_strict_ooxml).
+    src = _read_possibly_strict_ooxml(path)
+
     def _read(sheet, header, engine):
         try:
-            return pd.read_excel(path, sheet_name=sheet, header=header, engine=engine)
+            if isinstance(src, io.BytesIO):
+                src.seek(0)
+            return pd.read_excel(src, sheet_name=sheet, header=header, engine=engine)
         except Exception:  # noqa: BLE001
             return None
 
@@ -177,27 +224,6 @@ def _load_cpi(d: Path, year: int) -> dict[str, float] | None:
                     if len(m) > 10:
                         return m
     return None
-
-
-def _load_klems(path: Path, value_pat: str, sector: str, year: int):
-    sheets = _read_excel_sheets(path)
-    if not sheets:
-        return None
-    # KLEMS files may be one sheet or many; concatenate all
-    df = pd.concat(sheets.values(), ignore_index=True) if len(sheets) > 1 \
-        else list(sheets.values())[0]
-    ccol = _find_col(df, r"geo", r"iso", r"country", r"^cntry")
-    ycol = _find_col(df, r"^year$", r"\byear\b", r"\btime\b")
-    scol = _find_col(df, r"nace", r"sector", r"industry", r"code")
-    vcol = _find_col(df, value_pat)
-    if not (ccol and vcol):
-        return None
-    if scol is not None:
-        df = df[df[scol].astype(str).str.upper().str.contains(sector.upper(), na=False)]
-    if ycol and year in set(pd.to_numeric(df[ycol], errors="coerce").dropna().astype(int)):
-        df = df[pd.to_numeric(df[ycol], errors="coerce") == year]
-    df = df.dropna(subset=[vcol])
-    return {_iso3(r[ccol]): float(r[vcol]) for _, r in df.iterrows()}
 
 
 # ---------- synthetic fallback ----------

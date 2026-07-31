@@ -155,7 +155,9 @@ def llm_select(sample: dict) -> str:
               f"ADF(resid) p={d['adf_res_p']:.3f}, lagged-y p={d['lag_p']:.3f}, "
               f"Chow F={d['break_f']:.2f}, nonlinearity p={d['nonlin_p']:.3f}, "
               f"extra_regressor={d['extra_col']}.\n"
-              'Return {"family": "<one id from the list>"}'))
+              'Return {"family": "<one id from the list>"}'),
+        agent="dgp_selector",
+    )
     if out and out.get("family") in DGP_LABELS:
         return out["family"]
     return rule_select(sample)

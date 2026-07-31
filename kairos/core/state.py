@@ -5,7 +5,6 @@ agent reads what it needs and writes its results back under a namespaced key.
 """
 from __future__ import annotations
 from typing import Any, TypedDict
-import pandas as pd
 
 
 class KairosState(TypedDict, total=False):
@@ -16,11 +15,24 @@ class KairosState(TypedDict, total=False):
 
     # --- data layer ---
     panel: Any                  # pd.DataFrame of cells (country x sector x year)
+    panel_ts: Any                # pd.DataFrame time-series panel (country x year), set by
+                                 # agent_diagnostics/agent_forecast/agent_transmission.
+                                 # MUST be declared here: LangGraph's compiled StateGraph
+                                 # (graph.py) only carries keys present in this TypedDict
+                                 # schema between nodes — any key an agent writes that isn't
+                                 # declared is silently dropped when run through
+                                 # run_orchestration(), even though it survives fine through
+                                 # the router's manual run_skill() loop (router.py), which
+                                 # doesn't do schema-based state merging. This bit us for
+                                 # real: panel_ts and nowcast_macro were both being written
+                                 # but silently lost on the graph path only.
     cells: list[dict[str, Any]] # per sector-country cell with features
 
     # --- agent outputs (namespaced) ---
     setup: dict[str, Any]           # Agent 0
     diagnostics: dict[str, Any]     # Agent 1
+    nowcast_macro: dict[str, Any]   # Agent 1.5 (macro-level nowcast, set by agent_nowcasting
+                                    # before per-cell adjustment — see note on panel_ts above)
     nowcast: dict[str, Any]         # Agent 1.5
     model_choice: dict[str, Any]    # Agent 2
     forecast: dict[str, Any]        # Agent 3
@@ -31,6 +43,7 @@ class KairosState(TypedDict, total=False):
     competitive_rl: dict[str, Any]  # Agent 9.5 (MADDPG)
     npv: dict[str, Any]             # Agent 10
     xai: dict[str, Any]             # Agent 7.5/7.6
+    critic: dict[str, Any]          # independent LLM review of key agent decisions
 
     # --- final ---
     recommendation: dict[str, Any]  # Agent 11 (executive output)

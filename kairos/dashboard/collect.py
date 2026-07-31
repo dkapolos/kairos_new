@@ -10,6 +10,7 @@ def collect(sector: str = "M", quarter: str = "2022Q1") -> dict:
     s = run_orchestration(sector, quarter)
     panel = s["panel"]
 
+    fc_detail = s.get("forecast", {}).get("detail", {})
     cells = []
     for _, r in panel.iterrows():
         c = r["country"]
@@ -18,6 +19,7 @@ def collect(sector: str = "M", quarter: str = "2022Q1") -> dict:
             "voc": r["voc"],
             "crisis_prob": s["nowcast"]["crisis_prob"].get(c),
             "growth": s["forecast"]["annual_growth"].get(c),
+            "growth_interval_80": fc_detail.get(c, {}).get("interval_80"),
             "sc_risk": s["supply_chain"]["risk_score"].get(c),
             "hhi": s["supply_chain"]["by_country"].get(c, {}).get("hhi"),
             "static_npv": s["npv"].get(c, {}).get("static_npv"),
@@ -42,5 +44,8 @@ def collect(sector: str = "M", quarter: str = "2022Q1") -> dict:
         "game_theory": s.get("game_theory", {}),
         "competitive_rl": s.get("competitive_rl", {}),
         "xai": s.get("xai", {}),
+        "model_choice": s.get("model_choice", {}),
+        "critic": s.get("critic", {}),
+        "forecast_meta": s.get("forecast", {}).get("meta", {}),
         "log": s.get("log", []),
     }

@@ -69,8 +69,8 @@ def _pair(v1: str, d1: pd.DataFrame, v2: str, d2: pd.DataFrame) -> dict:
         eu = (m.groupby("year")[["value_1", "value_2"]].mean()
                 .pct_change().dropna())
         if len(eu) >= 12:
-            for a, b, label in ((["value_2", "value_1"], None, f"{v1}→{v2}"),
-                                (["value_1", "value_2"], None, f"{v2}→{v1}")):
+            for a, label in ((["value_2", "value_1"], f"{v1}→{v2}"),
+                             (["value_1", "value_2"], f"{v2}→{v1}")):
                 res = grangercausalitytests(eu[a], maxlag=2, verbose=False)
                 p = min(res[l][0]["ssr_ftest"][1] for l in res)
                 granger[label] = round(float(p), 4)

@@ -36,7 +36,7 @@ def agent_real_options(s: KairosState) -> KairosState:
     res = {}
     for _, row in p.iterrows():
         c = row["country"]
-        S0 = max(0.5, 1 + fc[c] * 5)            # value scaled by forecast
+        S0 = max(0.5, 1 + fc.get(c, 0.0) * 5)   # value scaled by forecast
         sigma = 0.25 + 0.4 * s["nowcast"]["crisis_prob"][c]  # vol rises in crisis
         expand = _binomial_option(S0, 1.0, sigma, kind="expand")
         abandon = _binomial_option(S0, 1.0, sigma, kind="abandon")

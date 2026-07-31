@@ -121,6 +121,7 @@ def agent_output(s: KairosState) -> KairosState:
             user=f"Focus-cell recommendation data: {rec}. "
                  f"System default posture parameters (NOT user-stated): {s['ceo_posture']}.",
             temperature=0.3,
+            agent="output_narrative",
         )
         rec["narrative"] = narrative.strip() or _fallback_narrative(rec)
     else:

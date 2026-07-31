@@ -38,10 +38,10 @@ with st.sidebar:
     st.caption("Core forecasting uses 5 curated indicators; all 94 workbook "
                "variables are available — just ask (e.g. \"relationship "
                "between R&D and value added\").")
-    import os
+    from kairos.core.live_context import set_live
     live = st.toggle("Live data (Eurostat / World Bank)", value=True,
                      help="Needed for quarterly resilience, governance and recovery questions")
-    os.environ["KAIROS_NOWCAST_LIVE"] = "1" if live else "0"
+    set_live(live)
     with st.expander("Advanced"):
         quarter = st.text_input("Reference quarter", "2022Q1",
                                 help="Only affects point-in-time nowcast questions; "
@@ -65,6 +65,10 @@ for m in st.session_state.msgs:
             with st.expander(f"🔎 Routed to: {r['skill_title']}  ·  via {r['router_source']}"):
                 st.markdown(f"**Why:** {r['rationale']}")
                 st.markdown("**Agents run (in order):** " + " → ".join(r["agents_run"]))
+                rc = r.get("router_critic", {})
+                if rc:
+                    st.markdown(f"**Automatic review:** {rc.get('verdict', 'not_evaluated')} "
+                               f"— {rc.get('reasoning', '')}")
         if m.get("table") is not None:
             st.dataframe(m["table"], use_container_width=True, height=300)
         if m.get("chart") is not None:
@@ -88,10 +92,15 @@ if q:
         if expl:
             st.markdown(expl)
         routing = {"skill_title": res["skill_title"], "rationale": res["rationale"],
-                   "router_source": res["router_source"], "agents_run": res["agents_run"]}
+                   "router_source": res["router_source"], "agents_run": res["agents_run"],
+                   "router_critic": res.get("router_critic", {})}
         with st.expander(f"🔎 Routed to: {res['skill_title']}  ·  via {res['router_source']}"):
             st.markdown(f"**Why:** {res['rationale']}")
             st.markdown("**Agents run (in order):** " + " → ".join(res["agents_run"]))
+            rc = routing["router_critic"]
+            if rc:
+                st.markdown(f"**Automatic review:** {rc.get('verdict', 'not_evaluated')} "
+                           f"— {rc.get('reasoning', '')}")
         if summ["table"] is not None:
             st.dataframe(summ["table"], use_container_width=True, height=300)
         if summ["chart"] is not None:

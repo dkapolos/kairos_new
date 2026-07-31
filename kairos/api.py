@@ -24,16 +24,18 @@ CORS is open by default so a separately hosted frontend can call it; lock down
 `allow_origins` to your deployed UI domain in production.
 """
 from __future__ import annotations
+import math
 import os
 from typing import Any
 
 import pandas as pd
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .core.router import answer
 from .core.answer import summarize, explain
+from .core.live_context import set_live
 from .data.loader import NACE_SECTORS
 
 app = FastAPI(title="KAIROS API",
@@ -55,16 +57,34 @@ class AskRequest(BaseModel):
     sector: str = Field("M", description="NACE sector code, e.g. 'M' or 'C'")
     quarter: str = Field("2022Q1", description="Reference quarter (advanced; nowcast only)")
     explain: bool = Field(True, description="Add an LLM natural-language explanation if available")
+    live: bool = Field(True, description="Use live Eurostat/World Bank/GDELT data where relevant")
+
+    @field_validator("question")
+    @classmethod
+    def _question_not_blank(cls, v: str) -> str:
+        # min_length=1 counts raw characters before stripping, so " " (a
+        # single space) passed validation and silently fell through to
+        # router.py's "no keyword matched" default (full_recommendation)
+        # instead of a clear rejection.
+        v = v.strip()
+        if not v:
+            raise ValueError("question must not be blank")
+        return v
+
+
+def _clean_float(v: Any) -> Any:
+    """None out NaN/Infinity — Starlette's default JSONResponse serializes
+    Infinity as the bare (invalid-JSON) token `Infinity`, which would break
+    the frontend's res.json() with a misleading generic connection error."""
+    if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+        return None
+    return v
 
 
 def _df_to_json(df: pd.DataFrame | None) -> dict[str, Any] | None:
     if df is None or not isinstance(df, pd.DataFrame) or df.empty:
         return None
-    import math
-    rows = []
-    for rec in df.astype(object).values.tolist():
-        rows.append([None if (isinstance(v, float) and math.isnan(v)) else v
-                     for v in rec])
+    rows = [[_clean_float(v) for v in rec] for rec in df.astype(object).values.tolist()]
     return {"columns": [str(c) for c in df.columns], "rows": rows}
 
 
@@ -77,9 +97,9 @@ def _chart_to_json(chart: Any) -> dict[str, Any] | None:
         if not isinstance(cdf, pd.DataFrame) or cdf.shape[1] < 2:
             return None
         x_label = [c for c in cdf.columns if c != y_label][0]
-        cdf = cdf.where(pd.notnull(cdf), None)
-        return {"type": "bar", "x": str(x_label), "y": str(y_label),
-                "data": cdf.to_dict("records")}
+        data = [{k: _clean_float(v) for k, v in rec.items()}
+                for rec in cdf.to_dict("records")]
+        return {"type": "bar", "x": str(x_label), "y": str(y_label), "data": data}
     except Exception:  # noqa: BLE001
         return None
 
@@ -102,6 +122,7 @@ def ask(req: AskRequest) -> dict[str, Any]:
     if req.sector and req.sector not in NACE_SECTORS:
         return {"error": f"unknown sector '{req.sector}'",
                 "valid_sectors": list(NACE_SECTORS.keys())}
+    set_live(req.live)
     result = answer(req.question, sector=req.sector, quarter=req.quarter)
     summary = summarize(result)
     text = summary.get("text", "") or ""
@@ -116,11 +137,30 @@ def ask(req: AskRequest) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             pass
     routed = result.get("rationale") or result.get("skill_id", "")
+    # Several skills resolve the ACTUAL sector to analyze from the question
+    # text (extract_sectors()) rather than using req.sector verbatim — e.g.
+    # router.py's "resilience"/"convergence"/"cross_country" branches etc.
+    # all set "sectors_used" to whatever they really computed against, which
+    # can differ from what was requested. Echo that back instead of blindly
+    # echoing req.sector, so a caller can detect a mismatch (this is exactly
+    # the field that would have caught the "R&D" -> sector R bug at the API
+    # contract level, instead of only being visible by reading the text).
+    sectors_used = result.get("sectors_used")
+    actual_sector = sectors_used[0] if sectors_used else req.sector
+    # The critic/automatic-review verdicts (kairos/agents/critic.py) were only
+    # ever surfaced in the Streamlit dashboard/chat — every React/API consumer
+    # was blind to them even though it's a core part of what this session
+    # added. router_critic reviews the skill choice itself (every question);
+    # critic reviews individual agent decisions (model_selection/output
+    # narrative), populated only when those agents actually ran.
     return {
         "skill_id": result.get("skill_id"),
         "routed_to": routed,
-        "sector": req.sector,
+        "sector": actual_sector,
+        "requested_sector": req.sector,
         "text": text,
         "table": _df_to_json(summary.get("table")),
         "chart": _chart_to_json(summary.get("chart")),
+        "router_critic": result.get("router_critic"),
+        "critic": (result.get("state") or {}).get("critic"),
     }

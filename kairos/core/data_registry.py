@@ -27,6 +27,19 @@ SOURCES = [
      "feeds": "governance vs resilience tests", "frequency": "annual, live"},
     {"name": "World Bank GDP per capita (PPP)", "provider": "World Bank API",
      "feeds": "convergence test", "frequency": "annual, live"},
+    {"name": "Eurostat STS_TRTU_M retail trade", "provider": "Eurostat API",
+     "feeds": "nowcast demand signal", "frequency": "monthly, live"},
+    {"name": "ECB credit spread (all-issuer vs AAA govt yields)", "provider": "ECB SDW",
+     "feeds": "nowcast credit-risk signal", "frequency": "monthly, live"},
+    {"name": "Economic Policy Uncertainty index", "provider": "policyuncertainty.com",
+     "feeds": "nowcast uncertainty signal", "frequency": "monthly, live"},
+    {"name": "ECB CISS (Composite Indicator of Systemic Stress)", "provider": "ECB SDW",
+     "feeds": "nowcast systemic-stress signal", "frequency": "daily→monthly, live"},
+    {"name": "IMF WEO real GDP growth", "provider": "IMF DataMapper API",
+     "feeds": "nowcast forward-looking growth signal (incl. IMF forecasts)",
+     "frequency": "annual, live"},
+    {"name": "Euro Stoxx 50 realized volatility", "provider": "Yahoo Finance (yfinance)",
+     "feeds": "nowcast market-stress signal", "frequency": "daily→monthly, live"},
 ]
 
 

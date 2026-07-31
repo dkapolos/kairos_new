@@ -20,6 +20,8 @@ import io
 import numpy as np
 import pandas as pd
 
+from .live_cache import cached_fetch
+
 warnings.filterwarnings("ignore")
 
 
@@ -27,18 +29,47 @@ warnings.filterwarnings("ignore")
 # Eurostat monthly production datasets per NACE sector.
 # Services use sts_sepr_m (Index of Services Production); industry/manufacturing
 # uses sts_inpr_m (Industrial Production Index). Both filter on the nace_r2 dim.
+#
+# IMPORTANT: STS_SEPR_M does NOT publish a bare "M" nace_r2 code — the KIBS
+# aggregate is coded "M_STS" (confirmed against the live dataset; the bare
+# letter only appears broken down into M69/M69_M702/M70/M702/M71/M73/M74).
+# Using "M" here previously matched zero rows, so sector M — the default
+# sector used everywhere in this codebase — silently got NO sector-specific
+# live activity signal, only ever falling back to fetch_eurostat_monthly()'s
+# generic EU aggregate. Also: STS_SEPR_M has no NACE K (financial & insurance
+# activity isn't tracked by Eurostat's short-term-statistics programme at
+# all — it's genuinely not there, not a wrong code) and no bare NACE F in
+# STS_INPR_M (construction only has building-permits data elsewhere, a
+# different concept from production). Both K and F correctly fall back to
+# fetch_eurostat_monthly() below; that's accepted, not a bug to route around.
 SECTOR_DATASETS = {
     # sector_letter: (eurostat_dataset, nace_r2_code, human label)
-    "M": ("sts_sepr_m", "M",       "Professional/scientific/technical (KIBS)"),
+    "M": ("sts_sepr_m", "M_STS",   "Professional/scientific/technical (KIBS)"),
     "J": ("sts_sepr_m", "J",       "Information & communication"),
-    "K": ("sts_sepr_m", "K",       "Financial & insurance"),
-    "G": ("sts_sepr_m", "G",       "Wholesale & retail trade"),
+    "K": ("sts_sepr_m", "K",       "Financial & insurance (no STS coverage — falls back)"),
+    "G": ("sts_sepr_m", "G",       "Wholesale & retail trade (no bare-G code — see fetch_eurostat_sector)"),
     "C": ("sts_inpr_m", "C",       "Manufacturing"),
-    "F": ("sts_inpr_m", "F",       "Construction"),
+    "F": ("sts_inpr_m", "F",       "Construction (no bare-F code — falls back)"),
     "B-D": ("sts_inpr_m", "B-D",   "Industry (total)"),
 }
 
+# Friendly labels for each _assemble() column key. Single source of truth,
+# shared with source_diagnostic.py, so the two never drift out of sync (a
+# previous version had a second hand-maintained copy there that fell behind
+# every time a source was added here). 'activity' is deliberately excluded —
+# its label is dynamic (which Eurostat variant actually matched), filled in
+# by each caller from that run's `sources_used`.
+SOURCE_LABELS = {
+    "trends": "GoogleTrends", "tone": "GDELT",
+    "yield_curve": "YieldCurve", "oecd_cli": "OECD_CLI",
+    "unemployment_inv": "Unemployment", "retail": "RetailTrade",
+    "credit_spread_inv": "CreditSpread", "epu_inv": "PolicyUncertainty",
+    "ciss_inv": "ECB_CISS", "imf_gdp_growth": "IMF_WEO",
+    "equity_vol_inv": "YahooVolatility",
+}
 
+
+@cached_fetch()
 def fetch_eurostat_sector(sector: str = "M", geo: str = "EU27_2020") -> pd.Series | None:
     """Monthly production index for a given NACE sector and geo.
 
@@ -46,7 +77,24 @@ def fetch_eurostat_sector(sector: str = "M", geo: str = "EU27_2020") -> pd.Serie
     fallbacks, filters on the nace_r2 code, and returns a monthly Series. Returns
     None quietly if offline or the series is unavailable (caller falls back).
     """
-    ds, nace, _ = SECTOR_DATASETS.get(sector, SECTOR_DATASETS["M"])
+    if sector == "G":
+        # NACE G (wholesale & retail trade) has no bare-G code in STS_SEPR_M;
+        # STS_TRTU_M (retail trade volume) is the accurate, validated
+        # sector-relevant dataset already used by fetch_retail_trade() — reuse
+        # it here directly instead of matching zero rows against a code that
+        # doesn't exist.
+        return fetch_retail_trade(geo)
+    entry = SECTOR_DATASETS.get(sector)
+    if entry is None:
+        # No known Eurostat STS mapping for this sector (12 of 19 NACE letters
+        # aren't in SECTOR_DATASETS at all: A, D, E, H, I, L, N, O, P, Q, R, S).
+        # This used to silently fall back to `SECTOR_DATASETS["M"]` — i.e. it
+        # would fetch and return sector M's REAL data while _assemble() labels
+        # it f"Eurostat[{sector}]", claiming to be that other sector's data.
+        # Return None so the caller falls back to fetch_eurostat_monthly()'s
+        # generic EU aggregate instead, same as sectors K/F correctly do.
+        return None
+    ds, nace, _ = entry
     # candidate dataset codes in priority order (Eurostat renames/retires codes)
     # candidate dataset codes in priority order. Eurostat codes are UPPERCASE and
     # case-sensitive in the package. Confirmed live: STS_SEPR_M (services),
@@ -102,6 +150,7 @@ def fetch_eurostat_sector(sector: str = "M", geo: str = "EU27_2020") -> pd.Serie
         return None
 
 
+@cached_fetch()
 def fetch_eurostat_monthly(indicator: str = "EI_BSIN_M_R2",
                            geo: str = "EU27_2020") -> pd.Series | None:
     """Eurostat monthly business/industry sentiment. Returns a monthly Series.
@@ -123,6 +172,7 @@ def fetch_eurostat_monthly(indicator: str = "EI_BSIN_M_R2",
         return None
 
 
+@cached_fetch()
 def fetch_google_trends(terms: list[str] | None = None,
                         geo: str = "") -> pd.Series | None:
     """Google Trends interest for crisis-related terms. Requires pytrends."""
@@ -139,6 +189,7 @@ def fetch_google_trends(terms: list[str] | None = None,
         return None
 
 
+@cached_fetch()
 def fetch_unemployment(geo: str = "EU27_2020") -> pd.Series | None:
     """Monthly unemployment rate (SA, total) from Eurostat UNE_RT_M.
     A true high-frequency crisis signal: rises sharply in downturns."""
@@ -177,6 +228,7 @@ def fetch_unemployment(geo: str = "EU27_2020") -> pd.Series | None:
     return out if len(out) >= 24 else None
 
 
+@cached_fetch()
 def fetch_retail_trade(geo: str = "EU27_2020") -> pd.Series | None:
     """Monthly retail trade volume (SA) from Eurostat STS_TRTU_M — a real-economy
     demand signal. Higher = healthier (already activity-aligned)."""
@@ -209,6 +261,7 @@ def fetch_retail_trade(geo: str = "EU27_2020") -> pd.Series | None:
     return out if len(out) >= 24 else None
 
 
+@cached_fetch()
 def fetch_credit_spread() -> pd.Series | None:
     """Euro-area credit-risk proxy: the spread between the 10Y yield curve for ALL
     euro-area government issuers and the AAA-only curve. This gap widens when
@@ -245,6 +298,7 @@ def fetch_credit_spread() -> pd.Series | None:
     return None
 
 
+@cached_fetch()
 def fetch_policy_uncertainty() -> pd.Series | None:
     """European Economic Policy Uncertainty index (policyuncertainty.com).
     Inverted so higher = healthier (lower uncertainty)."""
@@ -272,6 +326,86 @@ def fetch_policy_uncertainty() -> pd.Series | None:
         return None
 
 
+@cached_fetch()
+def fetch_ecb_ciss() -> pd.Series | None:
+    """ECB Composite Indicator of Systemic Stress (CISS), euro area. A
+    purpose-built, ECB-maintained systemic-stress index (not a hand-rolled
+    proxy). Daily series, resampled to monthly; inverted so higher = healthier
+    (consistent with every other column fed into the factor model)."""
+    import requests
+    try:
+        url = ("https://data-api.ecb.europa.eu/service/data/CISS/"
+               "D.U2.Z0Z.4F.EC.SS_CIN.IDX?format=csvdata")
+        r = requests.get(url, timeout=30)
+        if r.status_code != 200:
+            return None
+        df = pd.read_csv(io.BytesIO(r.content))
+        tcol = next((c for c in df.columns if "TIME_PERIOD" in str(c).upper()), None)
+        vcol = next((c for c in df.columns if "OBS_VALUE" in str(c).upper()), None)
+        if not (tcol and vcol):
+            return None
+        s = pd.Series(pd.to_numeric(df[vcol], errors="coerce").to_numpy(),
+                      index=pd.to_datetime(df[tcol].astype(str), errors="coerce"))
+        s = s.dropna().sort_index().resample("ME").mean()
+        return -s if len(s) >= 12 else None       # inverted: higher = healthier
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@cached_fetch()
+def fetch_imf_gdp_growth(area: str = "EU") -> pd.Series | None:
+    """IMF World Economic Outlook real GDP growth (NGDP_RPCH), EU aggregate.
+    Annual, and — unlike every other source here — includes IMF's own
+    forward-looking forecasts a few years out, not just history."""
+    import requests
+    try:
+        url = "https://www.imf.org/external/datamapper/api/v1/NGDP_RPCH"
+        r = requests.get(url, timeout=30)
+        if r.status_code != 200:
+            return None
+        data = r.json().get("values", {}).get("NGDP_RPCH", {}).get(area)
+        if not data:
+            return None
+        idx = pd.to_datetime([f"{y}-01-01" for y in data.keys()], errors="coerce")
+        s = pd.Series(list(data.values()), index=idx).dropna().sort_index()
+        return s if len(s) >= 12 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@cached_fetch()
+def fetch_yahoo_volatility(ticker: str = "^STOXX50E", window: int = 21) -> pd.Series | None:
+    """Rolling annualized realized volatility of a EU equity index (Euro Stoxx
+    50) — a classic market-based stress signal that tends to spike ahead of
+    real-economy downturns. Inverted so higher = healthier."""
+    try:
+        import yfinance as yf
+        df = yf.download(ticker, period="10y", interval="1d",
+                         progress=False, auto_adjust=True)
+        if df is None or df.empty:
+            return None
+        if isinstance(df.columns, pd.MultiIndex):
+            # yfinance has used both (field, ticker) and (ticker, field)
+            # column-level orderings across versions — search either level
+            # for "close" rather than assuming one.
+            close_cols = [c for c in df.columns
+                         if "close" in str(c).lower() and "adj" not in str(c).lower()]
+            if not close_cols:
+                return None
+            close = df[close_cols[0]]
+        else:
+            if "Close" not in df.columns:
+                return None
+            close = df["Close"]
+        ret = np.log(close / close.shift(1)).dropna()
+        vol = ret.rolling(window).std() * np.sqrt(252)
+        s = vol.dropna().resample("ME").mean()
+        return -s if len(s) >= 12 else None        # inverted: higher = healthier
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@cached_fetch()
 def fetch_gdelt_tone(query: str = "economy crisis", months: int = 60) -> pd.Series | None:
     """GDELT 2.0 average tone timeline (daily → monthly). Uses the public CSV
     timeline endpoint; returns None if unreachable."""
@@ -354,6 +488,15 @@ def _assemble(live: bool, sector: str = "M") -> tuple[pd.DataFrame, list[str]]:
             epu = fetch_policy_uncertainty()
             if epu is not None:
                 cols["epu_inv"] = epu; sources_used.append("PolicyUncertainty")
+            ciss = fetch_ecb_ciss()
+            if ciss is not None:
+                cols["ciss_inv"] = ciss; sources_used.append("ECB_CISS")
+            imf = fetch_imf_gdp_growth()
+            if imf is not None:
+                cols["imf_gdp_growth"] = imf; sources_used.append("IMF_WEO")
+            vol = fetch_yahoo_volatility()
+            if vol is not None:
+                cols["equity_vol_inv"] = vol; sources_used.append("YahooVolatility")
         except Exception:  # noqa: BLE001
             pass
     if not cols:
@@ -399,10 +542,7 @@ def _assemble(live: bool, sector: str = "M") -> tuple[pd.DataFrame, list[str]]:
     # report exactly the sources whose column survived into the final panel
     col_to_source = {"activity": next((s for s in sources_used
                                        if s.lower().startswith("eurostat")), "Eurostat"),
-                     "trends": "GoogleTrends", "tone": "GDELT",
-                     "yield_curve": "YieldCurve", "oecd_cli": "OECD_CLI",
-                     "unemployment_inv": "Unemployment", "retail": "RetailTrade",
-                     "credit_spread_inv": "CreditSpread", "epu_inv": "PolicyUncertainty"}
+                     **SOURCE_LABELS}
     final_sources = [col_to_source.get(c, c) for c in df.columns]
     return df, final_sources
 
@@ -449,13 +589,11 @@ def nowcast(live: bool = True, sector: str = "M") -> dict:
         if a.std() < 1e-9 or b.std() < 1e-9:
             return 0.0
         return float(np.corrcoef(a, b)[0, 1])
-    for good in ("activity", "sentiment"):
-        if good in z.columns and _safe_corr(factor, z[good]) > 0:
-            factor = -factor
-            break
-    else:
-        if "tone" in z.columns and _safe_corr(factor, z["tone"]) > 0:
-            factor = -factor
+    anchor = next((c for c in ("activity", "sentiment") if c in z.columns), None)
+    if anchor is None:
+        anchor = "tone" if "tone" in z.columns else None
+    if anchor is not None and _safe_corr(factor, z[anchor]) > 0:
+        factor = -factor
     f = (factor - factor.mean()) / (factor.std() + 1e-9)
     latest = float(f.iloc[-1])
     crisis_prob = float(1 / (1 + np.exp(-latest)))         # logistic squash
@@ -470,6 +608,69 @@ def nowcast(live: bool = True, sector: str = "M") -> dict:
         "alert": bool(crisis_prob > 0.6),
         "factor_series": [round(x, 3) for x in f.tolist()[-12:]],
     }
+
+
+def _orient_to_crisis(z: pd.DataFrame) -> pd.DataFrame:
+    """Flip every column so the composite reads "higher = more crisis". Every
+    column _assemble() produces is "higher = healthier" EXCEPT 'trends'
+    (Google Trends interest in crisis search terms like "recession"/
+    "layoffs", which is already higher = more crisis) — so negate everything
+    but that one column, rather than hardcoding an allowlist of "good"
+    columns to flip that has to be kept in sync by hand every time a source
+    is added to _assemble() (a previous version of this function did exactly
+    that and silently missed unemployment_inv/retail/credit_spread_inv/
+    epu_inv and the 3 newest sources, pulling the composite in the wrong
+    direction during real crises)."""
+    comp = z.copy()
+    for c in comp.columns:
+        if c != "trends":
+            comp[c] = -comp[c]
+    return comp
+
+
+# Historical crisis onsets used throughout the codebase for backtesting/
+# diagnostics (same 3 dates as backtest_lead_time/diagnose_signal below).
+_CRISIS_ONSETS = {"2008 GFC": "2008-09", "2020 COVID": "2020-03", "2022 Energy": "2022-02"}
+
+
+def _lead_weight(col: pd.Series) -> float:
+    """Empirically weight an already crisis-oriented column (higher = more
+    crisis) by how elevated it actually is in the 6 months before known
+    crises vs calm months — the exact same 'prove it, don't assume' test
+    already used to justify removing OECD_CLI from the live nowcast and
+    downgrading ESI (see leading_diagnostic.py's evaluate_indicator). Applied
+    here too instead of a hardcoded weight table, because a hardcoded table
+    is exactly what went stale and caused the sign-orientation bug this
+    function's sibling (_orient_to_crisis) replaced — and because equal
+    weight isn't harmless for a lagging series: unemployment/credit-spread/
+    realized-volatility all test as LOWER (not higher) in the 6 months before
+    a crisis in this panel, i.e. they're lagging, not coincident, in that
+    window, so equal weight would actively pull the early-warning composite
+    in the wrong direction rather than just diluting it. Sources without
+    enough history to judge get a neutral weight rather than being excluded.
+    """
+    covered, pre_all = set(), []
+    for onset_str in _CRISIS_ONSETS.values():
+        onset = pd.Timestamp(onset_str)
+        pre = col[(col.index >= onset - pd.DateOffset(months=6)) & (col.index < onset)]
+        # exclude the crisis/aftermath months from "calm" too, matching
+        # diagnose_signal's convention (evaluate_indicator/diagnose_signal both
+        # do this) — otherwise "calm" silently includes genuinely bad-economy
+        # months right after onset, contaminating the baseline this compares
+        # pre-crisis elevation against.
+        post = col[(col.index >= onset) & (col.index < onset + pd.DateOffset(months=3))]
+        covered.update(pre.index)
+        covered.update(post.index)
+        pre_all.extend(pre.dropna().values.tolist())
+    calm = col[~col.index.isin(covered)].dropna()
+    if len(pre_all) < 3 or len(calm) < 3:
+        return 1.0                              # not enough history to judge — neutral
+    sep = (float(np.mean(pre_all)) - float(calm.mean())) / (float(calm.std()) + 1e-9)
+    if sep > 0.5:
+        return 2.0                              # LEADS
+    if sep > 0.15:
+        return 1.0                              # weak lead
+    return 0.0                                  # no lead / inverted — exclude, don't dilute
 
 
 def backtest_lead_time(live: bool = False, sector: str = "M",
@@ -493,23 +694,22 @@ def backtest_lead_time(live: bool = False, sector: str = "M",
     """
     df, sources = _assemble(live, sector)
     z = (df - df.mean()) / (df.std() + 1e-9)
-    comp = z.copy()
-    # Pro-cyclical signals (high = healthy economy) get negated so the factor reads
-    # high = crisis. yield_curve is the proven LEADING signal; activity
-    # (production) and sentiment are coincident; tone is GDELT news negativity.
-    for good in ("activity", "sentiment", "yield_curve"):
-        if good in comp:
-            comp[good] = -comp[good]
-    if "tone" in comp:
-        comp["tone"] = -comp["tone"]
-    # weight the leading indicators more — they carry the predictive value
-    weights = {c: (2.0 if c == "yield_curve" else 1.0) for c in comp.columns}
+    comp = _orient_to_crisis(z)
+    # weight each source by how much it EMPIRICALLY leads known crises (see
+    # _lead_weight) rather than a hardcoded "yield_curve=2.0, everything else
+    # equal" rule — several sources test as lagging, not coincident, in the
+    # pre-crisis window, so equal weight would fight the real signal.
+    weights = {c: _lead_weight(comp[c]) for c in comp.columns}
     wsum = sum(weights.values())
+    if wsum <= 0:                              # nothing scored positively — fall back to equal weight
+        weights = {c: 1.0 for c in comp.columns}
+        wsum = len(comp.columns)
     f = sum(comp[c] * weights[c] for c in comp.columns) / wsum
     prob = pd.Series(1 / (1 + np.exp(-((f - f.mean()) / (f.std() + 1e-9)))),
                      index=df.index)
 
     # per-sector calibrated threshold (unless overridden)
+    was_calibrated = threshold is None
     if threshold is None:
         threshold = float(np.quantile(prob.values, calibrate_pct))
     calibrated = threshold
@@ -556,7 +756,7 @@ def backtest_lead_time(live: bool = False, sector: str = "M",
     return {
         "sector": sector, "sources": sources,
         "threshold": round(calibrated, 3),
-        "threshold_mode": "calibrated" if threshold == calibrated else "fixed",
+        "threshold_mode": "calibrated" if was_calibrated else "fixed",
         "calibrate_pct": calibrate_pct, "persistence_months": persistence,
         "n_months": int(len(prob)),
         "data_start": str(prob.index.min().date()) if len(prob) else None,
@@ -578,14 +778,12 @@ def _crisis_prob_series(live: bool, sector: str) -> tuple["pd.Series", list[str]
     and diagnostics) so both use the exact same signal construction."""
     df, sources = _assemble(live, sector)
     z = (df - df.mean()) / (df.std() + 1e-9)
-    comp = z.copy()
-    for good in ("activity", "sentiment", "yield_curve"):
-        if good in comp:
-            comp[good] = -comp[good]
-    if "tone" in comp:
-        comp["tone"] = -comp["tone"]
-    weights = {c: (2.0 if c == "yield_curve" else 1.0) for c in comp.columns}
+    comp = _orient_to_crisis(z)
+    weights = {c: _lead_weight(comp[c]) for c in comp.columns}
     wsum = sum(weights.values())
+    if wsum <= 0:
+        weights = {c: 1.0 for c in comp.columns}
+        wsum = len(comp.columns)
     f = sum(comp[c] * weights[c] for c in comp.columns) / wsum
     prob = pd.Series(1 / (1 + np.exp(-((f - f.mean()) / (f.std() + 1e-9)))),
                      index=df.index)

@@ -19,8 +19,17 @@ import pandas as pd
 
 
 def source_contribution(sector: str = "C") -> dict:
-    from .nowcasting import _assemble
-    df, sources = _assemble(live=True, sector=sector)
+    from .nowcasting import _assemble, SOURCE_LABELS
+    from .live_context import get_live
+    # NOT hardcoded live=True: this used to ignore the caller's live/offline
+    # choice entirely, so even a `live:false` API request paid the full cost
+    # of ~10 sequential live network fetches (each up to a 30s timeout) — a
+    # single request could hang the whole process behind api.py's env-var
+    # lock. router.py's "source_diagnostic" skill branch already calls
+    # force_live() before reaching here (this tool is meaningless without
+    # live data), so the normal path still runs live; a direct/offline call
+    # now correctly respects get_live() instead.
+    df, sources = _assemble(live=get_live(), sector=sector)
     if df is None or df.shape[1] < 2:
         return {"error": "need at least 2 live sources; run with KAIROS_NOWCAST_LIVE=1",
                 "sources": sources}
@@ -33,10 +42,7 @@ def source_contribution(sector: str = "C") -> dict:
     factor = u[:, 0]
     col_to_source = {"activity": next((s for s in sources
                                        if s.lower().startswith("eurostat")), "Eurostat"),
-                     "trends": "GoogleTrends", "tone": "GDELT",
-                     "yield_curve": "YieldCurve", "oecd_cli": "OECD_CLI",
-                     "unemployment_inv": "Unemployment", "retail": "RetailTrade",
-                     "credit_spread_inv": "CreditSpread", "epu_inv": "PolicyUncertainty"}
+                     **SOURCE_LABELS}
     cols = list(z.columns)
     rows = []
     for c in cols:
@@ -45,14 +51,18 @@ def source_contribution(sector: str = "C") -> dict:
         others = [o for o in cols if o != c]
         redun = max((abs(float(np.corrcoef(x, z[o].to_numpy())[0, 1])) for o in others),
                     default=0.0)
-        # unique variance: 1 - R² of x ~ all others
+        # unique variance: 1 - R² of x ~ all others (ss_res/ss_tot IS 1-R² — R² itself
+        # is 1 - ss_res/ss_tot, so do NOT subtract from 1 again here; a previous
+        # version did, which scored near-duplicate sources as ~1.0 "unique" and a
+        # genuinely independent source as ~0.0, exactly backwards from the verdict
+        # logic below and the module's own stated purpose).
         if others:
             A = z[others].to_numpy()
             beta, *_ = np.linalg.lstsq(np.column_stack([np.ones(len(A)), A]), x, rcond=None)
             pred = np.column_stack([np.ones(len(A)), A]) @ beta
             ss_res = float(np.sum((x - pred) ** 2))
             ss_tot = float(np.sum((x - x.mean()) ** 2)) + 1e-9
-            unique = max(0.0, 1 - ss_res / ss_tot)
+            unique = max(0.0, min(1.0, ss_res / ss_tot))
         else:
             unique = 1.0
         verdict = ("KEEP — unique signal" if unique > 0.4 and corr_f > 0.2 else

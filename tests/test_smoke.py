@@ -96,10 +96,16 @@ def test_lstm_forecaster():
     from kairos.data.loader import load_panel
     from kairos.core.lstm_forecaster import forecast_panel_lstm
     p = load_panel("C")
-    fc = forecast_panel_lstm(p, nowcast={"crisis_prob": {}}, epochs=10)
+    fc = forecast_panel_lstm(p, nowcast={"crisis_prob": {}}, sector="C")
     assert "_meta" in fc
     # at least some country forecasts present
     assert any(k != "_meta" for k in fc)
+    detail = {k: v for k, v in fc.items() if k != "_meta"}
+    assert all("interval_80" in v for v in detail.values())
+
+    # second call for the same sector should hit the persisted cache, not retrain
+    fc2 = forecast_panel_lstm(p, nowcast={"crisis_prob": {}}, sector="C")
+    assert fc2["_meta"]["cached"] is True
 
 
 def test_cross_sector():
@@ -113,6 +119,40 @@ def test_sector_extraction():
     from kairos.core.router import extract_sectors
     assert "M" in extract_sectors("spillovers between sector M and J")
     assert "C" in extract_sectors("how does manufacturing affect finance")
+
+
+def test_fmols_beats_ols_under_endogeneity():
+    """FMOLS's whole point is correcting the bias plain OLS has when a
+    regressor is endogenous (correlated with the equation error) in a
+    cointegrated system. On a known-truth synthetic DGP with that endogeneity
+    baked in, FMOLS should land closer to the true beta than OLS does. This
+    pins down correctness of the bias-correction math (Phillips-Hansen 1990),
+    which has no off-the-shelf reference implementation to test against."""
+    import numpy as np
+    from kairos.core.advanced_econ import fmols
+
+    def simulate(n, true_beta, seed, endog_phi=0.6, rho_u=0.5):
+        rng = np.random.default_rng(seed)
+        v = rng.normal(0, 1, size=(n, len(true_beta)))
+        eta = rng.normal(0, 1, size=n)
+        e = endog_phi * v[:, 0] + np.sqrt(1 - endog_phi ** 2) * eta
+        u = np.zeros(n)
+        for t in range(1, n):
+            u[t] = rho_u * u[t - 1] + e[t]
+        x = np.cumsum(v, axis=0)
+        y = 2.0 + x @ np.array(true_beta) + u
+        return y, x
+
+    true_beta = np.array([0.6, -0.3])
+    ols_err, fm_err = [], []
+    for r in range(60):
+        y, x = simulate(200, true_beta, seed=42 + r)
+        out = fmols(y, x)
+        fm_err.append(np.array(out["betas"]) - true_beta)
+        ols_err.append(np.array(out["betas_ols"]) - true_beta)
+    ols_rmse = np.sqrt((np.array(ols_err) ** 2).mean())
+    fm_rmse = np.sqrt((np.array(fm_err) ** 2).mean())
+    assert fm_rmse < ols_rmse
 
 
 def test_advanced_econometrics():

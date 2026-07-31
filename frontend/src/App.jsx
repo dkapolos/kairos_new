@@ -15,6 +15,34 @@ const API =
   (typeof window !== "undefined" && window.KAIROS_API) ||
   "http://localhost:8000";
 
+// Mirrors kairos/data/loader.py's NACE_SECTORS — every one of these has real
+// backing data (verified: all 19 have a matching EU KLEMS sheet + 23 real
+// cells each, not synthetic placeholders). Used as the initial/offline
+// fallback so the picker never collapses to just "M" while the API is
+// unreachable — useSectors() below still prefers the live list once the API
+// answers, in case sectors are ever added/removed without a frontend deploy.
+const FALLBACK_SECTORS = [
+  { code: "A", name: "Agriculture, forestry & fishing" },
+  { code: "B", name: "Mining & quarrying" },
+  { code: "C", name: "Manufacturing" },
+  { code: "D", name: "Electricity & gas" },
+  { code: "E", name: "Water supply & waste" },
+  { code: "F", name: "Construction" },
+  { code: "G", name: "Wholesale & retail trade" },
+  { code: "H", name: "Transportation & storage" },
+  { code: "I", name: "Accommodation & food service" },
+  { code: "J", name: "Information & communication" },
+  { code: "K", name: "Financial & insurance" },
+  { code: "L", name: "Real estate" },
+  { code: "M", name: "Professional, scientific & technical (KIBS)" },
+  { code: "N", name: "Administrative & support services" },
+  { code: "O", name: "Public administration & defence" },
+  { code: "P", name: "Education" },
+  { code: "Q", name: "Human health & social work" },
+  { code: "R", name: "Arts, entertainment & recreation" },
+  { code: "S", name: "Other services" },
+];
+
 const PALETTE = {
   ink: "#0E1A1B",        // near-black teal-navy (background)
   panel: "#12252622",    // translucent panel
@@ -36,14 +64,38 @@ const STARTERS = [
 ];
 
 function useSectors() {
-  const [sectors, setSectors] = useState([]);
+  // Starts from the full static list (not []) so the dropdown never
+  // collapses to a single sector while the API is slow/unreachable — it used
+  // to fall back to just "M" on any fetch failure and never retry, so a page
+  // load slightly before `uvicorn`/`run_api.py` was ready would silently
+  // strand the user on one sector for the rest of the session.
+  const [sectors, setSectors] = useState(FALLBACK_SECTORS);
+  const [live, setLive] = useState(false); // true once we've heard from the real API
+
   useEffect(() => {
-    fetch(`${API}/sectors`)
-      .then((r) => r.json())
-      .then((d) => Array.isArray(d) && setSectors(d))
-      .catch(() => setSectors([]));
-  }, []);
-  return sectors;
+    let cancelled = false;
+    let attempt = 0;
+    const tryFetch = () => {
+      fetch(`${API}/sectors`)
+        .then((r) => r.json())
+        .then((d) => {
+          if (cancelled || !Array.isArray(d) || !d.length) throw new Error("empty");
+          setSectors(d);
+          setLive(true);
+        })
+        .catch(() => {
+          if (cancelled || live) return;
+          // retry with backoff (2s, 4s, 6s, ... capped at 10s) instead of
+          // giving up after one failed attempt
+          attempt += 1;
+          setTimeout(tryFetch, Math.min(10000, 2000 * attempt));
+        });
+    };
+    tryFetch();
+    return () => { cancelled = true; };
+  }, [live]);
+
+  return { sectors, sectorsLive: live };
 }
 
 function SignalMark({ size = 26 }) {
@@ -120,6 +172,15 @@ function Message({ m }) {
         {!isUser && m.routed_to && (
           <div className="kx-badge">routed · {m.routed_to}</div>
         )}
+        {!isUser && m.sectorNote && (
+          <div className="kx-badge kx-badge-warn">⚠ {m.sectorNote}</div>
+        )}
+        {!isUser && m.routerCritic && m.routerCritic.verdict && m.routerCritic.verdict !== "not_evaluated" && (
+          <div className={`kx-badge ${m.routerCritic.verdict === "questionable" ? "kx-badge-warn" : ""}`}>
+            {m.routerCritic.verdict === "sound" ? "✓" : "⚠"} automatic review: {m.routerCritic.verdict}
+            {m.routerCritic.reasoning ? ` — ${m.routerCritic.reasoning}` : ""}
+          </div>
+        )}
         {m.text && <div className="kx-text">{m.text}</div>}
         {m.chart && <ChartView chart={m.chart} />}
         {m.table && <DataTable table={m.table} />}
@@ -130,7 +191,7 @@ function Message({ m }) {
 }
 
 export default function App() {
-  const sectors = useSectors();
+  const { sectors, sectorsLive } = useSectors();
   const [sector, setSector] = useState("M");
   const [quarter, setQuarter] = useState("2022Q1");
   const [live, setLive] = useState(true);
@@ -154,23 +215,41 @@ export default function App() {
       const res = await fetch(`${API}/ask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: q, sector, quarter }),
+        body: JSON.stringify({ question: q, sector, quarter, live }),
       });
-      if (!res.ok) throw new Error(`Server responded ${res.status}`);
+      if (!res.ok) {
+        // The engine DID respond (e.g. a 422 validation error, or a 500) —
+        // surface what it actually said instead of a generic "can't reach
+        // the server" message, which used to fire for this case too.
+        let detail = `Server responded ${res.status}`;
+        try {
+          const body = await res.json();
+          detail = Array.isArray(body?.detail)
+            ? body.detail.map((e) => e.msg).join("; ")
+            : body?.detail || body?.error || detail;
+        } catch { /* non-JSON error body — keep the generic message */ }
+        throw new Error(detail);
+      }
       const d = await res.json();
       setMessages((m) => [...m, {
         role: "bot", text: d.text, table: d.table, chart: d.chart,
-        routed_to: d.routed_to, error: d.error,
+        routed_to: d.routed_to, error: d.error, routerCritic: d.router_critic,
+        // the sector actually analysed can differ from what was requested
+        // (e.g. the question names a different sector) — show that if so.
+        sectorNote: (d.sector && d.requested_sector && d.sector !== d.requested_sector)
+          ? `analysed sector ${d.sector} (requested ${d.requested_sector})` : null,
       }]);
     } catch (e) {
       setMessages((m) => [...m, {
         role: "bot",
-        error: `Couldn't reach the KAIROS engine at ${API}. Make sure the API is running (uvicorn kairos.api:app --port 8000).`,
+        error: e instanceof TypeError
+          ? `Couldn't reach the KAIROS engine at ${API}. Make sure the API is running (python3 run_api.py).`
+          : e.message,
       }]);
     } finally {
       setBusy(false);
     }
-  }, [input, busy, sector, quarter]);
+  }, [input, busy, sector, quarter, live]);
 
   const onKey = (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
@@ -192,14 +271,20 @@ export default function App() {
 
         <label className="kx-field">
           <span>Sector</span>
-          <select value={sector} onChange={(e) => setSector(e.target.value)}>
-            {(sectors.length ? sectors : [{ code: "M", name: "Professional & technical" }])
-              .map((s) => <option key={s.code} value={s.code}>{s.code} — {s.name}</option>)}
+          <select value={sector} disabled={busy} onChange={(e) => setSector(e.target.value)}>
+            {sectors.map((s) => <option key={s.code} value={s.code}>{s.code} — {s.name}</option>)}
           </select>
+          {!sectorsLive && (
+            <small style={{ color: PALETTE.warn }}>
+              Not connected to the API yet — showing the full sector list offline;
+              retrying…
+            </small>
+          )}
         </label>
 
         <label className="kx-toggle">
-          <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} />
+          <input type="checkbox" checked={live} disabled={busy}
+            onChange={(e) => setLive(e.target.checked)} />
           <span>Live data</span>
         </label>
 
@@ -209,9 +294,16 @@ export default function App() {
         {advanced && (
           <label className="kx-field">
             <span>Reference quarter</span>
-            <input value={quarter} onChange={(e) => setQuarter(e.target.value)} placeholder="2022Q1" />
+            <input value={quarter} disabled={busy}
+              onChange={(e) => setQuarter(e.target.value)} placeholder="2022Q1" />
             <small>Only affects point-in-time nowcast questions.</small>
           </label>
+        )}
+        {busy && (
+          <small className="kx-side-note">
+            Settings locked while an answer is in progress — changing sector/quarter/live
+            mid-request could produce an answer that doesn't match what's shown here.
+          </small>
         )}
 
         <div className="kx-side-foot">
@@ -264,6 +356,7 @@ export default function App() {
 }
 
 const CSS = `
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=JetBrains+Mono:wght@400;500&display=swap');
 :root { color-scheme: dark; }
 * { box-sizing: border-box; }
 .kx-root {
@@ -276,7 +369,6 @@ const CSS = `
   --serif: 'Newsreader', 'Iowan Old Style', Georgia, serif;
   --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
 }
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=JetBrains+Mono:wght@400;500&display=swap');
 
 /* Sidebar */
 .kx-side {
@@ -294,9 +386,14 @@ const CSS = `
   border-radius: 8px; padding: 9px 10px; font-size: 13px; font-family: inherit; outline: none;
 }
 .kx-field select:focus, .kx-field input:focus { border-color: ${PALETTE.teal}; }
+.kx-field select:disabled, .kx-field input:disabled { opacity: .5; cursor: not-allowed; }
 .kx-field small { color: ${PALETTE.soft}; font-size: 11px; line-height: 1.4; }
+.kx-side-note {
+  font-size: 11px; color: ${PALETTE.warn}; line-height: 1.4; font-style: italic;
+}
 .kx-toggle { display: flex; align-items: center; gap: 9px; font-size: 13px; cursor: pointer; color: ${PALETTE.text}; }
 .kx-toggle input { accent-color: ${PALETTE.teal}; width: 15px; height: 15px; }
+.kx-toggle input:disabled { opacity: .5; cursor: not-allowed; }
 .kx-advbtn {
   background: none; border: none; color: ${PALETTE.soft}; text-align: left; cursor: pointer;
   font-family: var(--mono); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; padding: 0;
@@ -339,6 +436,7 @@ const CSS = `
   font-family: var(--mono); font-size: 10px; letter-spacing: .06em; color: ${PALETTE.teal};
   text-transform: lowercase; margin-bottom: 8px; opacity: .85;
 }
+.kx-badge-warn { color: ${PALETTE.warn}; text-transform: none; }
 .kx-text { font-size: 14px; line-height: 1.62; white-space: pre-wrap; }
 .kx-error { color: ${PALETTE.warn}; font-size: 13px; line-height: 1.5; }
 

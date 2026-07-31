@@ -13,10 +13,18 @@ reasoning brain for the agents that benefit from judgment (model selection,
 executive narrative); everything else is deterministic.
 
 ```
-setup → diagnostics → nowcasting → model_selection → forecast
-      → supply_chain → transmission → real_options → game_theory
-      → competitive_rl → npv → xai → output
+setup → diagnostics → nowcasting → model_selection → model_selection_critic
+      → forecast → supply_chain → transmission → real_options → game_theory
+      → competitive_rl → npv → xai → output → output_critic
 ```
+
+`model_selection_critic`/`output_critic` (`kairos/agents/critic.py`) are
+independent LLM re-reviews of the node right before them — they don't feed
+into any other agent's input, they only annotate `state["critic"]` with a
+sound/questionable verdict + reasoning, so a bad LLM call is flagged rather
+than silently trusted. The router (outside this graph, since routing picks
+which agents to run before the graph starts) gets the same treatment via
+`critique_skill_choice()`.
 
 ### 2. MADDPG competitive RL (Agent 9.5)
 A *separate* multi-agent system: N market players, each a learning agent with its

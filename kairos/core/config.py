@@ -40,6 +40,16 @@ class Config:
     data_dir: Path = _resolve_dir(os.getenv("KAIROS_DATA_DIR", "kairos/data"))
     out_dir: Path = _resolve_dir(os.getenv("KAIROS_OUT_DIR", "outputs"))
 
+    # LangSmith tracing: off unless BOTH a key and the toggle are set, so a
+    # half-configured .env never tries to phone home and fails ugly.
+    langsmith_tracing: bool = _bool(os.getenv("LANGSMITH_TRACING"), False)
+    langsmith_api_key: str = os.getenv("LANGSMITH_API_KEY", "")
+    langsmith_project: str = os.getenv("LANGSMITH_PROJECT", "kairos")
+
+    @property
+    def langsmith_active(self) -> bool:
+        return self.langsmith_tracing and bool(self.langsmith_api_key)
+
     def torch_device(self) -> str:
         """Resolve the best torch device for this machine.
 
@@ -60,3 +70,12 @@ class Config:
 
 CFG = Config()
 CFG.out_dir.mkdir(parents=True, exist_ok=True)
+
+# Only export the canonical LangSmith env vars (which the LangChain SDK reads
+# automatically) once both the toggle and a key are present.
+if CFG.langsmith_active:
+    os.environ["LANGSMITH_TRACING"] = "true"
+    os.environ["LANGSMITH_API_KEY"] = CFG.langsmith_api_key
+    os.environ["LANGSMITH_PROJECT"] = CFG.langsmith_project
+else:
+    os.environ["LANGSMITH_TRACING"] = "false"

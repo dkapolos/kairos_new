@@ -14,16 +14,24 @@ from .leading_indicators import LEADING_FETCHERS
 
 CRISES = {"2008 GFC": "2008-09", "2020 COVID": "2020-03", "2022 Energy": "2022-02"}
 
+# Every indicator currently in LEADING_FETCHERS is pro-cyclical (high = healthy
+# economy), so needs negating to read "high = crisis". This is a real per-name
+# lookup (not a blanket negate) so a future indicator with the OPPOSITE polarity
+# (e.g. an already-inverted "recession probability" series, or unemployment,
+# which is already high = bad) doesn't get silently flipped the wrong way with
+# no warning — add it here explicitly rather than assuming.
+_PRO_CYCLICAL = {"OECD_CLI", "yield_curve", "ESI"}
+
 
 def _crisis_direction(name: str, s: pd.Series) -> pd.Series:
-    """Orient a raw indicator so that HIGHER = more crisis risk.
-    - OECD CLI: high = expansion -> negate.
-    - yield curve spread: low/negative = recession risk -> negate.
-    - ESI: high = good sentiment -> negate.
-    """
+    """Orient a raw indicator so that HIGHER = more crisis risk."""
     s = s.resample("ME").mean().dropna()
     z = (s - s.mean()) / (s.std() + 1e-9)
-    return -z          # all three are pro-cyclical, so negate for crisis-direction
+    if name not in _PRO_CYCLICAL:
+        raise ValueError(f"'{name}' has no known crisis-direction polarity — add it "
+                         f"to _PRO_CYCLICAL (if high=healthy) or handle it explicitly "
+                         f"here (if it's already high=crisis) before using it.")
+    return -z
 
 
 def evaluate_indicator(name: str, s: pd.Series) -> dict:
