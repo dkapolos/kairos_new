@@ -59,7 +59,8 @@ def agent_nowcasting(s: KairosState) -> KairosState:
     from ..core import nowcasting as N
     from ..core.live_context import get_live
     live = get_live()
-    nc = N.nowcast(live=live, sector=s["sector"])   # sector-specific nowcast
+    as_of = N._parse_quarter(s.get("quarter"))
+    nc = N.nowcast(live=live, sector=s["sector"], as_of=as_of)   # sector-specific nowcast
     s["nowcast_macro"] = nc
     macro_cp = nc["crisis_probability"]
 
@@ -81,6 +82,8 @@ def agent_nowcasting(s: KairosState) -> KairosState:
     s["nowcast"] = {
         "macro_crisis_prob": macro_cp,
         "sources": nc["sources"],
+        "as_of_requested": nc.get("as_of_requested"),
+        "data_through": nc.get("data_through"),
         "crisis_prob": dict(zip(p["country"], crisis_prob.round(3))),
         "nowcast_growth": dict(zip(p["country"], nowcast_growth.round(4))),
         "alert_countries": p["country"][crisis_prob > 0.55].tolist(),

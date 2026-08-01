@@ -7,10 +7,12 @@ Run locally:
 Endpoints
 ---------
 GET  /health              → liveness probe + LLM/router status
-GET  /sectors             → list of available NACE sectors {code, name}
-POST /ask                 → run a question, return text + optional table + chart
+GET  /sectors              → list of available NACE sectors {code, name}
+POST /ask                  → run a question synchronously, return text + optional table + chart
+POST /ask/async             → same request body, returns {"job_id": ...} immediately (202)
+GET  /jobs/{job_id}         → poll a job: {"status", "progress", "result", "error"}
 
-The /ask response is plain JSON designed to be rendered directly:
+The /ask (and /jobs/{id} result) response is plain JSON designed to be rendered directly:
     {
       "skill_id": "full_recommendation",
       "routed_to": "Full executive recommendation",
@@ -20,8 +22,18 @@ The /ask response is plain JSON designed to be rendered directly:
                 "data": [{"country": "...", "exp_growth": ...}, ...]} | null
     }
 
+Use /ask/async for anything that might be slow — e.g. the "showcase" skill
+chains ~18 sub-analyses and can take 25+ minutes. Its job's "progress" field
+reports step-by-step detail: {"step": 7, "total": 18, "name": "resilience_quarterly"}.
+
 CORS is open by default so a separately hosted frontend can call it; lock down
 `allow_origins` to your deployed UI domain in production.
+
+Auth: set KAIROS_API_KEY to require a matching `X-API-Key` header on
+/ask, /ask/async and /jobs/{id} (unset by default — no auth for local dev).
+Rate limiting (slowapi, IP-keyed) is always on: KAIROS_RATE_LIMIT (default
+"20/minute") for /ask*, KAIROS_JOBS_RATE_LIMIT (default "120/minute") for
+/jobs/{id} polling.
 """
 from __future__ import annotations
 import math
@@ -29,13 +41,18 @@ import os
 from typing import Any
 
 import pandas as pd
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
+from .core import jobs
 from .core.router import answer
 from .core.answer import summarize, explain
 from .core.live_context import set_live
+from .core.state import current_quarter
 from .data.loader import NACE_SECTORS
 
 app = FastAPI(title="KAIROS API",
@@ -51,11 +68,30 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Rate limiting (IP-keyed — the shared API key below doesn't distinguish callers).
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+_RATE_LIMIT = os.getenv("KAIROS_RATE_LIMIT", "20/minute")
+_JOBS_RATE_LIMIT = os.getenv("KAIROS_JOBS_RATE_LIMIT", "120/minute")
+
+# Single shared API key. Unset (default) -> auth is a no-op, matching local/dev
+# use and kairos/core/llm.py's "LangSmith only activates if configured" convention.
+_API_KEY = os.getenv("KAIROS_API_KEY")
+
+
+def require_api_key(x_api_key: str | None = Header(None)) -> None:
+    if _API_KEY and x_api_key != _API_KEY:
+        raise HTTPException(status_code=401, detail="invalid or missing API key")
+
 
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, examples=["Where should I invest in IT services?"])
     sector: str = Field("M", description="NACE sector code, e.g. 'M' or 'C'")
-    quarter: str = Field("2022Q1", description="Reference quarter (advanced; nowcast only)")
+    quarter: str = Field(default_factory=current_quarter,
+                        description="Nowcast uses only data available up to this quarter "
+                                    "(advanced) — defaults to the current quarter (latest "
+                                    "data); set an earlier one for a point-in-time backtest.")
     explain: bool = Field(True, description="Add an LLM natural-language explanation if available")
     live: bool = Field(True, description="Use live Eurostat/World Bank/GDELT data where relevant")
 
@@ -117,13 +153,13 @@ def sectors() -> list[dict[str, str]]:
     return [{"code": c, "name": n} for c, n in NACE_SECTORS.items()]
 
 
-@app.post("/ask")
-def ask(req: AskRequest) -> dict[str, Any]:
+def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
     if req.sector and req.sector not in NACE_SECTORS:
         return {"error": f"unknown sector '{req.sector}'",
                 "valid_sectors": list(NACE_SECTORS.keys())}
     set_live(req.live)
-    result = answer(req.question, sector=req.sector, quarter=req.quarter)
+    result = answer(req.question, sector=req.sector, quarter=req.quarter,
+                     on_progress=on_progress)
     summary = summarize(result)
     text = summary.get("text", "") or ""
     # optional LLM explanation, skipped for list-style skills (already self-describing)
@@ -164,3 +200,35 @@ def ask(req: AskRequest) -> dict[str, Any]:
         "router_critic": result.get("router_critic"),
         "critic": (result.get("state") or {}).get("critic"),
     }
+
+
+@app.post("/ask")
+@limiter.limit(_RATE_LIMIT)
+def ask(request: Request, req: AskRequest, _auth: None = Depends(require_api_key)) -> dict[str, Any]:
+    return _run_ask(req)
+
+
+@app.post("/ask/async", status_code=202)
+@limiter.limit(_RATE_LIMIT)
+def ask_async(request: Request, req: AskRequest, _auth: None = Depends(require_api_key)) -> dict[str, Any]:
+    """Kick off a question in the background and return a job id to poll via
+    GET /jobs/{job_id} — use this instead of /ask for anything that might be
+    slow (e.g. the 'showcase' skill can take 25+ minutes)."""
+    job_id = jobs.create_job()
+
+    def _task() -> dict[str, Any]:
+        def on_progress(step: int, total: int, name: str) -> None:
+            jobs.update_progress(job_id, step, total, name)
+        return _run_ask(req, on_progress=on_progress)
+
+    jobs.submit(job_id, _task)
+    return {"job_id": job_id}
+
+
+@app.get("/jobs/{job_id}")
+@limiter.limit(_JOBS_RATE_LIMIT)
+def job_status(request: Request, job_id: str, _auth: None = Depends(require_api_key)) -> dict[str, Any]:
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="unknown or expired job id")
+    return job

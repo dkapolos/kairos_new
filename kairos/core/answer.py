@@ -333,6 +333,16 @@ def _summarize(result: dict) -> dict:
         df = cell_df({"crisis_prob": nc["crisis_prob"]}).sort_values("crisis_prob", ascending=False)
         out["text"] = (f"Macro crisis signal: {nc.get('macro_crisis_prob')}. "
                        f"On alert: {', '.join(nc['alert_countries']) or 'none'}.")
+        # Make a backtest (as_of an earlier quarter) visibly different from a
+        # live "latest" nowcast, instead of both looking identical. Compare
+        # the requested quarter to the actual current one directly — checking
+        # only "was as_of set" isn't enough, since the current quarter also
+        # resolves to a (future, non-truncating) as_of timestamp and would
+        # otherwise misleadingly claim "not live-latest" when it in fact is.
+        from .state import current_quarter
+        if nc.get("as_of_requested") and s.get("quarter") != current_quarter():
+            out["text"] += (f" (as of {s.get('quarter')} — data through "
+                            f"{nc.get('data_through')}, not live-latest.)")
         out["table"] = df; out["chart"] = ("crisis_prob", df)
 
     elif sid == "forecast_growth":

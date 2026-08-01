@@ -4,9 +4,10 @@ import numpy as np
 import pandas as pd
 
 from ..core.graph import run_orchestration
+from ..core.state import current_quarter
 
 
-def collect(sector: str = "M", quarter: str = "2022Q1") -> dict:
+def collect(sector: str = "M", quarter: str = current_quarter()) -> dict:
     s = run_orchestration(sector, quarter)
     panel = s["panel"]
 

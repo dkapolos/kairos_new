@@ -9,16 +9,28 @@ fails, so the demo never hard-crashes.
 """
 from __future__ import annotations
 import json
+from typing import Callable
 from .config import CFG
+from .state import current_quarter
+
+TOTAL_BLOCKS = 18  # number of _safe(...) calls below — keep in sync if you add/remove one
 
 
-def run_showcase(sector: str = "M", quarter: str = "2022Q1", live: bool = True) -> dict:
+def run_showcase(sector: str = "M", quarter: str = current_quarter(), live: bool = True,
+                  on_progress: Callable[[int, int, str], None] | None = None) -> dict:
     if live:
         from .live_context import force_live
         force_live()
     out: dict = {"sector": sector, "blocks": {}}
+    _step = {"i": 0}
 
     def _safe(name, fn):
+        _step["i"] += 1
+        if on_progress is not None:
+            try:
+                on_progress(_step["i"], TOTAL_BLOCKS, name)
+            except Exception:  # noqa: BLE001
+                pass
         try:
             out["blocks"][name] = {"ok": True, "result": fn()}
         except Exception as e:  # noqa: BLE001

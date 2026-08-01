@@ -14,6 +14,7 @@ from kairos.core.config import CFG
 from kairos.core.router import answer, SKILLS
 from kairos.core.answer import summarize, explain
 from kairos.core.llm import get_llm
+from kairos.core.state import current_quarter
 
 st.set_page_config(page_title="KAIROS Chat", layout="wide")
 st.title("KAIROS — ask about your sector-country portfolio")
@@ -43,9 +44,12 @@ with st.sidebar:
                      help="Needed for quarterly resilience, governance and recovery questions")
     set_live(live)
     with st.expander("Advanced"):
-        quarter = st.text_input("Reference quarter", "2022Q1",
-                                help="Only affects point-in-time nowcast questions; "
-                                     "quarterly/recovery analyses use their own crisis dates.")
+        quarter = st.text_input("Reference quarter", current_quarter(),
+                                help="Nowcast uses only data available up to this quarter — "
+                                     "leave as the current quarter for the latest nowcast, or "
+                                     "set an earlier one to see what the system would have "
+                                     "said then. Quarterly/recovery analyses use their own "
+                                     "fixed historical crisis dates regardless of this field.")
     llm = get_llm()
     st.caption(("🟢 LLM router: " + llm.model) if llm.available
                else "🟡 LLM off — keyword router")

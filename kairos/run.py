@@ -16,6 +16,7 @@ from rich.table import Table
 
 from .core.config import CFG
 from .core.graph import run_orchestration
+from .core.state import current_quarter
 from .rl.train import train_maddpg
 from .validation import run_validation
 
@@ -606,7 +607,7 @@ def main():
 
     o = sub.add_parser("orchestrate", help="run the 16-agent decision cycle")
     o.add_argument("--sector", default="M")
-    o.add_argument("--quarter", default="2022Q1")
+    o.add_argument("--quarter", default=current_quarter())
     o.set_defaults(func=cmd_orchestrate)
 
     t = sub.add_parser("train-maddpg", help="train the competitive RL module")
@@ -620,7 +621,7 @@ def main():
 
     f = sub.add_parser("full", help="train RL then orchestrate end-to-end")
     f.add_argument("--sector", default="M")
-    f.add_argument("--quarter", default="2022Q1")
+    f.add_argument("--quarter", default=current_quarter())
     f.add_argument("--episodes", type=int, default=300)
     f.add_argument("--agents", type=int, default=3)
     f.set_defaults(func=cmd_full)
@@ -631,13 +632,13 @@ def main():
 
     h = sub.add_parser("dashboard", help="export a standalone HTML dashboard")
     h.add_argument("--sector", default="M")
-    h.add_argument("--quarter", default="2022Q1")
+    h.add_argument("--quarter", default=current_quarter())
     h.set_defaults(func=cmd_dashboard)
 
     ch = sub.add_parser("chat", help="ask a question; router picks the agents")
     ch.add_argument("question")
     ch.add_argument("--sector", default="M")
-    ch.add_argument("--quarter", default="2022Q1")
+    ch.add_argument("--quarter", default=current_quarter())
     ch.set_defaults(func=cmd_chat)
 
     nw = sub.add_parser("nowcast", help="run nowcasting across sectors")

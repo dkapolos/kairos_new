@@ -78,15 +78,19 @@ def agent_output_critic(s: KairosState) -> KairosState:
 
 # --- Critic for the chat router's skill choice (not a graph node — called
 # directly from router.answer(), since routing happens before any graph runs) ---
-def critique_skill_choice(question: str, decision: dict[str, Any]) -> dict[str, Any]:
+def critique_skill_choice(question: str, decision: dict[str, Any],
+                          skill_title: str = "", skill_description: str = "") -> dict[str, Any]:
     llm = get_llm()
     if not llm.available:
         return _fallback("LLM unavailable — automatic review skipped.")
     out = llm.json(
         system="You are an independent reviewer auditing which analysis skill a "
                "router chose to answer a user's question. Judge ONLY whether the "
-               "chosen skill actually answers what was asked. Be skeptical.",
-        user=f'User question: "{question}". Chosen skill: {decision.get("skill_id")}. '
+               "chosen skill actually answers what was asked, based on what the "
+               "skill actually DOES (its title/description below) — not on what "
+               "its internal id name might suggest in isolation. Be skeptical.",
+        user=f'User question: "{question}". Chosen skill: {decision.get("skill_id")} '
+             f'— "{skill_title}": {skill_description}. '
              f'Stated rationale: {decision.get("rationale")}. '
              'Return {"verdict": "sound"|"questionable", "reasoning": "<one sentence>"}.',
         agent="critic:router",

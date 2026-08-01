@@ -5,6 +5,18 @@ agent reads what it needs and writes its results back under a namespaced key.
 """
 from __future__ import annotations
 from typing import Any, TypedDict
+import pandas as pd
+
+
+def current_quarter() -> str:
+    """"2026Q3"-style label for right now. The single shared source of truth
+    for every "quarter" default across the CLI/API/dashboards/frontend — see
+    nowcasting.py's as_of truncation for why this matters: once a "quarter"
+    actually selects which data to use (rather than being decorative), a
+    stale hardcoded default would silently return old data instead of the
+    latest for every caller that doesn't set one explicitly."""
+    now = pd.Timestamp.now()
+    return f"{now.year}Q{(now.month - 1) // 3 + 1}"
 
 
 class KairosState(TypedDict, total=False):

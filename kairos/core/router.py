@@ -15,7 +15,7 @@ ordered list of agents executed, so the UI can show "why this agent".
 from __future__ import annotations
 from dataclasses import dataclass, field
 
-from .state import KairosState, new_state
+from .state import KairosState, new_state, current_quarter
 from .llm import get_llm
 
 from ..agents.analytical import (
@@ -338,7 +338,7 @@ def route(question: str) -> dict:
     return {"skill_id": sid, "rationale": why, "source": "keyword"}
 
 
-def run_skill(skill_id: str, sector: str = "M", quarter: str = "2022Q1",
+def run_skill(skill_id: str, sector: str = "M", quarter: str = current_quarter(),
               state: KairosState | None = None) -> KairosState:
     skill = SKILL_BY_ID[skill_id]
     s = state or new_state(sector, quarter)
@@ -350,11 +350,12 @@ def run_skill(skill_id: str, sector: str = "M", quarter: str = "2022Q1",
     return s
 
 
-def answer(question: str, sector: str = "M", quarter: str = "2022Q1") -> dict:
+def answer(question: str, sector: str = "M", quarter: str = current_quarter(),
+           on_progress=None) -> dict:
     """Full router pass: choose skill, run it, return result + transparency."""
     decision = route(question)
-    router_critic = critique_skill_choice(question, decision)
     skill = SKILL_BY_ID[decision["skill_id"]]
+    router_critic = critique_skill_choice(question, decision, skill.title, skill.description)
     extra = {}
     if skill.id == "resilience":
         secs = extract_sectors(question)
@@ -428,7 +429,7 @@ def answer(question: str, sector: str = "M", quarter: str = "2022Q1") -> dict:
         secs = extract_sectors(question)
         sec = secs[0] if secs else sector
         from ..core.showcase import run_showcase
-        extra["showcase"] = run_showcase(sec)
+        extra["showcase"] = run_showcase(sec, quarter, on_progress=on_progress)
         extra["sectors_used"] = [sec]
         from .state import new_state
         state = new_state(sector, quarter)

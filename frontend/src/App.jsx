@@ -15,6 +15,14 @@ const API =
   (typeof window !== "undefined" && window.KAIROS_API) ||
   "http://localhost:8000";
 
+// Only sent if set (window.KAIROS_API_KEY) — the backend's KAIROS_API_KEY is
+// unset by default (no auth) for local dev, so omitting the header keeps
+// working exactly as before unless the deployment has opted into auth.
+const API_KEY = typeof window !== "undefined" ? window.KAIROS_API_KEY : undefined;
+const AUTH_HEADERS = API_KEY ? { "X-API-Key": API_KEY } : {};
+
+const JOB_POLL_MS = 1500;
+
 // Mirrors kairos/data/loader.py's NACE_SECTORS — every one of these has real
 // backing data (verified: all 19 have a matching EU KLEMS sheet + 23 real
 // cells each, not synthetic placeholders). Used as the initial/offline
@@ -62,6 +70,16 @@ const STARTERS = [
   "Do institutions explain crisis resilience?",
   "Show me a full analysis of sector M",
 ];
+
+// Mirrors kairos/core/state.py's current_quarter() — "2026Q3"-style label for
+// right now. Used as the default "Reference quarter" so an unspecified quarter
+// means "latest data" (matching the backend's default), not a stale hardcoded
+// date — the backend now actually truncates data to this quarter, so a stale
+// frontend default would silently show old data instead of current.
+function currentQuarter() {
+  const now = new Date();
+  return `${now.getFullYear()}Q${Math.floor(now.getMonth() / 3) + 1}`;
+}
 
 function useSectors() {
   // Starts from the full static list (not []) so the dropdown never
@@ -193,17 +211,45 @@ function Message({ m }) {
 export default function App() {
   const { sectors, sectorsLive } = useSectors();
   const [sector, setSector] = useState("M");
-  const [quarter, setQuarter] = useState("2022Q1");
+  const [quarter, setQuarter] = useState(currentQuarter());
   const [live, setLive] = useState(true);
   const [advanced, setAdvanced] = useState(false);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(null);
   const scrollRef = useRef(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, busy]);
+
+  useEffect(() => () => { mountedRef.current = false; }, []);
+
+  // Polls a background job (started via /ask/async) until it finishes.
+  // Slow skills like "showcase" (~18 sub-analyses, can take 25+ minutes) used
+  // to block a single synchronous fetch with no feedback — now the request
+  // returns a job id immediately and this reports step-by-step progress.
+  const pollJob = useCallback(async (jobId) => {
+    while (mountedRef.current) {
+      const res = await fetch(`${API}/jobs/${jobId}`, { headers: { ...AUTH_HEADERS } });
+      if (!res.ok) {
+        let detail = `Server responded ${res.status}`;
+        try {
+          const body = await res.json();
+          detail = body?.detail || detail;
+        } catch { /* non-JSON error body — keep the generic message */ }
+        throw new Error(detail);
+      }
+      const job = await res.json();
+      if (job.status === "done") return job.result;
+      if (job.status === "error") throw new Error(job.error || "job failed");
+      setProgress(job.progress || null);
+      await new Promise((r) => setTimeout(r, JOB_POLL_MS));
+    }
+    throw new Error("cancelled");
+  }, []);
 
   const send = useCallback(async (text) => {
     const q = (text ?? input).trim();
@@ -211,10 +257,11 @@ export default function App() {
     setInput("");
     setMessages((m) => [...m, { role: "user", text: q }]);
     setBusy(true);
+    setProgress(null);
     try {
-      const res = await fetch(`${API}/ask`, {
+      const res = await fetch(`${API}/ask/async`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...AUTH_HEADERS },
         body: JSON.stringify({ question: q, sector, quarter, live }),
       });
       if (!res.ok) {
@@ -230,7 +277,8 @@ export default function App() {
         } catch { /* non-JSON error body — keep the generic message */ }
         throw new Error(detail);
       }
-      const d = await res.json();
+      const { job_id } = await res.json();
+      const d = await pollJob(job_id);
       setMessages((m) => [...m, {
         role: "bot", text: d.text, table: d.table, chart: d.chart,
         routed_to: d.routed_to, error: d.error, routerCritic: d.router_critic,
@@ -248,8 +296,9 @@ export default function App() {
       }]);
     } finally {
       setBusy(false);
+      setProgress(null);
     }
-  }, [input, busy, sector, quarter, live]);
+  }, [input, busy, sector, quarter, live, pollJob]);
 
   const onKey = (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
@@ -295,8 +344,10 @@ export default function App() {
           <label className="kx-field">
             <span>Reference quarter</span>
             <input value={quarter} disabled={busy}
-              onChange={(e) => setQuarter(e.target.value)} placeholder="2022Q1" />
-            <small>Only affects point-in-time nowcast questions.</small>
+              onChange={(e) => setQuarter(e.target.value)} placeholder={currentQuarter()} />
+            <small>Uses only data available up to this quarter — leave as the current
+              quarter for the latest nowcast, or set an earlier one (e.g. 2021Q2) to see
+              what the system would have said then.</small>
           </label>
         )}
         {busy && (
@@ -333,6 +384,11 @@ export default function App() {
             <div className="kx-msgrow bot">
               <div className="kx-msg kx-thinking">
                 <span /> <span /> <span />
+                {progress && (
+                  <span className="kx-progress-text">
+                    {progress.step} / {progress.total} · {progress.name}
+                  </span>
+                )}
               </div>
             </div>
           )}
@@ -461,6 +517,10 @@ const CSS = `
 .kx-thinking span:nth-child(2) { animation-delay: .2s; }
 .kx-thinking span:nth-child(3) { animation-delay: .4s; }
 @keyframes kxb { 0%, 60%, 100% { opacity: .25; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
+.kx-progress-text {
+  margin-left: 10px; font-family: var(--mono); font-size: 11px; color: ${PALETTE.soft};
+  letter-spacing: .02em;
+}
 
 .kx-composer {
   display: flex; gap: 10px; align-items: flex-end; padding: 14px 8% 22px;

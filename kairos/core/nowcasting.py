@@ -451,7 +451,21 @@ SECTOR_TERMS = {
 }
 
 
-def _assemble(live: bool, sector: str = "M") -> tuple[pd.DataFrame, list[str]]:
+def _parse_quarter(q: str | None) -> pd.Timestamp | None:
+    """"2022Q1" -> the last instant of that quarter (2022-03-31 23:59:59...),
+    used as an as-of cutoff. None (or any unparseable string) means "no
+    cutoff" — never raises, matching the rest of this module's
+    never-crash-on-bad-input convention."""
+    if not q:
+        return None
+    try:
+        return pd.Period(q, freq="Q").end_time
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _assemble(live: bool, sector: str = "M",
+              as_of: pd.Timestamp | None = None) -> tuple[pd.DataFrame, list[str]]:
     cols = {}
     sources_used = []
     if live:
@@ -517,6 +531,8 @@ def _assemble(live: bool, sector: str = "M") -> tuple[pd.DataFrame, list[str]]:
             s.index = pd.to_datetime(s.index, errors="coerce")
             s = s[~s.index.isna()]
             s = s.resample("ME").mean().dropna()
+            if as_of is not None:
+                s = s[s.index <= as_of]
         except Exception:  # noqa: BLE001
             pass
         if len(s) >= 12:                       # source must have its own history
@@ -547,9 +563,13 @@ def _assemble(live: bool, sector: str = "M") -> tuple[pd.DataFrame, list[str]]:
     return df, final_sources
 
 
-def nowcast(live: bool = True, sector: str = "M") -> dict:
-    """Return a nowcast dict for a given sector: common factor, activity, crisis prob."""
-    df, sources = _assemble(live, sector)
+def nowcast(live: bool = True, sector: str = "M", as_of: pd.Timestamp | None = None) -> dict:
+    """Return a nowcast dict for a given sector: common factor, activity, crisis prob.
+
+    `as_of`, if given, truncates every source to data available at or before
+    that date — a real point-in-time nowcast (e.g. "what would we have said
+    in 2021Q2") rather than always using the latest live data."""
+    df, sources = _assemble(live, sector, as_of=as_of)
     # standardize
     z = (df - df.mean()) / (df.std() + 1e-9)
     z = z.dropna(axis=1, how="all")            # drop any all-NaN columns
@@ -607,6 +627,10 @@ def nowcast(live: bool = True, sector: str = "M") -> dict:
         "activity_index": round(activity, 3),
         "alert": bool(crisis_prob > 0.6),
         "factor_series": [round(x, 3) for x in f.tolist()[-12:]],
+        # transparency: is this "latest" or a truncated historical snapshot,
+        # and what's the actual last data point it's based on.
+        "as_of_requested": str(as_of.date()) if as_of is not None else None,
+        "data_through": str(f.index[-1].date()),
     }
 
 

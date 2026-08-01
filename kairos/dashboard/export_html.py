@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 from ..core.config import CFG
+from ..core.state import current_quarter
 from .collect import collect
 
 
@@ -18,7 +19,7 @@ def _fmt(x, nd=2):
         return "—"
 
 
-def export_html(sector: str = "M", quarter: str = "2022Q1",
+def export_html(sector: str = "M", quarter: str = current_quarter(),
                 path: str | None = None) -> Path:
     d = collect(sector, quarter)
     rec = d["recommendation"]

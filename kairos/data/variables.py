@@ -81,6 +81,7 @@ def list_variables() -> dict:
 def load_variable(var: str, sector: str = "C") -> pd.DataFrame | None:
     """Tidy panel [country, year, value] for one variable code in one NACE sector.
     Searches the national workbook first, then capital."""
+    from .loader import _EUROSTAT2_TO_ISO3
     for wb in ("national_accounts_by_sector.xlsx", "capital_accounts_by_sector.xlsx"):
         for _name, df in _workbook(wb).items():
             if var not in df.columns or "NACE Code" not in df.columns:
@@ -91,6 +92,17 @@ def load_variable(var: str, sector: str = "C") -> pd.DataFrame | None:
             geo = "Geo Code" if "Geo Code" in d.columns else "Country"
             t = d[[geo, "Year", var]].rename(columns={geo: "country", "Year": "year",
                                                       var: "value"})
+            # The raw EU KLEMS workbook mixes real countries with non-EU
+            # reference economies (e.g. Japan) and pre-computed regional
+            # aggregates (EU11/EU15/EU19) in the same "country" column — with
+            # no filter, those show up as if they were peer EU member states
+            # in top5/bottom5 rankings and dominate cross-country correlations
+            # purely by economic size (Japan's VA_Q/I_RD dwarf every actual EU
+            # country, so "level_correlation" ends up mostly measuring "is
+            # Japan much bigger than everyone else" rather than a real EU
+            # cross-country relationship). Keep only real EU/UK geo codes.
+            t["country"] = t["country"].astype(str).str.upper().str.strip()
+            t = t[t["country"].isin(_EUROSTAT2_TO_ISO3)]
             t["value"] = pd.to_numeric(t["value"], errors="coerce")
             t = t.dropna(subset=["value"])
             if not t.empty:

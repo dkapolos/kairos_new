@@ -19,6 +19,7 @@ import pandas as pd
 import streamlit as st
 
 from kairos.core.config import CFG
+from kairos.core.state import current_quarter
 from kairos.data.loader import NACE_SECTORS
 
 st.set_page_config(page_title="KAIROS Strategy Lab", layout="wide")
@@ -32,7 +33,7 @@ sector = st.sidebar.selectbox("Sector", list(NACE_SECTORS.keys()), index=12,
 @st.cache_data(show_spinner="Running baseline pipeline…")
 def baseline(sec: str):
     from kairos.core.router import run_skill
-    s = run_skill("forecast_growth", sec, "2022Q1")
+    s = run_skill("forecast_growth", sec, current_quarter())
     growth = s["forecast"]["annual_growth"]
     prob = s["nowcast"]["crisis_prob"]
     return pd.DataFrame({"country": list(growth),

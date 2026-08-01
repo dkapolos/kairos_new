@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import pandas as pd
 import streamlit as st
 
+from kairos.core.state import current_quarter
 from kairos.dashboard.collect import collect
 
 st.set_page_config(page_title="KAIROS Decision Dashboard", layout="wide")
@@ -20,7 +21,10 @@ st.title("KAIROS — Strategic Decision-Support Dashboard")
 with st.sidebar:
     st.header("Inputs")
     sector = st.selectbox("Sector", ["M", "J", "K", "C", "G"], index=0)
-    quarter = st.text_input("Quarter", "2022Q1")
+    quarter = st.text_input("Quarter", current_quarter(),
+                            help="Nowcast uses only data available up to this quarter — "
+                                 "leave as the current quarter for the latest, or set an "
+                                 "earlier one to see what the system would have said then.")
     run = st.button("Run decision cycle", type="primary")
 
 if run or "data" not in st.session_state:
