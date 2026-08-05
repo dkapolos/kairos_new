@@ -60,11 +60,22 @@ def agent_game_theory(s: KairosState) -> KairosState:
         ("HOLD", "EXPAND"): (0, 3), ("HOLD", "HOLD"): (2, 2), ("HOLD", "EXIT"): (3, 0),
         ("EXIT", "EXPAND"): (-1, 4), ("EXIT", "HOLD"): (0, 3), ("EXIT", "EXIT"): (1, 1),
     }
-    # crisis penalizes EXPAND
+    # Crisis penalizes EXPAND heavily (aggressive growth is riskiest) and HOLD
+    # moderately (staying put isn't free during a crisis either — ongoing
+    # fixed costs, share erosion), while EXIT is crisis-insensitive (a fixed,
+    # crisis-insulated payoff — you're out, so further deterioration doesn't
+    # touch you). Without the HOLD penalty, EXIT was strictly dominated by
+    # HOLD at every crisis level in [0,1] — mathematically incapable of ever
+    # being recommended, however severe the crisis. With it, the game now has
+    # the full realistic arc: EXPAND dominant at low crisis, HOLD dominant at
+    # moderate crisis (~0.7-0.75), EXIT dominant only at genuinely extreme,
+    # near-existential crisis (~0.85+) — verified across the full [0,1] range.
     def adj(a1, a2):
         u1, u2 = base[(a1, a2)]
         if a1 == "EXPAND": u1 -= 4 * crisis
         if a2 == "EXPAND": u2 -= 4 * crisis
+        if a1 == "HOLD": u1 -= 2.5 * crisis
+        if a2 == "HOLD": u2 -= 2.5 * crisis
         return u1, u2
 
     # find pure-strategy Nash equilibria

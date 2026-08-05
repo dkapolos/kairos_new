@@ -6,6 +6,7 @@ import os
 os.environ.setdefault("KAIROS_NO_LLM", "1")
 os.environ.setdefault("KAIROS_DEVICE", "cpu")
 
+from kairos.core.config import CFG
 from kairos.core.graph import run_orchestration
 from kairos.rl.train import train_maddpg
 from kairos.rl.market_env import MarketEnv
@@ -20,7 +21,13 @@ def test_env_step():
     assert r.shape == (3,)
 
 
-def test_maddpg_trains_quickly():
+def test_maddpg_trains_quickly(tmp_path, monkeypatch):
+    # train_maddpg() saves to CFG.out_dir / "maddpg_policy.pt" — the SAME path
+    # agent_competitive_rl() reads at inference time. Without redirecting
+    # out_dir here, this 5-episode (near-untrained) smoke-test policy would
+    # silently overwrite a real, properly-trained production policy on every
+    # `pytest` run.
+    monkeypatch.setattr(CFG, "out_dir", tmp_path)
     algo = train_maddpg(episodes=5, n_agents=3)
     assert (algo.device is not None)
 

@@ -18,8 +18,14 @@ def train_maddpg(episodes: int = 300, n_agents: int = 3, seed: int = 0):
     console.print(f"[bold]Training MADDPG[/] on device = [cyan]{algo.device}[/], "
                   f"{n_agents} agents, {episodes} episodes")
 
+    # Domain-randomize crisis_bias per episode so the trained policy actually
+    # generalizes across crisis regimes, since inference now conditions the
+    # environment on the real per-sector/quarter nowcast (kairos/agents/
+    # decision.py's agent_competitive_rl) instead of always using bias=0.
+    bias_rng = np.random.default_rng(seed + 1)
     ep_returns = []
     for ep in track(range(episodes), description="MADDPG"):
+        env.crisis_bias = float(bias_rng.uniform(-0.3, 0.3))
         obs = env.reset()
         noise = max(0.02, 0.3 * (1 - ep / episodes))   # decay exploration
         ep_r = np.zeros(n_agents)

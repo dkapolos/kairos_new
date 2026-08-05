@@ -1,6 +1,7 @@
 """Agent 9.5 (MADDPG inference), 10 (NPV), 7.5/7.6 (XAI), 11 (Executive output)."""
 from __future__ import annotations
 import os
+import zlib
 import numpy as np
 
 from ..core.state import KairosState
@@ -17,8 +18,19 @@ def _log(s, m): s.setdefault("log", []).append(m)
 def agent_competitive_rl(s: KairosState) -> KairosState:
     """Roll out the trained MADDPG policy under the current crisis regime to
     predict the competitive equilibrium. Falls back to 'untrained' note if no
-    policy file exists yet."""
-    env = MarketEnv(n_agents=3, seed=7)
+    policy file exists yet.
+
+    crisis_bias conditions the simulated market on the REAL live nowcast for
+    this sector/quarter (via macro_crisis_prob), and the env seed is derived
+    from sector+quarter — previously both were hardcoded (bias=0, seed=7),
+    so this agent returned an IDENTICAL recommendation for every sector,
+    country and quarter regardless of the actual question asked."""
+    macro_cp = float((s.get("nowcast") or {}).get("macro_crisis_prob", 0.3))
+    crisis_bias = float(np.clip(2 * (macro_cp - 0.3), -0.3, 0.3))
+    # zlib.crc32, not the builtin hash(): reproducible across process
+    # restarts/workers (see agent_nowcasting's identical reasoning).
+    seed = zlib.crc32(f"{s['sector']}{s['quarter']}".encode()) % (2 ** 31)
+    env = MarketEnv(n_agents=3, seed=seed, crisis_bias=crisis_bias)
     algo = MADDPG(3, env.obs_dim, env.act_dim)
     path = CFG.out_dir / "maddpg_policy.pt"
     trained = path.exists()
@@ -44,20 +56,31 @@ def agent_competitive_rl(s: KairosState) -> KairosState:
         obs, rew, done, info = env.step(act)
         traj.append({"crisis": round(info["crisis"], 3),
                      "kairos_reward": round(float(rew[0]), 3),
-                     "shares": [round(float(x), 3) for x in info["share"]]})
+                     "shares": [round(float(x), 3) for x in info["share"]],
+                     "kairos_action": [round(float(x), 3) for x in act[0]]})
     total = float(np.sum([t["kairos_reward"] for t in traj]))
     # map the learned KAIROS action at peak crisis to a strategic label
     peak = max(traj, key=lambda t: t["crisis"])
     label = ("REDUCE + contingency" if peak["kairos_reward"] >= 0 else "DEFENSIVE EXIT")
+    # decode the raw [-1,1] action at peak crisis into the same economic
+    # quantities MarketEnv.step() uses internally, so the recommendation
+    # carries real numbers instead of only a 2-way label.
+    a0, a1, a2 = peak["kairos_action"]
+    peak_actions = {"price_index": round(1.0 + 0.5 * a0, 3),
+                    "output_index": round(0.5 + 0.5 * (a1 + 1), 3),
+                    "rnd_investment": round((a2 + 1) / 2, 3)}
     s["competitive_rl"] = {
         "trained": trained,
         "kairos_total_reward": round(total, 3),
         "peak_crisis": peak["crisis"],
+        "crisis_bias_applied": round(crisis_bias, 3),
         "recommended_competitive_stance": label,
+        "peak_actions": peak_actions,
         "trajectory_len": len(traj),
     }
     _log(s, f"[Agent 9.5] MADDPG {'(trained)' if trained else '(UNTRAINED — run train-maddpg)'}"
-            f" → stance: {label}, total reward {total:.2f}")
+            f" (crisis_bias={crisis_bias:+.2f} from nowcast) → stance: {label}, "
+            f"total reward {total:.2f}")
     return s
 
 
@@ -77,10 +100,16 @@ def agent_xai(s: KairosState) -> KairosState:
     ex = explain(s["panel"], s["nowcast"], s["supply_chain"],
                  s["forecast"].get("detail", {}), s["npv"])
     cf = ex.get("counterfactual")
-    cf_text = ("No single-feature change needed; cell already top-quartile."
-               if not cf else
-               f"If {cf['feature']} moved from {cf['from']} to {cf['to']} "
-               f"(Δ={cf['abs_change']}), {ex['top_cell']} would enter the top quartile.")
+    # counterfactual is now about the best NON-top-quartile cell, not top_cell
+    # itself (see xai.py) — top_cell is already the max, so a counterfactual
+    # about it was structurally always trivial ("no change needed").
+    if not cf:
+        cf_text = "Every cell is already top-quartile (panel too small to compare)."
+    elif "note" in cf:
+        cf_text = f"{cf['cell']}: {cf['note']}."
+    else:
+        cf_text = (f"If {cf['feature']} moved from {cf['from']} to {cf['to']} "
+                   f"(Δ={cf['abs_change']}), {cf['cell']} would enter the top quartile.")
     s["xai"] = {"top_cell": ex["top_cell"], "attribution": ex["attribution"],
                 "attribution_method": ex["attribution_method"],
                 "surrogate_r2_insample": ex["surrogate_r2_insample"],

@@ -19,22 +19,29 @@ import numpy as np
 
 
 class MarketEnv:
-    def __init__(self, n_agents: int = 3, max_steps: int = 16, seed: int = 0):
+    def __init__(self, n_agents: int = 3, max_steps: int = 16, seed: int = 0,
+                 crisis_bias: float = 0.0):
         self.n = n_agents
         self.max_steps = max_steps          # 16-week horizon, matching the thesis
         self.rng = np.random.default_rng(seed)
         self.obs_dim = 7
         self.act_dim = 3
+        # crisis_bias shifts the whole scripted crisis curve up/down, in
+        # [-1,1] — lets the same environment reflect an actual external
+        # crisis-probability signal (e.g. KAIROS's live nowcast for a given
+        # sector/quarter) instead of always replaying the identical fixed
+        # severity regardless of what's being asked about.
+        self.crisis_bias = float(np.clip(crisis_bias, -1.0, 1.0))
         self.reset()
 
     # ---- helpers ----
     def _crisis_at(self, t: int) -> float:
         """A scripted but stochastic crisis that ramps mid-horizon (energy-shock
-        like). Returns intensity in [0,1]."""
+        like), shifted by crisis_bias. Returns intensity in [0,1]."""
         center = self.max_steps * 0.4
         width = self.max_steps * 0.18
         base = np.exp(-((t - center) ** 2) / (2 * width ** 2))
-        return float(np.clip(base + self.rng.normal(0, 0.05), 0, 1))
+        return float(np.clip(base + self.crisis_bias + self.rng.normal(0, 0.05), 0, 1))
 
     def reset(self):
         self.t = 0

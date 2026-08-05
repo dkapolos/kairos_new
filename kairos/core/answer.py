@@ -36,7 +36,10 @@ def _summarize(result: dict) -> dict:
         if "error" in r:
             out["text"] = "Source diagnostic: " + str(r["error"]); return out
         out["text"] = r.get("interpretation", "")
-        out["table"] = pd.DataFrame(r.get("table", []))
+        tab = pd.DataFrame(r.get("table", []))
+        out["table"] = tab
+        if not tab.empty and {"source", "unique_variance"} <= set(tab.columns):
+            out["chart"] = ("unique_variance", tab[["source", "unique_variance"]])
         return out
 
     if sid == "showcase":
@@ -60,7 +63,10 @@ def _summarize(result: dict) -> dict:
         out["text"] = (f"RL evaluation ({ev.get('episodes')} paired episodes): "
                        + "; ".join(f"{k} {v['mean']}±{v['se']}" for k, v in rets.items())
                        + f". {ev.get('verdict','')}")
-        out["table"] = pd.DataFrame([{"policy": k, **v} for k, v in rets.items()])
+        tab = pd.DataFrame([{"policy": k, **v} for k, v in rets.items()])
+        out["table"] = tab
+        if not tab.empty:
+            out["chart"] = ("mean", tab[["policy", "mean"]])
         return out
 
     if sid == "data_sources":
@@ -81,6 +87,11 @@ def _summarize(result: dict) -> dict:
         lvl = cc.get("_level_df")
         if lvl is not None:
             out["table"] = lvl.reset_index().rename(columns={"index": "country"})
+        bilat = cc.get("top_bilateral", [])
+        if bilat:
+            bdf = pd.DataFrame(bilat)
+            bdf["pair"] = bdf["a"] + "–" + bdf["b"]
+            out["chart"] = ("corr", bdf[["pair", "corr"]])
         return out
 
     if sid == "variable_analysis":
@@ -114,6 +125,12 @@ def _summarize(result: dict) -> dict:
                            + (f". ADF p={va['adf_pvalue_eu']} ("
                               f"{'stationary' if va['stationary'] else 'non-stationary'})"
                               if va.get("adf_pvalue_eu") is not None else ""))
+            combined = {**va.get("cagr_bottom5", {}), **va.get("cagr_top5", {})}
+            if combined:
+                cdf = pd.DataFrame([{"country": k, "cagr": v} for k, v in combined.items()]
+                                   ).sort_values("cagr", ascending=False)
+                out["table"] = cdf
+                out["chart"] = ("cagr", cdf[["country", "cagr"]])
         return out
 
     if sid == "convergence":
@@ -177,6 +194,11 @@ def _summarize(result: dict) -> dict:
                        f"simulations ({'converged' if m.get('converged') else 'cap reached'}, "
                        f"max SE {max(m.get('achieved_se', {}).values() or [0]):.4f}). "
                        + m.get("interpretation", ""))
+        met = m.get("metrics", {})
+        if met:
+            mdf = pd.DataFrame([{"metric": k, "mean": v["mean"]} for k, v in met.items()])
+            out["table"] = mdf
+            out["chart"] = ("mean", mdf[["metric", "mean"]])
         return out
 
     if sid == "bootstrap_mcs":
@@ -195,6 +217,12 @@ def _summarize(result: dict) -> dict:
                          f"the best): {', '.join(mcs['mcs_models'])}; eliminated: "
                          f"{', '.join(elim) or 'none'}.")
         out["text"] = " ".join(parts) or "MC-3 produced no output."
+        by_voc = ci.get("by_voc", {})
+        if by_voc:
+            cdf = pd.DataFrame([{"voc": k, "resilience_mean": v["mean"]}
+                               for k, v in by_voc.items()])
+            out["table"] = cdf
+            out["chart"] = ("resilience_mean", cdf[["voc", "resilience_mean"]])
         return out
 
     if sid == "quarterly_resilience":
@@ -225,6 +253,12 @@ def _summarize(result: dict) -> dict:
                        f"[{g.get('r2_pc_ci_low')}, {g.get('r2_pc_ci_high')}]); "
                        f"all-6-indicators R2={g.get('r2_all_six')} (overfits with "
                        f"6 predictors on ~23 cells). Direction: {g.get('direction')}.")
+        if g.get("r2_governance_index") is not None and g.get("r2_all_six") is not None:
+            gdf = pd.DataFrame([{"model": "governance index (1 factor)",
+                                 "r2": g["r2_governance_index"]},
+                                {"model": "all 6 WGI indicators",
+                                 "r2": g["r2_all_six"]}])
+            out["chart"] = ("r2", gdf[["model", "r2"]])
         return out
 
     if sid == "recovery":
@@ -265,7 +299,10 @@ def _summarize(result: dict) -> dict:
             f"most resilient {top_str}; least {bot_str}. "
             + r2_str + voc.get("interpretation", ""))
         if rank.get("most_resilient"):
-            out["table"] = pd.DataFrame(rank["most_resilient"])
+            tab = pd.DataFrame(rank["most_resilient"])
+            out["table"] = tab
+            if "resilience_score" in tab.columns:
+                out["chart"] = ("resilience_score", tab[["country", "resilience_score"]])
         return out
 
     if sid == "dgp_benchmark":
@@ -278,8 +315,9 @@ def _summarize(result: dict) -> dict:
             f"overall **{b.get('overall_accuracy')}**. "
             f"Weakest family: {worst} ({pc.get(worst)}).")
         if pc:
-            out["table"] = pd.DataFrame(
-                [{"DGP": k, "accuracy": v} for k, v in pc.items()])
+            tab = pd.DataFrame([{"DGP": k, "accuracy": v} for k, v in pc.items()])
+            out["table"] = tab
+            out["chart"] = ("accuracy", tab[["DGP", "accuracy"]])
         return out
 
     if sid == "robustness":
@@ -385,13 +423,19 @@ def _summarize(result: dict) -> dict:
         profs = [n["profile"] for n in gt["nash_equilibria"]]
         nash_txt = ("; ".join(" vs ".join(map(str, p)) if isinstance(p, (list, tuple))
                               else str(p) for p in profs) or "none found")
+        pa = rl.get("peak_actions")
+        pa_txt = (f" At the simulated peak-crisis point (regime bias "
+                  f"{rl.get('crisis_bias_applied', 0):+.2f} from this sector/quarter's "
+                  f"nowcast), the policy set price index {pa['price_index']}, output "
+                  f"index {pa['output_index']}, R&D investment {pa['rnd_investment']}."
+                  if pa else "")
         out["text"] = (f"Game-theory view (crisis level {gt['crisis_level']}): the Nash "
                        f"equilibrium — the strategy combination where no competitor "
                        f"gains by changing course alone — is: {nash_txt}. "
                        f"The trained MADDPG agent, which learned by playing thousands "
                        f"of simulated market rounds, recommends: "
                        f"**{rl['recommended_competitive_stance']}** "
-                       f"(policy trained: {rl['trained']}).")
+                       f"(policy trained: {rl['trained']}).{pa_txt}")
         try:
             import json as _j
             from .config import CFG as _C
@@ -403,8 +447,13 @@ def _summarize(result: dict) -> dict:
 
     elif sid == "institutions":
         tr = s["transmission"]
+        amp = tr["amplification_vs_MME"]
         out["text"] = (f"Crisis amplification by VoC (vs MME=1.0): "
-                       f"{tr['amplification_vs_MME']}. CME dampens, DME amplifies.")
+                       f"{amp}. CME dampens, DME amplifies.")
+        if amp:
+            adf = pd.DataFrame([{"voc": k, "amplification": v} for k, v in amp.items()])
+            out["table"] = adf
+            out["chart"] = ("amplification", adf[["voc", "amplification"]])
 
     else:  # full_recommendation → executive investment view
         rec = s.get("recommendation", {})
