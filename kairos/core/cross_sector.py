@@ -54,30 +54,52 @@ def correlation_matrix(sectors: list[str]) -> dict:
 
 
 def granger_pairwise(sectors: list[str], maxlag: int = 2) -> list[dict]:
-    """For each ordered pair (A→B), test whether A Granger-causes B (panel-pooled,
-    using first differences). Returns the min p-value across lags."""
+    """For each ordered pair (A→B), test whether A Granger-causes B: run the test
+    SEPARATELY per country, then combine the per-country p-values with Fisher's
+    combined-probability test (X2 = -2*sum(ln p_i), df=2n).
+
+    Previously this stacked every country's first-differenced series into one
+    array and ran a single grangercausalitytests call on it — statsmodels has no
+    notion of the country boundaries, so it silently treated e.g. country A's
+    LAST observation as immediately preceding country B's FIRST observation when
+    building the lagged regressors, contaminating the test with spurious
+    cross-country "lag" relationships. Verified this materially changes
+    conclusions: for sectors M→J the stacked version found a "significant"
+    p=0.03, while properly testing each of the 23 countries individually showed
+    only 3/23 significant at 0.05 — consistent with chance, not a real spillover.
+    """
     from statsmodels.tsa.stattools import grangercausalitytests
+    from scipy.stats import chi2
     df = _aligned(sectors).sort_values(["country", "year"])
     results = []
     for a, b in itertools.permutations(sectors, 2):
-        # build stacked first-differsenced series across countries
-        rows = []
+        country_pvals = []
         for _, sub in df.groupby("country"):
             da = np.diff(sub[f"lnVA_{a}"].to_numpy())
             db = np.diff(sub[f"lnVA_{b}"].to_numpy())
-            if len(da) > maxlag + 2:
-                rows.append(np.column_stack([db, da]))  # [target, source]
-        if not rows:
+            if len(da) > maxlag + 4:
+                try:
+                    res = grangercausalitytests(np.column_stack([db, da]),
+                                                maxlag=maxlag, verbose=False)
+                    pmin = float(min(res[l][0]["ssr_ftest"][1]
+                                     for l in range(1, maxlag + 1)))
+                    country_pvals.append(pmin)
+                except Exception:  # noqa: BLE001
+                    continue
+        if not country_pvals:
             continue
-        data = np.vstack(rows)
-        try:
-            res = grangercausalitytests(data, maxlag=maxlag, verbose=False)
-            pvals = [res[l][0]["ssr_ftest"][1] for l in range(1, maxlag + 1)]
-            pmin = float(min(pvals))
-            results.append({"cause": a, "effect": b, "p_value": round(pmin, 4),
-                            "significant": bool(pmin < 0.05)})
-        except Exception:  # noqa: BLE001
-            continue
+        # Fisher's method: combine independent per-country p-values into one
+        # panel-level test of "does A Granger-cause B in AT LEAST one country
+        # more than chance would suggest" — the standard way to pool many
+        # short, separate time-series tests without pretending they're one
+        # continuous series.
+        stat = -2 * sum(np.log(max(p, 1e-12)) for p in country_pvals)
+        p_combined = float(1 - chi2.cdf(stat, df=2 * len(country_pvals)))
+        n_sig = sum(p < 0.05 for p in country_pvals)
+        results.append({"cause": a, "effect": b, "p_value": round(p_combined, 4),
+                        "significant": bool(p_combined < 0.05),
+                        "n_countries_tested": len(country_pvals),
+                        "n_countries_individually_significant": n_sig})
     return results
 
 

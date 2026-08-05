@@ -87,24 +87,45 @@ def explain(panel, nowcast, supply_chain, forecast, npv) -> dict:
 
     # --- real counterfactual: minimal single-feature change to raise the
     #     prediction into the top quartile of targets ---
+    # Running this on top_cell (= df["target"].idxmax(), i.e. ALREADY the best
+    # cell by definition) made the search structurally moot every single time —
+    # the surrogate's prediction for the actual best cell is essentially always
+    # at/above the 75th percentile already, so `counterfactual` was always None
+    # ("no change needed") regardless of sector/quarter. Run it instead on the
+    # best cell that is NOT already top-quartile — the "what would it take for
+    # the runner-up to catch up" story, which is the one actually informative.
     threshold = float(np.quantile(y, 0.75))
-    base_pred = float(model.predict(xi)[0])
+    below = df[df["target"] < threshold]
+    cf_cell = below["target"].idxmax() if not below.empty else top_cell
+    xi_cf = df.loc[cf_cell, FEATURES].to_numpy().reshape(1, -1)
+    base_pred = float(model.predict(xi_cf)[0])
     counterfactual = None
     if base_pred < threshold:
         best = None
         for j, feat in enumerate(FEATURES):
             lo, hi = X[:, j].min(), X[:, j].max()
             for cand in np.linspace(lo, hi, 25):
-                x2 = xi.copy(); x2[0, j] = cand
+                x2 = xi_cf.copy(); x2[0, j] = cand
                 if float(model.predict(x2)[0]) >= threshold:
-                    delta = abs(cand - xi[0, j])
+                    delta = abs(cand - xi_cf[0, j])
                     if best is None or delta < best["abs_change"]:
                         best = {"feature": feat,
-                                "from": round(float(xi[0, j]), 3),
+                                "from": round(float(xi_cf[0, j]), 3),
                                 "to": round(float(cand), 3),
                                 "abs_change": round(float(delta), 3)}
                     break
         counterfactual = best
+    if counterfactual is not None:
+        counterfactual["cell"] = cf_cell
+    elif below.empty:
+        # genuinely every cell is already top-quartile (tiny/degenerate panel)
+        counterfactual = None
+    else:
+        # a cell exists below the threshold, but no single feature swept over
+        # its OWN observed range is enough alone to cross it
+        counterfactual = {"cell": cf_cell, "note":
+                          "no single feature alone (within its observed range) "
+                          "is enough to reach the top quartile"}
 
     # rank features for this cell by |attribution|
     ranked = sorted(attribution.items(), key=lambda kv: abs(kv[1]), reverse=True)

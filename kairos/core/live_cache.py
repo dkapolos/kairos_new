@@ -52,7 +52,15 @@ def cached_fetch(ttl_seconds: float = DEFAULT_TTL_S):
                 cached = hit[1]
             else:
                 cached = fn(*args, **kwargs)
-                _CACHE[key] = (now, cached)
+                # Don't cache a failure (None): a transient rate-limit/network
+                # hiccup would otherwise get "stuck" and replayed to every
+                # caller as a fake persistent failure for the full TTL, even
+                # once the underlying API has already recovered (verified:
+                # convergence.py's World Bank fetch failed once mid-session,
+                # then kept reporting "fetch failed — needs internet" for
+                # unrelated later calls while the API itself was fine).
+                if cached is not None:
+                    _CACHE[key] = (now, cached)
             return cached.copy() if hasattr(cached, "copy") else cached
         return wrapper
     return deco

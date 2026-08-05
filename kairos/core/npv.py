@@ -56,7 +56,15 @@ def npv_panel(panel, forecast: dict, nowcast: dict, supply_chain: dict,
         scr = float(sc.get(c, {}).get("risk_score", 0.0))
         wacc = _wacc(base_rate, cp, scr)
         d = dcf_npv(rev_base, growth, wacc)
-        option_val = real_options.get(c, {}).get("expand_value", 0.0) * rev_base * 0.1
+        # expand_value is priced on a normalized underlying S0=1 (see
+        # agent_real_options in strategy.py: S0 = 1 + forecast_growth*5, K=1.0)
+        # — i.e. 1 unit of S0 IS "today's project value", which is exactly what
+        # rev_base represents here too. So expand_value * rev_base converts it
+        # directly into dollar terms with no extra scaling needed. This used to
+        # have an unexplained further *0.1 on top (no derivation anywhere in the
+        # code/docs) that made the option premium <1% of NPV in every observed
+        # case — effectively invisible regardless of crisis/volatility.
+        option_val = real_options.get(c, {}).get("expand_value", 0.0) * rev_base
         expanded = d["npv"] + option_val
         out[c] = {
             "static_npv": d["npv"],
