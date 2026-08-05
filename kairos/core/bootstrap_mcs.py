@@ -6,8 +6,9 @@ Two tools that put error bars on the headline numbers:
      dependence) for 95% confidence intervals on quantities like resilience
      scores, spillover elasticities, or any statistic computed from a panel.
 
-  2. model_confidence_set: Hansen-Lunde-Nash (2011) MCS. Given a set of models
-     with per-period losses, returns the subset that is statistically
+  2. model_confidence_set: Hansen-Lunde-Nason (2011) MCS, range statistic T_R over
+     all pairwise loss differentials (not an average-vs-mean shortcut). Given a set
+     of models with per-period losses, returns the subset that is statistically
      indistinguishable from the best at a chosen confidence level — so you report
      "these N models are in the 90% MCS" rather than over-claiming a single winner.
 """
@@ -87,7 +88,12 @@ def model_confidence_set(losses: pd.DataFrame, alpha: float = 0.10,
     columns = models), return the Model Confidence Set: the subset of models that
     are statistically indistinguishable from the best at confidence 1-alpha.
 
-    Uses the range statistic T_R with a moving-block bootstrap null distribution.
+    Hansen, Lunde & Nason (2011) range statistic T_R over ALL PAIRWISE loss
+    differentials d_ij = L_i - L_j (not each model vs the cross-sectional
+    average — that's a common shortcut but not the published test), with a
+    moving-block bootstrap null distribution and the paper's elimination
+    rule (drop the model with the highest average standardized loss vs the
+    rest of the surviving set).
     """
     L = losses.dropna(axis=0, how="any").to_numpy(float)
     models = list(losses.columns)
@@ -109,26 +115,36 @@ def model_confidence_set(losses: pd.DataFrame, alpha: float = 0.10,
     eliminated = []
 
     while len(surviving) > 1:
-        sub = L[:, surviving]
-        means = sub.mean(axis=0)
-        # pairwise loss differences d_ij; range statistic
+        sub = L[:, surviving]                    # (n, k)
         k = len(surviving)
-        # t-stats for each model vs the set average (relative performance)
-        dbar = means - means.mean()
-        # bootstrap distribution of the max standardized excess loss
-        boot_max = np.empty(n_boot)
+        means = sub.mean(axis=0)                 # (k,)
+        # pairwise mean loss differentials d_ij = mean(L_i) - mean(L_j)
+        dbar = means[:, None] - means[None, :]    # (k, k)
+
+        # bootstrap distribution of dbar*_ij, recentered on the OBSERVED
+        # dbar_ij (standard MCS bootstrap: approximates the sampling
+        # distribution of the differential around its true value, using the
+        # SAME block-bootstrap index sets across elimination rounds)
+        boot_dbar = np.empty((n_boot, k, k))
         for b, idx in enumerate(boot_idx):
             bm = sub[idx].mean(axis=0)
-            bd = (bm - bm.mean()) - dbar
-            denom = sub[idx].std(axis=0, ddof=1) / np.sqrt(n) + 1e-9
-            boot_max[b] = np.max(np.abs(bd) / denom)
-        denom0 = sub.std(axis=0, ddof=1) / np.sqrt(n) + 1e-9
-        t_stats = np.abs(dbar) / denom0
-        T_R = float(np.max(t_stats))
+            boot_dbar[b] = (bm[:, None] - bm[None, :]) - dbar
+        var_ij = boot_dbar.var(axis=0, ddof=1) + 1e-12
+        t_ij = dbar / np.sqrt(var_ij)
+        np.fill_diagonal(t_ij, 0.0)
+        T_R = float(np.max(np.abs(t_ij)))
+
+        boot_t = boot_dbar / np.sqrt(var_ij)[None, :, :]
+        for b in range(n_boot):
+            np.fill_diagonal(boot_t[b], 0.0)
+        boot_max = np.max(np.abs(boot_t), axis=(1, 2))
         p_val = float(np.mean(boot_max >= T_R))
+
         if p_val < alpha:
-            # eliminate the worst model (highest average loss)
-            worst_local = int(np.argmax(means))
+            # published elimination rule: drop the model with the highest
+            # average standardized loss vs the rest of the surviving set
+            avg_t = t_ij.sum(axis=1) / max(k - 1, 1)
+            worst_local = int(np.argmax(avg_t))
             eliminated.append({"model": models[surviving[worst_local]],
                                "p_value": round(p_val, 3),
                                "mean_loss": round(float(means[worst_local]), 4)})

@@ -5,7 +5,10 @@ around crises, and how certain are we about that performance?"
 
 For each simulation we (a) block-bootstrap each cell's growth dynamics into a
 synthetic history that preserves autocorrelation, (b) inject the observed crisis
-shocks, (c) fit the light forecaster on pre-crisis data only, (d) score it:
+shocks, (c) walk-forward the light forecaster and the early-warning z-score,
+refitting BOTH at every evaluated year using only data strictly before it — so
+each of the 2009/2012/2020 crises is scored with a model that only ever saw its
+own pre-crisis history, not one shared pre-2008 cutoff for all three — (d) score:
 
     rmse_crisis     forecast RMSE in crisis years
     rmse_calm       forecast RMSE in calm years
@@ -18,7 +21,9 @@ So instead of a fixed N, we run in batches and STOP when the standard error of t
 key metrics falls below `tol` (default 0.002 ≈ ±0.4% at 95% confidence), up to
 `max_sims`. The achieved precision is reported — that is the honest "best number".
 
-Vectorised numpy; thousands of sims run in seconds on a laptop.
+Vectorised numpy; thousands of sims per batch, but the per-year walk-forward
+refit means this now takes tens of seconds (not fractions of a second) at
+max_sims — still fast enough for interactive use.
 """
 from __future__ import annotations
 import numpy as np
@@ -66,6 +71,11 @@ def mc2_crisis_backtest(sector: str = "C", tol: float = 0.002,
 
     rng = np.random.default_rng(seed)
     block = max(2, int(round((T - 1) ** (1 / 3))))
+    # Minimum history before we trust an AR(1) refit / z-score normalization.
+    # Below this floor there's too little pre-period data to fit anything
+    # meaningful, so those early years are simply never evaluated (not
+    # padded with a look-ahead-biased fit).
+    t_min = min(8, T - 1)
     metrics = {k: [] for k in ("rmse_crisis", "rmse_calm", "detection_rate",
                                "fp_rate", "brier")}
 
@@ -82,43 +92,62 @@ def mc2_crisis_backtest(sector: str = "C", tol: float = 0.002,
             for t in range(1, T):
                 sim[t] = rho * sim[t - 1] + e[t - 1]
             sim[crisis_mask] += crisis_shock     # inject crisis shocks
-            # forecast: AR(1) fitted on pre-2008 part only (no look-ahead)
-            cut = int(np.searchsorted(years, 2008))
-            tr = sim[:cut]
-            m0, m1 = tr[:-1], tr[1:]
-            den = np.einsum("tc,tc->c", m0 - m0.mean(0), m0 - m0.mean(0)) + 1e-9
-            rho_h = np.clip(np.einsum("tc,tc->c", m0 - m0.mean(0), m1 - m1.mean(0)) / den,
-                            -0.95, 0.95)
-            pred = rho_h * sim[:-1]              # one-step forecasts for t=1..T-1
-            err = sim[1:] - pred
-            cm, km = crisis_mask[1:], calm_mask[1:]
-            metrics["rmse_crisis"].append(float(np.sqrt(np.nanmean(err[cm] ** 2))))
-            metrics["rmse_calm"].append(float(np.sqrt(np.nanmean(err[km] ** 2))))
-            # early warning: z-score of growth vs trailing window; alert if z<-1.5
-            z = (sim - sim.mean(0)) / (sim.std(0) + 1e-9)
-            alert = (z < -1.5).mean(1) > 0.3     # >30% of cells deeply negative
-            det = float(alert[crisis_mask].mean())
-            fp = float(alert[calm_mask].mean())
-            metrics["detection_rate"].append(det)
-            metrics["fp_rate"].append(fp)
+
+            # TRUE walk-forward: refit the AR(1) forecaster AND the z-score
+            # early-warning normalization at EVERY evaluated year using only
+            # data strictly before it (expanding window), instead of one
+            # shared pre-2008 cutoff applied to all three crisis years. Each
+            # of 2009/2012/2020 is now forecast/detected using a model fit
+            # only on data that predates THAT crisis specifically — no
+            # look-ahead anywhere in the loop, matching the module's own
+            # "no look-ahead" claim for real.
+            err = np.full((T, C), np.nan)
+            z = np.full((T, C), np.nan)
+            for t in range(t_min, T):
+                tr = sim[:t]
+                m0, m1 = tr[:-1], tr[1:]
+                den = np.einsum("tc,tc->c", m0 - m0.mean(0), m0 - m0.mean(0)) + 1e-9
+                rho_h = np.clip(np.einsum("tc,tc->c", m0 - m0.mean(0), m1 - m1.mean(0)) / den,
+                                -0.95, 0.95)
+                err[t] = sim[t] - rho_h * sim[t - 1]
+                hist = sim[:t]
+                z[t] = (sim[t] - hist.mean(0)) / (hist.std(0) + 1e-9)
+
+            valid = ~np.isnan(err[:, 0])
+            cm, km = crisis_mask & valid, calm_mask & valid
+            metrics["rmse_crisis"].append(
+                float(np.sqrt(np.nanmean(err[cm] ** 2))) if cm.any() else np.nan)
+            metrics["rmse_calm"].append(
+                float(np.sqrt(np.nanmean(err[km] ** 2))) if km.any() else np.nan)
+            # early warning: z-score of growth vs EXPANDING pre-t history;
+            # alert if z<-1.5 (>30% of cells deeply negative)
+            z_safe = np.nan_to_num(z, nan=0.0)
+            alert = ((z_safe < -1.5).mean(1) > 0.3) & valid
+            metrics["detection_rate"].append(
+                float(alert[cm].mean()) if cm.any() else np.nan)
+            metrics["fp_rate"].append(
+                float(alert[km].mean()) if km.any() else np.nan)
             # calibration: logistic-ish prob from mean z; Brier vs actual crisis flag
-            p = 1 / (1 + np.exp(2.0 * z.mean(1)))
-            metrics["brier"].append(float(np.mean((p - crisis_mask.astype(float)) ** 2)))
+            p = 1 / (1 + np.exp(2.0 * z_safe.mean(1)))
+            metrics["brier"].append(
+                float(np.mean((p[valid] - crisis_mask[valid].astype(float)) ** 2))
+                if valid.any() else np.nan)
 
     n_done = 0
     se = {k: np.inf for k in metrics}
     while n_done < max_sims:
         batch_run(batch)
         n_done += batch
-        se = {k: float(np.std(v) / np.sqrt(len(v))) for k, v in metrics.items()}
+        se = {k: float(np.nanstd(v) / np.sqrt(np.sum(~np.isnan(v))))
+              for k, v in metrics.items()}
         if max(se["rmse_crisis"], se["detection_rate"], se["fp_rate"]) < tol:
             break
 
     def summ(v):
         a = np.array(v)
-        return {"mean": round(float(a.mean()), 4), "sd": round(float(a.std()), 4),
-                "q05": round(float(np.quantile(a, 0.05)), 4),
-                "q95": round(float(np.quantile(a, 0.95)), 4)}
+        return {"mean": round(float(np.nanmean(a)), 4), "sd": round(float(np.nanstd(a)), 4),
+                "q05": round(float(np.nanquantile(a, 0.05)), 4),
+                "q95": round(float(np.nanquantile(a, 0.95)), 4)}
 
     converged = max(se["rmse_crisis"], se["detection_rate"], se["fp_rate"]) < tol
     return {
@@ -132,8 +161,8 @@ def mc2_crisis_backtest(sector: str = "C", tol: float = 0.002,
             f"{max(se['rmse_crisis'], se['detection_rate']):.4f} "
             f"{'< tol — converged' if converged else '— hit max_sims cap'}), "
             f"crisis-year RMSE is "
-            f"{np.mean(metrics['rmse_crisis']) / max(np.mean(metrics['rmse_calm']), 1e-9):.1f}x "
+            f"{np.nanmean(metrics['rmse_crisis']) / max(np.nanmean(metrics['rmse_calm']), 1e-9):.1f}x "
             f"calm-year RMSE; early-warning detects "
-            f"{np.mean(metrics['detection_rate']) * 100:.0f}% of crises with "
-            f"{np.mean(metrics['fp_rate']) * 100:.0f}% false positives."),
+            f"{np.nanmean(metrics['detection_rate']) * 100:.0f}% of crises with "
+            f"{np.nanmean(metrics['fp_rate']) * 100:.0f}% false positives."),
     }
