@@ -153,10 +153,18 @@ def sectors() -> list[dict[str, str]]:
     return [{"code": c, "name": n} for c, n in NACE_SECTORS.items()]
 
 
-def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
+def _validate_sector(req: AskRequest) -> None:
     if req.sector and req.sector not in NACE_SECTORS:
-        return {"error": f"unknown sector '{req.sector}'",
-                "valid_sectors": list(NACE_SECTORS.keys())}
+        # Was previously returned as a 200 OK with an {"error": ...} body —
+        # indistinguishable from a real result to any caller that only checks
+        # the HTTP status, letting a client silently proceed on bad input.
+        raise HTTPException(
+            status_code=422,
+            detail=f"unknown sector '{req.sector}'. Valid sectors: "
+                   f"{list(NACE_SECTORS.keys())}")
+
+
+def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
     set_live(req.live)
     result = answer(req.question, sector=req.sector, quarter=req.quarter,
                      on_progress=on_progress)
@@ -205,6 +213,7 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
 @app.post("/ask")
 @limiter.limit(_RATE_LIMIT)
 def ask(request: Request, req: AskRequest, _auth: None = Depends(require_api_key)) -> dict[str, Any]:
+    _validate_sector(req)
     return _run_ask(req)
 
 
@@ -214,6 +223,7 @@ def ask_async(request: Request, req: AskRequest, _auth: None = Depends(require_a
     """Kick off a question in the background and return a job id to poll via
     GET /jobs/{job_id} — use this instead of /ask for anything that might be
     slow (e.g. the 'showcase' skill can take 25+ minutes)."""
+    _validate_sector(req)  # fail fast, before creating a job for input that can never succeed
     job_id = jobs.create_job()
 
     def _task() -> dict[str, Any]:

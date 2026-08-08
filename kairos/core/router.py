@@ -273,7 +273,18 @@ def extract_sectors(question: str) -> list[str]:
     # bug: "relationship between R&D investment and value added" used to route
     # to sector R — Arts/entertainment — with no indication in the response that
     # a different sector than requested was actually used).
+    # "I" and "A" are excluded outright: "I" is virtually always the English
+    # pronoun ("Should I invest...", "Can I get...") and "A" is very often a
+    # sentence-initial article ("A crisis in manufacturing?") — both verified
+    # live to silently hijack completely unrelated questions onto sector I
+    # (Accommodation & food) or A (Agriculture) instead of the sector the
+    # question actually named. Sector A/I are still reachable via the explicit
+    # "sector A"/"sector I" pattern above, or friendly words (hotels,
+    # restaurants, tourism, hospitality, farming, agriculture, fishing).
+    _PRONOUN_LIKE = {"I", "A"}
     for tok in re.findall(r"(?<![\w&])([A-Z])(?![\w&])", question):
+        if tok in _PRONOUN_LIKE:
+            continue
         if tok in _KNOWN_SECTORS and tok not in found:
             found.append(tok)
     # friendly words

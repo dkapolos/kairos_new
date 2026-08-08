@@ -105,20 +105,26 @@ def _summarize(result: dict) -> dict:
             return out
         if "error" in va:
             out["text"] = "Variable analysis: " + str(va["error"]); return out
+        # NaN correlations/elasticities (e.g. a zero-variance variable pair)
+        # are already None'd out in var_analysis.py — this just keeps them
+        # from printing as the bare word "None" in a sentence.
+        na = lambda v: "n/a" if v is None else v
         if "pair" in va:
             g = va.get("granger_pvalues", {})
             gtxt = "; ".join(f"{k}: p={v}" for k, v in g.items()) or "n/a"
             out["text"] = (f"{va['pair']} (sector {va.get('sector')}, n={va['n_obs']}, "
                            f"{va['n_countries']} countries): level corr "
-                           f"{va['level_correlation']}, growth corr "
-                           f"{va['growth_correlation']}; fixed-effects log-log "
-                           f"elasticity {va['fe_loglog_elasticity']} (within-R2 "
-                           f"{va['fe_within_r2']}). Granger: {gtxt}. {va.get('note','')}")
+                           f"{na(va['level_correlation'])}, growth corr "
+                           f"{na(va['growth_correlation'])}; fixed-effects log-log "
+                           f"elasticity {na(va['fe_loglog_elasticity'])} (within-R2 "
+                           f"{na(va['fe_within_r2'])}). Granger: {gtxt}. {va.get('note','')}")
         else:
+            cagr_txt = (f"{va['eu_trend_cagr']:+.2%}"
+                       if va.get("eu_trend_cagr") is not None else "n/a")
             out["text"] = (f"{va['variable']} ({va['description']}), sector "
                            f"{va.get('sector')}, {va['years']}, "
                            f"{va['n_countries']} countries: EU trend CAGR "
-                           f"{va['eu_trend_cagr']:+.2%}. Fastest growth: "
+                           f"{cagr_txt}. Fastest growth: "
                            + ", ".join(f"{k} {v:+.1%}" for k, v in va["cagr_top5"].items())
                            + ". Slowest: "
                            + ", ".join(f"{k} {v:+.1%}" for k, v in va["cagr_bottom5"].items())
