@@ -470,11 +470,22 @@ def _assemble(live: bool, sector: str = "M",
     sources_used = []
     if live:
         es = fetch_eurostat_sector(sector)          # sector-specific production
+        es_is_sector_specific = es is not None
         if es is None:
             es = fetch_eurostat_monthly()           # fallback: aggregate sentiment
         gt = fetch_google_trends(SECTOR_TERMS.get(sector))
         gd = fetch_gdelt_tone()
-        if es is not None: cols["activity"] = es;  sources_used.append(f"Eurostat[{sector}]")
+        if es is not None:
+            cols["activity"] = es
+            # 13 of 19 NACE letters have no dedicated Eurostat STS series (see
+            # fetch_eurostat_sector) and silently fall back to the generic EU
+            # aggregate here — this used to still be labeled f"Eurostat[{sector}]"
+            # regardless, claiming sector-specific data when it was actually the
+            # SAME generic series shared by every unmapped sector (verified live:
+            # 13 different sectors all reported the identical crisis_probability
+            # 0.822, each mislabeled with its own sector code). Label it honestly.
+            sources_used.append(f"Eurostat[{sector}]" if es_is_sector_specific
+                                else "Eurostat[generic EU aggregate]")
         if gt is not None: cols["trends"] = gt;    sources_used.append("GoogleTrends")
         if gd is not None: cols["tone"] = gd;      sources_used.append("GDELT")
         # Leading indicators (the diagnostic showed yield curve genuinely LEADS

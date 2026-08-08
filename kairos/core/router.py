@@ -153,10 +153,16 @@ SKILLS: list[Skill] = [
           ["rl evaluation", "evaluate rl", "maddpg vs", "is the rl", "policy better",
            "αξιολόγηση rl", "πόσο καλό είναι το rl", "νικάει το rl"]),
     Skill("showcase", "Full framework showcase (everything on one sector)",
-          "Run the entire KAIROS framework on one sector: forecast, nowcast, "
+          "A SLOW (20-30 minute) framework DEMONSTRATION that runs all ~18 "
+          "sub-analyses back to back for their own sake: forecast, nowcast, "
           "spillovers, supply chain, valuation, game theory + RL, robustness, the "
           "whole institutional-resilience programme, MC-2/MC-3, and an econometric "
-          "analysis — one complete pass.",
+          "analysis. This is NOT the way to answer an ordinary question, even a "
+          "broad one like an investment recommendation — use "
+          "'full_recommendation' for that (seconds, not minutes; gives the same "
+          "kind of ranked answer). Only choose this if the user explicitly asks "
+          "to see/demonstrate the whole framework, every capability, or a "
+          "complete audit of the system itself.",
           [],
           ["everything", "full analysis", "show me everything", "complete analysis",
            "all capabilities", "πλήρης ανάλυση", "όλα", "τα πάντα", "συνολική εικόνα",
@@ -335,7 +341,14 @@ def route(question: str) -> dict:
     if llm.available:
         out = llm.json(
             system=("You are a router for a strategic decision-support system. "
-                    "Choose the single best skill to answer the user's question.\n"
+                    "Choose the single best skill to answer the user's question. "
+                    "Prefer the most SPECIFIC skill that directly answers what was "
+                    "asked, even for broad questions like an investment "
+                    "recommendation — 'full_recommendation' is the targeted answer "
+                    "for those. Some skills take 20-30 minutes (they say so in "
+                    "their description); never choose one of those unless the "
+                    "user explicitly asked for exactly that (e.g. a full "
+                    "framework demo or audit).\n"
                     "Skills:\n" + _catalog_text()),
             user=(f'User question: "{question}"\n'
                   'Return {"skill_id": "<one id from the list>", '
