@@ -81,8 +81,10 @@ def granger_pairwise(sectors: list[str], maxlag: int = 2) -> list[dict]:
                 try:
                     res = grangercausalitytests(np.column_stack([db, da]),
                                                 maxlag=maxlag, verbose=False)
-                    pmin = float(min(res[l][0]["ssr_ftest"][1]
-                                     for l in range(1, maxlag + 1)))
+                    # Bonferroni-correct across the `maxlag` lag specs tested
+                    # before picking the min — see cross_country.py's identical fix.
+                    raw_pmin = min(res[l][0]["ssr_ftest"][1] for l in range(1, maxlag + 1))
+                    pmin = float(min(1.0, raw_pmin * maxlag))
                     country_pvals.append(pmin)
                 except Exception:  # noqa: BLE001
                     continue

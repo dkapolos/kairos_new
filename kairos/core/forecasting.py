@@ -58,7 +58,7 @@ def forecast_panel(panel_ts: pd.DataFrame, nowcast: dict | None = None,
                                                     # one row per country-YEAR; VA_Q's "_Q"
                                                     # suffix means chain-linked volume, not
                                                     # quarterly — see data/variables.py)
-        base_growth = _ar_forecast(dlog, h=4)     # mean of the next 4 years' growth
+        base_growth = _ar_forecast(dlog, h=4 * max(1, horizon_years))  # mean of the next horizon_years' growth
         annual = base_growth                      # already annual — no compounding needed
         cp = float(crisis_prob.get(c, 0.0))
         # crisis overlay: haircut up to 12 pp at crisis_prob = 1

@@ -81,6 +81,38 @@ function currentQuarter() {
   return `${now.getFullYear()}Q${Math.floor(now.getMonth() / 3) + 1}`;
 }
 
+function useModels() {
+  // Same "never collapse to nothing while the API is slow/unreachable, retry
+  // with backoff" pattern as useSectors() above.
+  const [models, setModels] = useState([]);
+  const [defaultModel, setDefaultModel] = useState(null);
+  const [modelsLive, setModelsLive] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    let attempt = 0;
+    const tryFetch = () => {
+      fetch(`${API}/models`)
+        .then((r) => r.json())
+        .then((d) => {
+          if (cancelled || !Array.isArray(d.models) || !d.models.length) throw new Error("empty");
+          setModels(d.models);
+          setDefaultModel(d.default);
+          setModelsLive(true);
+        })
+        .catch(() => {
+          if (cancelled || modelsLive) return;
+          attempt += 1;
+          setTimeout(tryFetch, Math.min(10000, 2000 * attempt));
+        });
+    };
+    tryFetch();
+    return () => { cancelled = true; };
+  }, [modelsLive]);
+
+  return { models, defaultModel, modelsLive };
+}
+
 function useSectors() {
   // Starts from the full static list (not []) so the dropdown never
   // collapses to a single sector while the API is slow/unreachable — it used
@@ -190,6 +222,9 @@ function Message({ m }) {
         {!isUser && m.routed_to && (
           <div className="kx-badge">routed · {m.routed_to}</div>
         )}
+        {!isUser && m.model && (
+          <div className="kx-badge">model · {m.model}</div>
+        )}
         {!isUser && m.sectorNote && (
           <div className="kx-badge kx-badge-warn">⚠ {m.sectorNote}</div>
         )}
@@ -210,9 +245,15 @@ function Message({ m }) {
 
 export default function App() {
   const { sectors, sectorsLive } = useSectors();
+  const { models, defaultModel, modelsLive } = useModels();
   const [sector, setSector] = useState("M");
   const [quarter, setQuarter] = useState(currentQuarter());
   const [live, setLive] = useState(true);
+  // "" means "use the server default" until the user actually picks one —
+  // avoids sending a model name back to the server before we know it's a
+  // real, currently-pulled model (see _validate_model in kairos/api.py,
+  // which 422s on an unrecognized model).
+  const [model, setModel] = useState("");
   const [advanced, setAdvanced] = useState(false);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
@@ -262,7 +303,11 @@ export default function App() {
       const res = await fetch(`${API}/ask/async`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...AUTH_HEADERS },
-        body: JSON.stringify({ question: q, sector, quarter, live }),
+        // omit `model` entirely when unset, rather than sending "" — the
+        // backend treats a missing/null model as "use the server default"
+        // (AskRequest.model: str | None = None) but "" would fail
+        // _validate_model as an unrecognized model name.
+        body: JSON.stringify({ question: q, sector, quarter, live, ...(model ? { model } : {}) }),
       });
       if (!res.ok) {
         // The engine DID respond (e.g. a 422 validation error, or a 500) —
@@ -282,6 +327,7 @@ export default function App() {
       setMessages((m) => [...m, {
         role: "bot", text: d.text, table: d.table, chart: d.chart,
         routed_to: d.routed_to, error: d.error, routerCritic: d.router_critic,
+        model: d.model,
         // the sector actually analysed can differ from what was requested
         // (e.g. the question names a different sector) — show that if so.
         sectorNote: (d.sector && d.requested_sector && d.sector !== d.requested_sector)
@@ -298,7 +344,7 @@ export default function App() {
       setBusy(false);
       setProgress(null);
     }
-  }, [input, busy, sector, quarter, live, pollJob]);
+  }, [input, busy, sector, quarter, live, model, pollJob]);
 
   const onKey = (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
@@ -327,6 +373,24 @@ export default function App() {
             <small style={{ color: PALETTE.warn }}>
               Not connected to the API yet — showing the full sector list offline;
               retrying…
+            </small>
+          )}
+        </label>
+
+        <label className="kx-field">
+          <span>Model</span>
+          <select value={model} disabled={busy || !models.length}
+            onChange={(e) => setModel(e.target.value)}>
+            <option value="">
+              {defaultModel ? `Default (${defaultModel})` : "Default"}
+            </option>
+            {models.filter((m) => m !== defaultModel).map((m) => (
+              <option key={m} value={m}>{m}</option>
+            ))}
+          </select>
+          {!modelsLive && (
+            <small style={{ color: PALETTE.warn }}>
+              Not connected to the API yet — model list unavailable; retrying…
             </small>
           )}
         </label>

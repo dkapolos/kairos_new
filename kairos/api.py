@@ -8,6 +8,7 @@ Endpoints
 ---------
 GET  /health              → liveness probe + LLM/router status
 GET  /sectors              → list of available NACE sectors {code, name}
+GET  /models                → Ollama models pulled on this machine + the server default
 POST /ask                  → run a question synchronously, return text + optional table + chart
 POST /ask/async             → same request body, returns {"job_id": ...} immediately (202)
 GET  /jobs/{job_id}         → poll a job: {"status", "progress", "result", "error"}
@@ -52,6 +53,8 @@ from .core import jobs
 from .core.router import answer
 from .core.answer import summarize, explain
 from .core.live_context import set_live
+from .core.llm import get_llm
+from .core.model_context import set_model_override
 from .core.state import current_quarter
 from .data.loader import NACE_SECTORS
 
@@ -94,6 +97,9 @@ class AskRequest(BaseModel):
                                     "data); set an earlier one for a point-in-time backtest.")
     explain: bool = Field(True, description="Add an LLM natural-language explanation if available")
     live: bool = Field(True, description="Use live Eurostat/World Bank/GDELT data where relevant")
+    model: str | None = Field(None, description="Ollama model to use for this request, e.g. "
+                                                  "'qwen3.5:35b-a3b' (see GET /models for what's "
+                                                  "pulled). Defaults to the server's configured model.")
 
     @field_validator("question")
     @classmethod
@@ -142,7 +148,6 @@ def _chart_to_json(chart: Any) -> dict[str, Any] | None:
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    from .core.llm import get_llm
     llm = get_llm()
     return {"status": "ok", "llm_available": bool(getattr(llm, "available", False)),
             "model": getattr(llm, "model", None)}
@@ -153,8 +158,18 @@ def sectors() -> list[dict[str, str]]:
     return [{"code": c, "name": n} for c, n in NACE_SECTORS.items()]
 
 
+@app.get("/models")
+def models() -> dict[str, Any]:
+    """Every Ollama model currently pulled on this machine, for a UI picker,
+    plus which one is the server's default (used when a request doesn't
+    specify `model`)."""
+    llm = get_llm()
+    return {"models": llm.list_models(), "default": llm.model,
+            "llm_available": bool(getattr(llm, "available", False))}
+
+
 def _validate_sector(req: AskRequest) -> None:
-    if req.sector and req.sector not in NACE_SECTORS:
+    if not req.sector or req.sector not in NACE_SECTORS:
         # Was previously returned as a 200 OK with an {"error": ...} body —
         # indistinguishable from a real result to any caller that only checks
         # the HTTP status, letting a client silently proceed on bad input.
@@ -164,8 +179,19 @@ def _validate_sector(req: AskRequest) -> None:
                    f"{list(NACE_SECTORS.keys())}")
 
 
+def _validate_model(req: AskRequest) -> None:
+    if req.model is None:
+        return  # server default — always valid
+    available = get_llm().list_models()
+    if req.model not in available:
+        raise HTTPException(
+            status_code=422,
+            detail=f"unknown model '{req.model}'. Pulled models: {available}")
+
+
 def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
     set_live(req.live)
+    set_model_override(req.model)
     result = answer(req.question, sector=req.sector, quarter=req.quarter,
                      on_progress=on_progress)
     summary = summarize(result)
@@ -202,6 +228,7 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
         "routed_to": routed,
         "sector": actual_sector,
         "requested_sector": req.sector,
+        "model": req.model or get_llm().model,
         "text": text,
         "table": _df_to_json(summary.get("table")),
         "chart": _chart_to_json(summary.get("chart")),
@@ -214,6 +241,7 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
 @limiter.limit(_RATE_LIMIT)
 def ask(request: Request, req: AskRequest, _auth: None = Depends(require_api_key)) -> dict[str, Any]:
     _validate_sector(req)
+    _validate_model(req)
     return _run_ask(req)
 
 
@@ -224,6 +252,7 @@ def ask_async(request: Request, req: AskRequest, _auth: None = Depends(require_a
     GET /jobs/{job_id} — use this instead of /ask for anything that might be
     slow (e.g. the 'showcase' skill can take 25+ minutes)."""
     _validate_sector(req)  # fail fast, before creating a job for input that can never succeed
+    _validate_model(req)
     job_id = jobs.create_job()
 
     def _task() -> dict[str, Any]:

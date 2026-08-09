@@ -69,7 +69,10 @@ def agent_nowcasting(s: KairosState) -> KairosState:
     # process (PYTHONHASHSEED) by default, so the same quarter string used to
     # seed different noise on every process restart — breaking "same question,
     # same quarter -> same numbers" across server restarts or multiple workers.
-    rng = np.random.default_rng(zlib.crc32(s["quarter"].encode()))
+    # Seed on sector+quarter (not quarter alone) so two sectors nowcast in the
+    # same quarter don't get an identical noise vector — see
+    # agent_competitive_rl's identical reasoning/fix in decision.py.
+    rng = np.random.default_rng(zlib.crc32(f"{s['sector']}{s['quarter']}".encode()))
     conc = p["tier1_concentration"].to_numpy()
     cpi = p["CPI"].to_numpy() / 100
     vdi = p["VDI"].to_numpy()

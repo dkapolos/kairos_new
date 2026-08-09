@@ -44,10 +44,14 @@ def cached_fetch(ttl_seconds: float = DEFAULT_TTL_S):
                 key = (fn.__module__, fn.__qualname__,
                        tuple(_hashable(a) for a in args),
                        tuple(sorted((k, _hashable(v)) for k, v in kwargs.items())))
+                now = time.monotonic()
+                # building `key` above can't raise even if it CONTAINS an
+                # unhashable value (e.g. a dict arg) — tuples hold anything —
+                # so the TypeError this is meant to catch only actually
+                # surfaces here, on the hash lookup. Keep it in the same try.
+                hit = _CACHE.get(key)
             except TypeError:
                 return fn(*args, **kwargs)  # unhashable arg — just skip caching
-            now = time.monotonic()
-            hit = _CACHE.get(key)
             if hit is not None and now - hit[0] < ttl_seconds:
                 cached = hit[1]
             else:

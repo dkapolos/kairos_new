@@ -14,6 +14,7 @@ accuracy + a confusion matrix — exactly the MC-1 "LLM selection accuracy" metr
 """
 from __future__ import annotations
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from .dgp import DGP_LABELS, generate_all
@@ -157,6 +158,11 @@ def llm_select(sample: dict) -> str:
               f"extra_regressor={d['extra_col']}.\n"
               'Return {"family": "<one id from the list>"}'),
         agent="dgp_selector",
+        # A short 9-number diagnostic classification doesn't need extended
+        # chain-of-thought; leaving it on was the actual cause of
+        # multi-hour benchmark() runs (see llm.py's json() docstring).
+        think=False,
+        max_tokens=512,
     )
     if out and out.get("family") in DGP_LABELS:
         return out["family"]
@@ -172,9 +178,19 @@ def benchmark(samples_per_dgp: int = 100, selector: str = "rule",
     idx = {lab: i for i, lab in enumerate(DGP_LABELS)}
     conf = np.zeros((7, 7), dtype=int)
     correct = 0
-    for s in samples:
+    # llm_select() is a network round-trip to Ollama per sample — at
+    # samples_per_dgp=30 that's 210 sequential calls (minutes each with a
+    # large model), which made this skill take hours end-to-end. The calls
+    # are independent (each samples its own diagnostics), so a thread pool
+    # overlaps their I/O wait instead of paying for it serially. rule_select
+    # is pure local CPU and already fast, so it stays sequential.
+    if selector == "llm":
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            preds = list(pool.map(select, samples))
+    else:
+        preds = [select(s) for s in samples]
+    for s, pred in zip(samples, preds):
         true = s["label"]
-        pred = select(s)
         conf[idx[true], idx.get(pred, idx[true])] += 1
         correct += int(pred == true)
     total = len(samples)

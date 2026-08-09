@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KAIROS · M · 2024Q1</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.32.0/plotly.min.js"></script>
+<style>
+  :root{
+    --ink:#0b0f14; --panel:#121821; --line:#243042; --muted:#7d8da3;
+    --text:#dfe7f1; --amber:#ffb020; --teal:#39c2b8; --bad:#ff5d5d;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--ink);color:var(--text);
+    font-family:ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif;}
+  .mono{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+  header{padding:20px 28px;border-bottom:1px solid var(--line);
+    display:flex;align-items:baseline;gap:16px}
+  header h1{margin:0;font-size:20px;letter-spacing:.14em;font-weight:700}
+  header .sub{color:var(--muted);font-size:13px;letter-spacing:.05em}
+  .wrap{padding:24px 28px;max-width:1200px;margin:0 auto}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:22px}
+  .kpi{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+  .kpi .label{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.12em}
+  .kpi .val{font-size:26px;margin-top:6px}
+  .kpi.alert .val{color:var(--amber)}
+  .narrative{background:var(--panel);border-left:3px solid var(--amber);
+    border-radius:0 10px 10px 0;padding:16px 18px;margin-bottom:24px;line-height:1.55}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:22px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px}
+  .card h2{margin:0 0 10px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:7px 9px;text-align:right;border-bottom:1px solid var(--line)}
+  th:first-child,td:first-child{text-align:left}
+  th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.08em}
+  .voc{font-size:11px;padding:1px 7px;border-radius:99px}
+  .voc.CME{color:#7fe3d8} .voc.MME{color:#ffd27f} .voc.DME{color:#ff9d9d}
+  .chart{height:300px}
+  .stat{display:flex;gap:22px;margin-top:6px}
+  .stat div span{display:block;color:var(--muted);font-size:11px;letter-spacing:.08em}
+  footer{padding:16px 28px;color:var(--muted);font-size:11px;border-top:1px solid var(--line)}
+</style></head>
+<body>
+<header>
+  <h1>KAIROS</h1>
+  <span class="sub mono">sector M · 2024Q1 · executive capital-allocation cycle</span>
+</header>
+<div class="wrap">
+  <div class="kpis">
+    <div class="kpi"><div class="label">Recommended cell</div><div class="val mono">HUN</div></div>
+    <div class="kpi"><div class="label">Competitive stance</div><div class="val">DEFENSIVE EXIT</div></div>
+    <div class="kpi"><div class="label">Expanded NPV</div><div class="val mono">5048.55</div></div>
+    <div class="kpi alert"><div class="label">Crisis probability</div><div class="val mono">0.441</div></div>
+  </div>
+
+  <div class="narrative">For sector cell HUN, KAIROS recommends a 'DEFENSIVE EXIT' stance. Expanded NPV is 5048.55 with a 9.0% option premium over the static case. Crisis probability is 0.441 and supply-chain risk 43.5/100. If ECI moved from 1.066 to 1.385 (Δ=0.319), POL would enter the top quartile.</div>
+
+  <div class="grid2">
+    <div class="card"><h2>Crisis probability by cell</h2><div id="c_crisis" class="chart"></div></div>
+    <div class="card"><h2>Expanded vs static NPV</h2><div id="c_npv" class="chart"></div></div>
+  </div>
+
+  <div class="grid2">
+    <div class="card"><h2>Crisis transmission by VoC (vs MME)</h2><div id="c_amp" class="chart"></div></div>
+    <div class="card"><h2>XAI feature attribution · shap</h2><div id="c_attr" class="chart"></div></div>
+  </div>
+
+  <div class="card" style="margin-bottom:22px">
+    <h2>Econometrics · Agent 1</h2>
+    <div class="stat mono">
+      <div><span>OVERALL R²</span>0.944</div>
+      <div><span>CRISIS β</span>-0.213</div>
+      <div><span>CRISIS p</span>0.0005</div>
+      <div><span>XAI SURROGATE R² (CV)</span>-0.221</div>
+    </div>
+    <p class="mono" style="color:var(--muted);font-size:12px;margin:12px 0 0">
+      counterfactual: If ECI moved from 1.066 to 1.385 (Δ=0.319), POL would enter the top quartile.</p>
+  </div>
+
+  <div class="card">
+    <h2>Sector-country cells</h2>
+    <table><thead><tr>
+      <th>Country</th><th>VoC</th><th>Crisis p</th><th>Growth</th>
+      <th>SC risk</th><th>HHI</th><th>Static NPV</th><th>Exp. NPV</th><th>WACC</th>
+    </tr></thead><tbody><tr><td>AUT</td><td class='voc CME'>CME</td><td>0.248</td><td>-0.013</td><td>15.1</td><td>0.214</td><td>53.65</td><td>56.06</td><td>0.0670</td></tr><tr><td>BEL</td><td class='voc CME'>CME</td><td>0.271</td><td>-0.016</td><td>16.6</td><td>0.214</td><td>115.79</td><td>121.18</td><td>0.0695</td></tr><tr><td>DNK</td><td class='voc CME'>CME</td><td>0.214</td><td>-0.009</td><td>9.4</td><td>0.191</td><td>448.92</td><td>466.99</td><td>0.0604</td></tr><tr><td>FIN</td><td class='voc CME'>CME</td><td>0.146</td><td>-0.001</td><td>5.8</td><td>0.190</td><td>42.86</td><td>44.38</td><td>0.0534</td></tr><tr><td>DEU</td><td class='voc CME'>CME</td><td>0.173</td><td>-0.004</td><td>12.0</td><td>0.262</td><td>738.87</td><td>769.14</td><td>0.0600</td></tr><tr><td>NLD</td><td class='voc CME'>CME</td><td>0.248</td><td>-0.013</td><td>12.5</td><td>0.192</td><td>198.46</td><td>207.03</td><td>0.0649</td></tr><tr><td>SWE</td><td class='voc CME'>CME</td><td>0.148</td><td>-0.002</td><td>7.5</td><td>0.213</td><td>1316.38</td><td>1364.74</td><td>0.0549</td></tr><tr><td>FRA</td><td class='voc MME'>MME</td><td>0.325</td><td>-0.021</td><td>23.2</td><td>0.282</td><td>394.07</td><td>414.91</td><td>0.0781</td></tr><tr><td>ITA</td><td class='voc MME'>MME</td><td>0.391</td><td>-0.029</td><td>30.1</td><td>0.280</td><td>196.42</td><td>207.74</td><td>0.0875</td></tr><tr><td>ESP</td><td class='voc MME'>MME</td><td>0.353</td><td>-0.024</td><td>26.6</td><td>0.276</td><td>114.88</td><td>121.23</td><td>0.0825</td></tr><tr><td>PRT</td><td class='voc MME'>MME</td><td>0.390</td><td>-0.029</td><td>28.3</td><td>0.268</td><td>15.27</td><td>16.12</td><td>0.0860</td></tr><tr><td>GRC</td><td class='voc MME'>MME</td><td>0.471</td><td>-0.038</td><td>35.4</td><td>0.250</td><td>9.78</td><td>10.35</td><td>0.0966</td></tr><tr><td>BGR</td><td class='voc DME'>DME</td><td>0.465</td><td>-0.018</td><td>54.9</td><td>0.662</td><td>6.87</td><td>7.56</td><td>0.1118</td></tr><tr><td>HRV</td><td class='voc DME'>DME</td><td>0.477</td><td>-0.020</td><td>50.5</td><td>0.569</td><td>3.51</td><td>3.85</td><td>0.1090</td></tr><tr><td>CZE</td><td class='voc DME'>DME</td><td>0.388</td><td>-0.008</td><td>38.9</td><td>0.471</td><td>519.82</td><td>564.46</td><td>0.0944</td></tr><tr><td>EST</td><td class='voc DME'>DME</td><td>0.356</td><td>-0.002</td><td>24.6</td><td>0.286</td><td>3.65</td><td>3.92</td><td>0.0810</td></tr><tr><td>HUN</td><td class='voc DME'>DME</td><td>0.441</td><td>-0.015</td><td>43.5</td><td>0.448</td><td>4631.08</td><td>5048.55</td><td>0.1013</td></tr><tr><td>LVA</td><td class='voc DME'>DME</td><td>0.360</td><td>-0.004</td><td>37.3</td><td>0.496</td><td>2.61</td><td>2.83</td><td>0.0914</td></tr><tr><td>LTU</td><td class='voc DME'>DME</td><td>0.395</td><td>-0.009</td><td>35.2</td><td>0.409</td><td>3.77</td><td>4.08</td><td>0.0919</td></tr><tr><td>POL</td><td class='voc DME'>DME</td><td>0.467</td><td>-0.018</td><td>46.9</td><td>0.542</td><td>199.74</td><td>218.45</td><td>0.1055</td></tr><tr><td>ROU</td><td class='voc DME'>DME</td><td>0.462</td><td>-0.018</td><td>42.5</td><td>0.404</td><td>78.97</td><td>86.05</td><td>0.1017</td></tr><tr><td>SVK</td><td class='voc DME'>DME</td><td>0.404</td><td>-0.010</td><td>35.9</td><td>0.371</td><td>10.63</td><td>11.53</td><td>0.0930</td></tr><tr><td>SVN</td><td class='voc DME'>DME</td><td>0.357</td><td>-0.005</td><td>33.4</td><td>0.405</td><td>5.85</td><td>6.32</td><td>0.0881</td></tr></tbody></table>
+  </div>
+</div>
+<footer class="mono">
+  KAIROS proof-of-concept · numbers are pseudo-real-time backtest estimates, not live-firm returns.
+</footer>
+
+<script>
+const D = {"countries": ["AUT", "BEL", "DNK", "FIN", "DEU", "NLD", "SWE", "FRA", "ITA", "ESP", "PRT", "GRC", "BGR", "HRV", "CZE", "EST", "HUN", "LVA", "LTU", "POL", "ROU", "SVK", "SVN"], "crisis": [0.248, 0.271, 0.214, 0.146, 0.173, 0.248, 0.148, 0.325, 0.391, 0.353, 0.39, 0.471, 0.465, 0.477, 0.388, 0.356, 0.441, 0.36, 0.395, 0.467, 0.462, 0.404, 0.357], "static_npv": [53.65, 115.79, 448.92, 42.86, 738.87, 198.46, 1316.38, 394.07, 196.42, 114.88, 15.27, 9.78, 6.87, 3.51, 519.82, 3.65, 4631.08, 2.61, 3.77, 199.74, 78.97, 10.63, 5.85], "exp_npv": [56.06, 121.18, 466.99, 44.38, 769.14, 207.03, 1364.74, 414.91, 207.74, 121.23, 16.12, 10.35, 7.56, 3.85, 564.46, 3.92, 5048.55, 2.83, 4.08, 218.45, 86.05, 11.53, 6.32], "sc_risk": [15.1, 16.6, 9.4, 5.8, 12.0, 12.5, 7.5, 23.2, 30.1, 26.6, 28.3, 35.4, 54.9, 50.5, 38.9, 24.6, 43.5, 37.3, 35.2, 46.9, 42.5, 35.9, 33.4], "amp_labels": ["CME", "MME", "DME"], "amp_vals": [1.4, 1.0, 3.6], "attr_labels": ["crisis_prob", "sc_risk", "hhi", "CPI", "ECI", "VDI", "growth"], "attr_vals": [13.771, 120.305, 196.619, 3478.839, 288.238, 354.521, 171.743]};
+const base = {paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',
+  font:{color:'#dfe7f1',family:'ui-monospace,Menlo,monospace',size:11},
+  margin:{l:48,r:14,t:10,b:54},
+  xaxis:{gridcolor:'#243042',tickangle:-60},yaxis:{gridcolor:'#243042'}};
+Plotly.newPlot('c_crisis',[{x:D.countries,y:D.crisis,type:'bar',
+  marker:{color:D.crisis,colorscale:[[0,'#39c2b8'],[1,'#ff5d5d']]}}],
+  base,{displayModeBar:false,responsive:true});
+Plotly.newPlot('c_npv',[
+  {x:D.countries,y:D.static_npv,name:'static',type:'bar',marker:{color:'#3a4a61'}},
+  {x:D.countries,y:D.exp_npv,name:'expanded',type:'bar',marker:{color:'#39c2b8'}}],
+  {...base,barmode:'group',legend:{orientation:'h',y:1.12}},
+  {displayModeBar:false,responsive:true});
+Plotly.newPlot('c_amp',[{x:D.amp_labels,y:D.amp_vals,type:'bar',
+  marker:{color:'#ffb020'}}],base,{displayModeBar:false,responsive:true});
+Plotly.newPlot('c_attr',[{x:D.attr_labels,y:D.attr_vals,type:'bar',
+  marker:{color:'#7fe3d8'}}],base,{displayModeBar:false,responsive:true});
+</script>
+</body></html>

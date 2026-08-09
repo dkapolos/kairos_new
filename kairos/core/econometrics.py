@@ -46,7 +46,7 @@ def production_regression(panel: pd.DataFrame) -> dict:
     df["lnVA"] = _safe_log(df["VA_Q"])
     df["lnEMP"] = _safe_log(df["EMP"])
     df["lnK"] = _safe_log(df["I_GFCF"])
-    df["lnECI"] = _safe_log(df["ECI"].clip(lower=0.01) + 1)  # ECI can be negative
+    df["lnECI"] = _safe_log((df["ECI"] + 1).clip(lower=1e-6))  # ECI can be negative; shift then clip
     formula = "lnVA ~ lnEMP + lnK + lnECI + CRISIS"
 
     def fit(sub):

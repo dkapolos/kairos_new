@@ -668,7 +668,7 @@ def _orient_to_crisis(z: pd.DataFrame) -> pd.DataFrame:
 _CRISIS_ONSETS = {"2008 GFC": "2008-09", "2020 COVID": "2020-03", "2022 Energy": "2022-02"}
 
 
-def _lead_weight(col: pd.Series) -> float:
+def _lead_weight(col: pd.Series, exclude_crisis: str | None = None) -> float:
     """Empirically weight an already crisis-oriented column (higher = more
     crisis) by how elevated it actually is in the 6 months before known
     crises vs calm months — the exact same 'prove it, don't assume' test
@@ -683,9 +683,17 @@ def _lead_weight(col: pd.Series) -> float:
     window, so equal weight would actively pull the early-warning composite
     in the wrong direction rather than just diluting it. Sources without
     enough history to judge get a neutral weight rather than being excluded.
+
+    `exclude_crisis`: leave that crisis's own pre/post window out of the
+    weight calculation. backtest_lead_time() uses this so the weights used to
+    "detect" a given crisis were never tuned using that same crisis's own
+    elevation pattern — otherwise the backtest is grading a composite that
+    was partly built by looking at the answer.
     """
     covered, pre_all = set(), []
-    for onset_str in _CRISIS_ONSETS.values():
+    for name, onset_str in _CRISIS_ONSETS.items():
+        if name == exclude_crisis:
+            continue
         onset = pd.Timestamp(onset_str)
         pre = col[(col.index >= onset - pd.DateOffset(months=6)) & (col.index < onset)]
         # exclude the crisis/aftermath months from "calm" too, matching
@@ -726,40 +734,60 @@ def backtest_lead_time(live: bool = False, sector: str = "M",
     months before onset (true early warning) and the lead time. Also counts
     persistent false alarms in calm windows. This measures predictive value, not
     just "did it ever cross a line".
+
+    Leave-one-crisis-out: the source weights (_lead_weight) used to score a
+    given crisis are recomputed with THAT crisis's own pre/post window
+    excluded from the weighting calculation. Without this, the composite
+    "detecting" e.g. 2008 was itself partly tuned by knowing 2008 was
+    elevated — grading a model on the answer it was fit to. Each crisis is
+    therefore evaluated by a composite built only from the OTHER known
+    crises' lead/lag behavior (plus general history for z-scoring/threshold,
+    which is a much weaker form of leakage than tuning weights on the
+    specific event being scored).
     """
     df, sources = _assemble(live, sector)
     z = (df - df.mean()) / (df.std() + 1e-9)
     comp = _orient_to_crisis(z)
-    # weight each source by how much it EMPIRICALLY leads known crises (see
-    # _lead_weight) rather than a hardcoded "yield_curve=2.0, everything else
-    # equal" rule — several sources test as lagging, not coincident, in the
-    # pre-crisis window, so equal weight would fight the real signal.
-    weights = {c: _lead_weight(comp[c]) for c in comp.columns}
-    wsum = sum(weights.values())
-    if wsum <= 0:                              # nothing scored positively — fall back to equal weight
-        weights = {c: 1.0 for c in comp.columns}
-        wsum = len(comp.columns)
-    f = sum(comp[c] * weights[c] for c in comp.columns) / wsum
-    prob = pd.Series(1 / (1 + np.exp(-((f - f.mean()) / (f.std() + 1e-9)))),
-                     index=df.index)
 
-    # per-sector calibrated threshold (unless overridden)
-    was_calibrated = threshold is None
-    if threshold is None:
-        threshold = float(np.quantile(prob.values, calibrate_pct))
-    calibrated = threshold
-
-    # persistent alarm = signal above threshold for `persistence` consecutive months
-    above = (prob > threshold).astype(int)
-    run = above * (above.groupby((above != above.shift()).cumsum()).cumcount() + 1)
-    persistent_alarm = (run >= persistence)
+    def _composite(exclude_crisis: str | None):
+        # weight each source by how much it EMPIRICALLY leads known crises (see
+        # _lead_weight) rather than a hardcoded "yield_curve=2.0, everything else
+        # equal" rule — several sources test as lagging, not coincident, in the
+        # pre-crisis window, so equal weight would fight the real signal.
+        weights = {c: _lead_weight(comp[c], exclude_crisis=exclude_crisis) for c in comp.columns}
+        wsum = sum(weights.values())
+        if wsum <= 0:                          # nothing scored positively — fall back to equal weight
+            weights = {c: 1.0 for c in comp.columns}
+            wsum = len(comp.columns)
+        f = sum(comp[c] * weights[c] for c in comp.columns) / wsum
+        return pd.Series(1 / (1 + np.exp(-((f - f.mean()) / (f.std() + 1e-9)))),
+                         index=df.index)
 
     crises = {"2008 GFC": "2008-09", "2020 COVID": "2020-03",
               "2022 Energy": "2022-02"}
+
+    # false positives use the full model (all crises informing the weights) —
+    # a "deployed system" composite, evaluated outside any crisis window.
+    prob_full = _composite(exclude_crisis=None)
+    was_calibrated = threshold is None
+    threshold_full = threshold if threshold is not None else \
+        float(np.quantile(prob_full.values, calibrate_pct))
+    above = (prob_full > threshold_full).astype(int)
+    run = above * (above.groupby((above != above.shift()).cumsum()).cumcount() + 1)
+    persistent_alarm_full = (run >= persistence)
+
     results = []
     covered_months = set()
     for name, onset_str in crises.items():
         onset = pd.Timestamp(onset_str)
+        # this crisis's own window never informed these weights/threshold
+        prob = _composite(exclude_crisis=name)
+        crisis_threshold = threshold if threshold is not None else \
+            float(np.quantile(prob.values, calibrate_pct))
+        above_c = (prob > crisis_threshold).astype(int)
+        run_c = above_c * (above_c.groupby((above_c != above_c.shift()).cumsum()).cumcount() + 1)
+        persistent_alarm = (run_c >= persistence)
+
         window_start = onset - pd.DateOffset(months=12)
         win_mask = (prob.index >= window_start) & (prob.index <= onset)
         in_window = persistent_alarm[win_mask]
@@ -779,9 +807,9 @@ def backtest_lead_time(live: bool = False, sector: str = "M",
             results.append({"crisis": name, "in_sample": True, "detected": False,
                             "lead_months": 0})
 
-    # false positives: PERSISTENT alarms outside any crisis lead window
-    calm_mask = ~prob.index.isin(covered_months)
-    calm_alarms = persistent_alarm[calm_mask]
+    # false positives: PERSISTENT alarms (full model) outside any crisis lead window
+    calm_mask = ~prob_full.index.isin(covered_months)
+    calm_alarms = persistent_alarm_full[calm_mask]
     fp = int(calm_alarms.sum())
     fp_rate = round(fp / int(calm_mask.sum()), 3) if calm_mask.sum() else None
 
@@ -790,12 +818,12 @@ def backtest_lead_time(live: bool = False, sector: str = "M",
     leads = [r["lead_months"] for r in hits if r.get("lead_months")]
     return {
         "sector": sector, "sources": sources,
-        "threshold": round(calibrated, 3),
+        "threshold": round(threshold_full, 3),
         "threshold_mode": "calibrated" if was_calibrated else "fixed",
         "calibrate_pct": calibrate_pct, "persistence_months": persistence,
-        "n_months": int(len(prob)),
-        "data_start": str(prob.index.min().date()) if len(prob) else None,
-        "data_end": str(prob.index.max().date()) if len(prob) else None,
+        "n_months": int(len(prob_full)),
+        "data_start": str(prob_full.index.min().date()) if len(prob_full) else None,
+        "data_end": str(prob_full.index.max().date()) if len(prob_full) else None,
         "per_crisis": results,
         "crises_in_sample": len(in_sample),
         "crises_detected": len(hits),
@@ -804,7 +832,10 @@ def backtest_lead_time(live: bool = False, sector: str = "M",
         "false_positive_months": fp,
         "false_positive_rate": fp_rate,
         "caveat": ("Synthetic data → illustrative only." if "synthetic" in " ".join(sources)
-                   else "Live Eurostat/Trends/GDELT signal."),
+                   else "Live Eurostat/Trends/GDELT signal.") +
+                  " Per-crisis detection uses leave-one-crisis-out source weighting "
+                  "(each crisis's own window is excluded when tuning the weights used "
+                  "to score it); false-positive rate uses the full model.",
     }
 
 

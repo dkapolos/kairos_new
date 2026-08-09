@@ -32,22 +32,33 @@ class MarketEnv:
         # sector/quarter) instead of always replaying the identical fixed
         # severity regardless of what's being asked about.
         self.crisis_bias = float(np.clip(crisis_bias, -1.0, 1.0))
+        self._crisis_cache: dict[int, float] = {}
         self.reset()
 
     # ---- helpers ----
     def _crisis_at(self, t: int) -> float:
         """A scripted but stochastic crisis that ramps mid-horizon (energy-shock
-        like), shifted by crisis_bias. Returns intensity in [0,1]."""
-        center = self.max_steps * 0.4
-        width = self.max_steps * 0.18
-        base = np.exp(-((t - center) ** 2) / (2 * width ** 2))
-        return float(np.clip(base + self.crisis_bias + self.rng.normal(0, 0.05), 0, 1))
+        like), shifted by crisis_bias. Returns intensity in [0,1].
+
+        Memoized per t: _obs() and step() both call this for the same t (the
+        observation for step t and the dynamics/reward computed when
+        transitioning out of step t), and each call used to draw fresh noise —
+        so the crisis level the agent observed didn't match the one that
+        actually drove its reward. Caching makes both calls agree."""
+        if t not in self._crisis_cache:
+            center = self.max_steps * 0.4
+            width = self.max_steps * 0.18
+            base = np.exp(-((t - center) ** 2) / (2 * width ** 2))
+            self._crisis_cache[t] = float(np.clip(
+                base + self.crisis_bias + self.rng.normal(0, 0.05), 0, 1))
+        return self._crisis_cache[t]
 
     def reset(self):
         self.t = 0
         self.quality = np.ones(self.n) * 0.5
         self.last_act = np.zeros((self.n, self.act_dim))
         self.market_price = 1.0
+        self._crisis_cache = {}
         return self._obs()
 
     def _obs(self):

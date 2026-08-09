@@ -7,7 +7,12 @@ from ..core.graph import run_orchestration
 from ..core.state import current_quarter
 
 
-def collect(sector: str = "M", quarter: str = current_quarter()) -> dict:
+def collect(sector: str = "M", quarter: str | None = None) -> dict:
+    # quarter's default must be resolved per-call, not baked in at import
+    # time as a function-default expression would (current_quarter() would
+    # then freeze at whatever quarter the process started in — see api.py's
+    # default_factory=current_quarter for the same fix applied there).
+    quarter = quarter or current_quarter()
     s = run_orchestration(sector, quarter)
     panel = s["panel"]
 

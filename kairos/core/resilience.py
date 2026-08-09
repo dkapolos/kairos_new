@@ -64,7 +64,9 @@ def cell_resilience(sector: str = "C") -> pd.DataFrame:
         rec["mean_drawdown"] = round(float(np.mean(dds)), 4) if dds else np.nan
         rows.append(rec)
     df = pd.DataFrame(rows)
-    # convert mean drawdown -> 0-100 resilience (rank-based, robust to outliers)
+    # convert mean drawdown -> 0-100 resilience via min-max normalization (NOT
+    # rank-based: a single extreme-drawdown country will compress every other
+    # country's score toward 100, changing the spread though not the order)
     valid = df["mean_drawdown"].notna()
     if valid.sum() > 1:
         dd = df.loc[valid, "mean_drawdown"]

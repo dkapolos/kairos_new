@@ -267,8 +267,12 @@ def extract_sectors(question: str) -> list[str]:
     import re
     q = question.lower()
     found = []
-    # explicit 'sector M' or 'sectors M, J and K'
-    for m in re.findall(r"sector[s]?\s+([a-z](?:\s*[,/&]\s*[a-z]|\s+and\s+[a-z]|\s+[a-z])*)", q):
+    # explicit 'sector M' or 'sectors M, J and K'. Each letter is anchored with
+    # \b so it must be a standalone token — without it, "sector manufacturing"
+    # matched as sector M (grabbing just the word's first letter), and "sector
+    # G risk"/"the sector M performance" spuriously pulled in the next word's
+    # first letter too ("g r" / "m p"), adding bogus extra sectors.
+    for m in re.findall(r"sectors?\s+([a-z]\b(?:\s*[,/&]\s*[a-z]\b|\s+and\s+[a-z]\b|\s+[a-z]\b)*)", q):
         for tok in re.split(r"[,/&]|\sand\s|\s+", m):
             tok = tok.strip().upper()
             if tok in _KNOWN_SECTORS and tok not in found:
@@ -409,9 +413,12 @@ def answer(question: str, sector: str = "M", quarter: str = current_quarter(),
         state = agent_setup(new_state(sector, quarter))
     elif skill.id == "cross_sector":
         secs = extract_sectors(question)
-        if len(secs) < 2:
-            # default to the thesis quartet if the user didn't name >=2
+        if len(secs) == 0:
+            # default to the thesis quartet if the user didn't name any
             secs = ["M", "J", "K", "C"]
+        elif len(secs) == 1:
+            # keep the named sector as target, pad with defaults for comparison
+            secs = secs + [d for d in ["M", "J", "K", "C"] if d != secs[0]]
         from ..core.cross_sector import cross_sector_analysis
         extra["cross_sector"] = cross_sector_analysis(secs, target=secs[0])
         extra["sectors_used"] = secs

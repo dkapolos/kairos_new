@@ -51,7 +51,16 @@ with st.sidebar:
                                      "said then. Quarterly/recovery analyses use their own "
                                      "fixed historical crisis dates regardless of this field.")
     llm = get_llm()
-    st.caption(("🟢 LLM router: " + llm.model) if llm.available
+    from kairos.core.model_context import set_model_override
+    model_options = llm.list_models()
+    default_idx = model_options.index(llm.model) if llm.model in model_options else 0
+    selected_model = st.selectbox(
+        "Model", model_options, index=default_idx,
+        disabled=not llm.available,
+        help="Which Ollama model answers questions and does routing/review — "
+             "pick between whatever you've pulled locally (`ollama list`).")
+    set_model_override(selected_model if llm.available else None)
+    st.caption(("🟢 LLM: " + selected_model) if llm.available
                else "🟡 LLM off — keyword router")
     with st.expander("What can I ask?"):
         for s in SKILLS:

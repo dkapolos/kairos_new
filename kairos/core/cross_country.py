@@ -67,8 +67,12 @@ def cross_country_spillovers(sector: str = "C",
             try:
                 res = grangercausalitytests(sub.to_numpy(), maxlag=maxlag,
                                             verbose=False)
-                pmin = float(min(res[l][0]["ssr_ftest"][1]
-                                 for l in range(1, maxlag + 1)))
+                # Bonferroni-correct for testing `maxlag` lag specifications
+                # and reporting whichever comes out most significant — taking
+                # the raw min p-value across lags without correction inflates
+                # the false-positive rate for "significant" links.
+                raw_pmin = min(res[l][0]["ssr_ftest"][1] for l in range(1, maxlag + 1))
+                pmin = float(min(1.0, raw_pmin * maxlag))
             except Exception:  # noqa: BLE001
                 continue
             sig = pmin < 0.05

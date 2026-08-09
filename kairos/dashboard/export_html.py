@@ -19,8 +19,11 @@ def _fmt(x, nd=2):
         return "—"
 
 
-def export_html(sector: str = "M", quarter: str = current_quarter(),
+def export_html(sector: str = "M", quarter: str | None = None,
                 path: str | None = None) -> Path:
+    # resolved per-call rather than as a function-default expression — see
+    # collect.py's identical fix for why.
+    quarter = quarter or current_quarter()
     d = collect(sector, quarter)
     rec = d["recommendation"]
     cells = d["cells"]

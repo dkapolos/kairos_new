@@ -12,6 +12,7 @@ import time
 from typing import Any
 
 from .config import CFG
+from .model_context import get_model_override
 from rich.console import Console
 
 console = Console()
@@ -74,7 +75,9 @@ class LLM:
                 console.print(f"[yellow]LangChain client init failed ({e}); using raw ollama client.[/]")
                 self._lc = None
 
-    def _chat_langchain(self, system: str, user: str, temperature: float, agent: str) -> str | None:
+    def _chat_langchain(self, system: str, user: str, temperature: float, agent: str,
+                         model: str, max_tokens: int | None = None,
+                         think: bool | str | None = None) -> str | None:
         """Try the tagged LangChain path. Returns None to signal 'fall back'."""
         if self._lc is None:
             return None
@@ -89,13 +92,16 @@ class LLM:
             # makes a fresh instance per call (self._lc is a shared singleton
             # across concurrent requests — mutating its .temperature in place
             # would race under FastAPI's threadpool); construction is cheap,
-            # no network I/O happens until .invoke().
-            llm = self._lc.model_copy(update={"temperature": temperature})
+            # no network I/O happens until .invoke(). Also overrides `model`
+            # here (not just temperature) so a per-request model override
+            # (see model_context.py) doesn't need its own ChatOllama instance.
+            llm = self._lc.model_copy(update={"temperature": temperature, "model": model,
+                                               "num_predict": max_tokens, "reasoning": think})
             resp = llm.invoke(
                 [SystemMessage(content=system), HumanMessage(content=user)],
                 config={
                     "tags": ["kairos", f"agent:{agent}"],
-                    "metadata": {"agent": agent, "kairos_model": self.model},
+                    "metadata": {"agent": agent, "kairos_model": model},
                     "run_name": f"kairos:{agent}",
                 },
             )
@@ -104,7 +110,8 @@ class LLM:
             console.print(f"[yellow]LangChain call failed ({e}); falling back to raw ollama.[/]")
             return None
 
-    def chat(self, system: str, user: str, temperature: float = 0.2, agent: str = "unknown") -> str:
+    def chat(self, system: str, user: str, temperature: float = 0.2, agent: str = "unknown",
+             max_tokens: int | None = None, think: bool | str | None = None) -> str:
         if not self.available:
             # `available` used to latch False permanently on the first failed
             # call for the life of the process — one transient Ollama hiccup
@@ -114,18 +121,25 @@ class LLM:
             # instead of trusting stale state forever.
             if self._client is None or time.monotonic() - self._last_failure < self._COOLDOWN_S:
                 return ""
-        out = self._chat_langchain(system, user, temperature, agent)
+        # per-request override (UI model picker) beats the server default,
+        # so concurrent requests can each pick a different pulled model.
+        model = get_model_override() or self.model
+        out = self._chat_langchain(system, user, temperature, agent, model, max_tokens, think)
         if out is not None:
             self.available = True
             return out
         try:
+            options = {"temperature": temperature}
+            if max_tokens is not None:
+                options["num_predict"] = max_tokens
             resp = self._client.chat(
-                model=self.model,
+                model=model,
                 messages=[
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
                 ],
-                options={"temperature": temperature},
+                options=options,
+                think=think,
             )
             self.available = True
             return resp["message"]["content"]
@@ -135,11 +149,45 @@ class LLM:
             self._last_failure = time.monotonic()
             return ""
 
+    def list_models(self) -> list[str]:
+        """Every model currently pulled in this Ollama install, for a UI
+        picker. Falls back to just the configured default if Ollama is
+        unreachable or the client's response shape is unrecognized (never
+        raises — matches this module's never-crash-on-a-down-Ollama design)."""
+        if self._client is None:
+            return [self.model]
+        try:
+            resp = self._client.list()
+            models = getattr(resp, "models", None)
+            if models is None and isinstance(resp, dict):
+                models = resp.get("models", [])
+            names = []
+            for m in models or []:
+                name = getattr(m, "model", None) or (m.get("model") if isinstance(m, dict) else None)
+                if name:
+                    names.append(name)
+            return names or [self.model]
+        except Exception:  # noqa: BLE001
+            return [self.model]
+
     def json(self, system: str, user: str, temperature: float = 0.1,
-              agent: str = "unknown") -> dict[str, Any] | None:
-        """Ask the model for JSON and parse it defensively."""
+              agent: str = "unknown", max_tokens: int | None = None,
+              think: bool | str | None = None) -> dict[str, Any] | None:
+        """Ask the model for JSON and parse it defensively.
+
+        think=False is worth passing for call sites that fire many json()
+        calls in a loop (e.g. dgp_select's benchmark(), 210 calls): a
+        reasoning model can otherwise burn thousands of tokens "thinking"
+        before emitting a one-line JSON answer (observed: 200s+ per call).
+        Left as None (model default) here so existing callers like the
+        router — whose classification benefits from actually reasoning over
+        a 23-skill catalog — are unaffected; capping tokens instead of
+        disabling thinking was tried and rejected: it truncates mid-thought
+        before the JSON is ever emitted, silently degrading callers (the
+        router fell back to keyword-only matching and misrouted).
+        """
         raw = self.chat(system + "\nRespond ONLY with valid JSON, no prose, no markdown.",
-                         user, temperature, agent=agent)
+                         user, temperature, agent=agent, max_tokens=max_tokens, think=think)
         if not raw:
             return None
         raw = _THINK_RE.sub("", raw).strip()

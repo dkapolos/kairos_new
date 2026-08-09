@@ -170,9 +170,18 @@ def _load_eci(d: Path, year: int) -> dict[str, float] | None:
     ecol = _find_col(df, r"eci_hs12", r"eci_hs92", r"eci_sitc", r"\beci\b")
     if not (ccol and ecol):
         return None
-    if ycol and year in set(df[ycol].dropna().astype(int)):
-        df = df[df[ycol].astype(int) == year]
     df = df.dropna(subset=[ecol])
+    if ycol:
+        yrs = pd.to_numeric(df[ycol], errors="coerce")
+        df = df[yrs.notna()].assign(_year=yrs[yrs.notna()])
+        # nearest available year per country (mirrors _load_cpi's fallback)
+        # instead of relying on row order when the exact year is missing —
+        # picking "whichever row happens to be last in the file" for that
+        # country only worked because this CSV happens to be sorted
+        # ascending by year within each country block; a re-sorted or
+        # re-exported file would silently pick an arbitrary year.
+        df["_dist"] = (df["_year"] - year).abs()
+        df = df.sort_values("_dist").drop_duplicates(subset=[ccol], keep="first")
     return {_iso3(r[ccol]): float(r[ecol]) for _, r in df.iterrows()}
 
 
@@ -331,7 +340,14 @@ def load_panel(sector: str = "M", countries: list[str] | None = None) -> pd.Data
     gf = _klems_long(d / "capital_accounts_by_sector.xlsx", "I_GFCF")
     eci_df = _read_csv(d / "growth_proj_eci_rankings.csv")
 
-    years = list(range(1995, 2022))
+    # upper bound follows whatever year the real KLEMS source actually
+    # reaches, so this doesn't silently stay capped at 2021 forever (and
+    # start dropping real data) once the source workbook is refreshed —
+    # the CRISIS dummy below already anticipates a 2022 row that a hardcoded
+    # `range(1995, 2022)` could never actually reach.
+    real_years = [int(f["year"].max()) for f in (va, emp, gf) if f is not None and len(f)]
+    end_year = max(real_years) if real_years else 2021
+    years = list(range(1995, end_year + 1))
     rows = []
     for c in countries:
         voc = VOC.get(c, "MME")
