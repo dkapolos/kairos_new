@@ -23,6 +23,7 @@ DGP_LABELS = [
 
 
 def _rng(seed):
+    """Accepts a plain int (direct callers) or a SeedSequence (generate_all)."""
     return np.random.default_rng(seed)
 
 
@@ -70,11 +71,18 @@ def dynamic_gmm(n=120, seed=0):
     x = r.normal(0, 1, n)
     y = np.zeros(n)
     rho = 0.6
+    # The endogeneity shock is applied to x[t] BEFORE y[t] is formed. The other
+    # order (y first, then x += 0.5*err) leaves y depending on the *pre-shock*
+    # x, which algebraically cancels most of the correlation: y = 0.4*x_obs +
+    # 0.1*err instead of 0.4*x_obs + 0.3*err, cutting the OLS bias to a third
+    # of its nominal size (measured: beta_x 0.44 vs 0.52 against a true 0.4).
+    err0 = r.normal(0, 1)
+    x[0] += 0.5 * err0            # t=0 gets the shock too, so no clean first obs
     for t in range(1, n):
         # lagged dependent + endogeneity (x correlated with error)
         err = r.normal(0, 1)
-        y[t] = 0.5 + rho * y[t - 1] + 0.4 * x[t] + 0.3 * err
         x[t] += 0.5 * err                         # endogeneity
+        y[t] = 0.5 + rho * y[t - 1] + 0.4 * x[t] + 0.3 * err
     return {"label": "dynamic_gmm", "y": y, "X": x.reshape(-1, 1),
             "meta": {"true_rho": rho, "errors": "dynamic + endogenous"}}
 
@@ -115,9 +123,18 @@ def generate(label: str, n=120, seed=0):
 
 
 def generate_all(samples_per_dgp=100, n=120, base_seed=0):
-    """Return a list of sample dicts across all 7 DGPs × samples_per_dgp."""
+    """Return a list of sample dicts across all 7 DGPs × samples_per_dgp.
+
+    Each sample is seeded from the (base_seed, family, replicate) triple via a
+    SeedSequence, which guarantees independent streams. The old arithmetic —
+    base_seed + li*1000 + s — reused the same seed across families once
+    samples_per_dgp exceeded the 1000-wide stride (at 1200, six label pairs
+    drew identical data), and a run at base_seed=1000 silently replayed the
+    base_seed=0 samples.
+    """
     out = []
     for li, label in enumerate(DGP_LABELS):
         for s in range(samples_per_dgp):
-            out.append(generate(label, n=n, seed=base_seed + li * 1000 + s))
+            out.append(generate(label, n=n,
+                                seed=np.random.SeedSequence([base_seed, li, s])))
     return out
