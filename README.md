@@ -169,6 +169,11 @@ Live-data commands need `KAIROS_NOWCAST_LIVE=1` (Eurostat / World Bank / ECB / O
 A polished chat UI is in [`frontend/`](frontend/):
 
 ```bash
+./start_kairos_web.command                  # or: double-click it (macOS)
+```
+Starts the API and the UI together, waits for both, opens the browser, and stops
+both when the window closes. By hand, in two terminals:
+```bash
 python3 run_api.py                          # backend, in one terminal
 cd frontend && npm install && npm run dev   # frontend → http://localhost:5173
 ```
