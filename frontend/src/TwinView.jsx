@@ -512,7 +512,10 @@ export default function TwinView({ sector, quarter, live }) {
 }
 
 const TWIN_CSS = `
-.tw-root { padding: 30px 8% 60px; overflow-y: auto; height: 100%; }
+/* Flex child of .kx-main, which now also holds the page tabs above it —
+   flex+min-height:0 rather than height:100% so this scrolls inside the
+   remaining space instead of overflowing the viewport by the tab bar's height. */
+.tw-root { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 30px 8% 60px; }
 .tw-root::-webkit-scrollbar { width: 9px; }
 .tw-root::-webkit-scrollbar-thumb { background: ${PALETTE.line}; border-radius: 9px; }
 

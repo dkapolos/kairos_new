@@ -178,7 +178,8 @@ python3 run_api.py                          # backend, in one terminal
 cd frontend && npm install && npm run dev   # frontend → http://localhost:5173
 ```
 
-Two views, switched from the sidebar:
+Two pages, switched from the tabs at the top (or by URL — `#/chat`, `#/twin`,
+so a twin view is linkable and Back works):
 
 - **Chat** — ask anything; the router picks the agents.
 - **Twin** — the digital twin: current state, per-cell table and chart, the

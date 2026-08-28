@@ -54,6 +54,36 @@ const STARTERS = [
   "Show me a full analysis of sector M",
 ];
 
+// Two real pages, addressed by the URL hash: #/chat and #/twin.
+//
+// A plain useState toggle made the twin a mode of the chat page rather than a
+// place — no browser Back, and no link you could send someone ("open the twin
+// for sector M"). The hash keeps that without pulling in a router: it is the
+// only part of the URL a static dev/preview server ignores, so #/twin still
+// serves index.html and React decides what to render.
+function useHashRoute() {
+  const read = () => {
+    if (typeof window === "undefined") return "chat";
+    const route = window.location.hash.replace(/^#\/?/, "").split("?")[0];
+    // Lower-cased so a hand-typed or auto-capitalised "#/Twin" still lands on
+    // the twin instead of silently falling back to chat.
+    return route.toLowerCase() === "twin" ? "twin" : "chat";
+  };
+  const [view, setView] = useState(read);
+  useEffect(() => {
+    const onHash = () => setView(read());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  // Navigate by writing the hash, never by setting state directly — otherwise
+  // the URL and what's on screen drift apart and Back stops matching the page.
+  const go = useCallback((v) => {
+    window.location.hash = v === "twin" ? "#/twin" : "#/chat";
+  }, []);
+  return [view, go];
+}
+
+
 function useModels() {
   // Same "never collapse to nothing while the API is slow/unreachable, retry
   // with backoff" pattern as useSectors() above.
@@ -228,10 +258,10 @@ export default function App() {
   // which 422s on an unrecognized model).
   const [model, setModel] = useState("");
   const [advanced, setAdvanced] = useState(false);
-  // "chat" asks questions; "twin" reads the stored system state. Kept as one
-  // app rather than two pages so the sector/quarter/live controls in the
-  // sidebar drive both — a twin you sync is the twin the chat answers from.
-  const [view, setView] = useState("chat");
+  // "chat" asks questions; "twin" reads the stored system state. One app, two
+  // pages: the sidebar's sector/quarter/live controls drive both, so the twin
+  // you sync is the twin the chat answers from.
+  const [view, go] = useHashRoute();
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -341,13 +371,6 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="kx-nav">
-          <button className={view === "chat" ? "on" : ""} disabled={busy}
-            onClick={() => setView("chat")}>Chat</button>
-          <button className={view === "twin" ? "on" : ""} disabled={busy}
-            onClick={() => setView("twin")}>Twin</button>
-        </nav>
-
         <label className="kx-field">
           <span>Sector</span>
           <select value={sector} disabled={busy} onChange={(e) => setSector(e.target.value)}>
@@ -412,6 +435,21 @@ export default function App() {
 
       {/* Main */}
       <main className="kx-main">
+        {/* Lives here rather than in the sidebar so it survives the sidebar
+            being hidden below 760px — otherwise the twin is unreachable on a
+            narrow window. Navigation stays enabled while a question is in
+            flight: the request and its messages live in this component, so
+            coming back to Chat finds the answer waiting. */}
+        <nav className="kx-tabs">
+          <button className={view === "chat" ? "on" : ""}
+            onClick={() => go("chat")}>Chat</button>
+          <button className={view === "twin" ? "on" : ""}
+            onClick={() => go("twin")}>Digital twin</button>
+          {busy && view === "twin" && (
+            <span className="kx-tabs-note">answering in Chat…</span>
+          )}
+        </nav>
+
         {view === "twin" ? (
           <TwinView sector={sector} quarter={quarter} live={live} />
         ) : (
@@ -429,6 +467,15 @@ export default function App() {
                   <button key={s} className="kx-chip" onClick={() => send(s)}>{s}</button>
                 ))}
               </div>
+
+              <button className="kx-twincard" onClick={() => go("twin")}>
+                <span className="kx-twincard-label">Digital twin</span>
+                <span className="kx-twincard-text">
+                  The stored state of sector {sector} — current readings, what
+                  changed since last time, and what-if scenarios.
+                </span>
+                <span className="kx-twincard-go">Open →</span>
+              </button>
             </div>
           )}
           {messages.map((m, i) => <Message key={i} m={m} />)}
@@ -489,15 +536,43 @@ const CSS = `
 .kx-brand { display: flex; align-items: center; gap: 11px; }
 .kx-wordmark { font-family: var(--serif); font-size: 21px; font-weight: 600; letter-spacing: .04em; }
 .kx-tagline { font-size: 11px; color: ${PALETTE.soft}; letter-spacing: .02em; margin-top: 1px; }
-.kx-nav { display: flex; gap: 6px; }
-.kx-nav button {
-  flex: 1; background: none; border: 1px solid ${PALETTE.line}; color: ${PALETTE.soft};
-  border-radius: 8px; padding: 8px 10px; font-family: var(--mono); font-size: 10.5px;
-  letter-spacing: .1em; text-transform: uppercase; cursor: pointer; transition: .16s;
+/* Page tabs — the app's primary navigation, in the main column so it stays
+   reachable when the sidebar is hidden on narrow screens. */
+.kx-tabs {
+  display: flex; align-items: center; gap: 4px;
+  padding: 0 8% ; border-bottom: 1px solid ${PALETTE.line}; flex: none;
 }
-.kx-nav button:hover:not(:disabled) { border-color: ${PALETTE.teal}; color: ${PALETTE.teal}; }
-.kx-nav button.on { background: ${PALETTE.tealDim}; border-color: ${PALETTE.tealDim}; color: #fff; }
-.kx-nav button:disabled { opacity: .5; cursor: not-allowed; }
+.kx-tabs button {
+  background: none; border: none; border-bottom: 2px solid transparent;
+  color: ${PALETTE.soft}; padding: 15px 4px 12px; margin-right: 22px;
+  font-family: var(--mono); font-size: 10.5px; letter-spacing: .12em;
+  text-transform: uppercase; cursor: pointer; transition: .16s;
+}
+.kx-tabs button:hover { color: ${PALETTE.teal}; }
+.kx-tabs button.on { color: ${PALETTE.teal}; border-bottom-color: ${PALETTE.teal}; }
+.kx-tabs-note {
+  margin-left: auto; font-family: var(--mono); font-size: 10px;
+  color: ${PALETTE.soft}; letter-spacing: .04em;
+}
+
+/* Welcome-screen entry point into the twin. */
+.kx-twincard {
+  display: block; width: 100%; text-align: left; margin-top: 26px;
+  background: ${PALETTE.surface}; border: 1px solid ${PALETTE.line};
+  border-radius: 12px; padding: 16px 18px; cursor: pointer;
+  font-family: inherit; color: ${PALETTE.text}; transition: .16s;
+}
+.kx-twincard:hover { border-color: ${PALETTE.teal}; transform: translateY(-1px); }
+.kx-twincard-label {
+  display: block; font-family: var(--mono); font-size: 10px; letter-spacing: .12em;
+  text-transform: uppercase; color: ${PALETTE.teal}; margin-bottom: 7px;
+}
+.kx-twincard-text {
+  display: block; font-size: 13px; line-height: 1.55; color: ${PALETTE.soft};
+}
+.kx-twincard-go {
+  display: block; margin-top: 10px; font-size: 12.5px; color: ${PALETTE.teal};
+}
 .kx-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: ${PALETTE.soft}; }
 .kx-field span { text-transform: uppercase; letter-spacing: .12em; font-size: 10px; font-family: var(--mono); }
 .kx-field select, .kx-field input {
@@ -524,7 +599,7 @@ const CSS = `
 }
 
 /* Main */
-.kx-main { display: flex; flex-direction: column; min-width: 0; }
+.kx-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .kx-thread { flex: 1; overflow-y: auto; padding: 30px 8% 12px; scroll-behavior: smooth; }
 .kx-thread::-webkit-scrollbar { width: 9px; }
 .kx-thread::-webkit-scrollbar-thumb { background: ${PALETTE.line}; border-radius: 9px; }
@@ -607,6 +682,7 @@ const CSS = `
   .kx-root { grid-template-columns: 1fr; }
   .kx-side { display: none; }
   .kx-thread { padding: 22px 18px 12px; }
+  .kx-tabs { padding: 0 18px; }
   .kx-composer { padding: 12px 18px 18px; }
   .kx-msg { max-width: 90%; }
 }
