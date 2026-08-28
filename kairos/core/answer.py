@@ -69,6 +69,35 @@ def _summarize(result: dict) -> dict:
             out["chart"] = ("mean", tab[["policy", "mean"]])
         return out
 
+    if sid == "digital_twin":
+        tw = result.get("digital_twin", {})
+        st = tw.get("state", {})
+        cells = st.get("cells", {})
+        prov = st.get("provenance", {})
+        text = (tw.get("summary", "")
+                + f"\n\nProvenance: {'live' if prov.get('live') else 'offline'} sources "
+                  f"({', '.join(st.get('macro', {}).get('sources', []) or ['-'])}), "
+                  f"code {prov.get('code_version')}, snapshot {st.get('snapshot_id')} "
+                  f"— re-syncing an unchanged world reproduces this same id.")
+        d = tw.get("diff")
+        if d and "error" not in d:
+            text += "\n\n" + d.get("interpretation", "")
+        elif d:
+            text += "\n\n" + str(d["error"])
+        out["text"] = text
+        rows = [{"country": c,
+                 "crisis_prob": v.get("crisis_prob"),
+                 "nowcast_growth": v.get("nowcast_growth"),
+                 "supply_risk": v.get("supply_risk"),
+                 "voc": v.get("voc")}
+                for c, v in cells.items()]
+        tab = pd.DataFrame(rows).sort_values("crisis_prob", ascending=False) \
+            if rows else pd.DataFrame()
+        out["table"] = tab
+        if not tab.empty:
+            out["chart"] = ("crisis_prob", tab[["country", "crisis_prob"]])
+        return out
+
     if sid == "data_sources":
         srcs = result.get("data_sources", [])
         out["text"] = ("KAIROS draws on " + str(len(srcs)) + " sources: "

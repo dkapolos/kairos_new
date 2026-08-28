@@ -577,6 +577,118 @@ def cmd_showcase(args):
     console.print(f"[green]Full results → {r['saved']}[/]")
 
 
+def cmd_twin(args):
+    """Digital twin: sync / show / history / diff / simulate."""
+    import json
+    from .core import twin as TW
+    from .core.live_context import set_live
+
+    sec, act = args.sector, args.action
+
+    if act == "sync":
+        set_live(bool(args.live))
+        t = TW.sync(sec, args.quarter, live=bool(args.live))
+        console.print(Panel.fit(f"[bold cyan]Twin synced[/] {sec} · {t.quarter}"))
+        console.print(t.summary_text())
+        console.print(f"[dim]{TW.twin_path(sec, t.quarter)}[/]")
+        return
+
+    if act == "show":
+        t = TW.load(sec, args.quarter)
+        if t is None:
+            console.print(f"[yellow]No stored twin for {sec}"
+                          + (f" {args.quarter}" if args.quarter else "")
+                          + " — run 'twin sync' first.[/]")
+            return
+        console.print(Panel.fit(f"[bold cyan]Digital twin[/] {sec} · {t.quarter} · "
+                                f"{t.snapshot_id}"))
+        console.print(t.summary_text())
+        tb = Table(title="Cell state")
+        for col in ["Country", "VoC", "Crisis prob", "Growth", "Supply risk"]:
+            tb.add_column(col)
+        for c, v in sorted(t.cells.items(),
+                           key=lambda kv: -(kv[1].get("crisis_prob") or 0)):
+            tb.add_row(c, str(v.get("voc")), str(v.get("crisis_prob")),
+                       str(v.get("nowcast_growth")), str(v.get("supply_risk")))
+        console.print(tb)
+        console.print(f"[dim]provenance: {json.dumps(t.provenance)}[/]")
+        return
+
+    if act == "history":
+        h = TW.history(sec)
+        if not h:
+            console.print(f"[yellow]No twin history for {sec} yet.[/]")
+            return
+        tb = Table(title=f"Twin vintages — {sec}")
+        for col in ["Vintage (UTC)", "Quarter", "Snapshot", "Changed",
+                    "Macro CP", "Alerts", "Live", "Code"]:
+            tb.add_column(col)
+        for e in h:
+            tb.add_row(e.get("vintage", ""), e.get("quarter", ""),
+                       e.get("snapshot_id", ""), "yes" if e.get("changed") else "-",
+                       str(e.get("macro_crisis_prob")), str(e.get("n_alerts")),
+                       "yes" if e.get("live") else "-", str(e.get("code_version")))
+        console.print(tb)
+        return
+
+    if act == "diff":
+        if not (args.from_q and args.to_q):
+            console.print("[red]diff needs --from and --to (quarters).[/]")
+            return
+        a, b = TW.load(sec, args.from_q), TW.load(sec, args.to_q)
+        missing = [q for q, t in ((args.from_q, a), (args.to_q, b)) if t is None]
+        if missing:
+            console.print(f"[red]No stored twin for {sec} {', '.join(missing)}.[/]")
+            return
+        d = TW.diff(a, b)
+        console.print(Panel.fit(f"[bold cyan]Twin diff[/] {sec}: "
+                                f"{args.from_q} → {args.to_q}"))
+        console.print(d["interpretation"])
+        tb = Table(title="Top movers (crisis probability)")
+        for col in ["Country", "Δ crisis prob", "Δ growth", "Δ supply risk"]:
+            tb.add_column(col)
+        for m in d["top_movers"]:
+            tb.add_row(m["country"], f"{m['d_crisis_prob']:+.3f}",
+                       f"{m['d_nowcast_growth']:+.4f}"
+                       if m.get("d_nowcast_growth") is not None else "-",
+                       f"{m['d_supply_risk']:+.2f}"
+                       if m.get("d_supply_risk") is not None else "-")
+        console.print(tb)
+        out = CFG.out_dir / f"twin_diff_{sec}_{args.from_q}_{args.to_q}.json"
+        out.write_text(json.dumps(d, indent=2))
+        console.print(f"[green]Saved -> {out}[/]")
+        return
+
+    if act == "simulate":
+        t = TW.load(sec, args.quarter) or TW.sync(sec, args.quarter, live=bool(args.live))
+        countries = ([c.strip().upper() for c in args.countries.split(",")]
+                     if args.countries else None)
+        r = TW.simulate(t, crisis_prob_delta=args.crisis_delta,
+                        concentration_delta=args.concentration_delta,
+                        cpi_delta=args.cpi_delta, countries=countries)
+        if "error" in r:
+            console.print(f"[red]{r['error']}[/]")
+            return
+        console.print(Panel.fit(f"[bold cyan]Counterfactual on twin[/] {sec} · "
+                                f"{t.quarter} · {t.snapshot_id}"))
+        console.print(r["interpretation"])
+        tb = Table(title=f"Shock: {r['shock']['description']}")
+        for col in ["Country", "Crisis prob", "→ shocked", "Δ", "Growth Δ",
+                    "Supply risk Δ"]:
+            tb.add_column(col)
+        for row in r["cells"][:args.top]:
+            tb.add_row(row["country"], str(row["crisis_prob"]),
+                       str(row["crisis_prob_shocked"]), f"{row['d_crisis_prob']:+.3f}",
+                       f"{row['d_growth']:+.4f}",
+                       f"{row['d_supply_risk']:+.2f}"
+                       if row["d_supply_risk"] is not None else "-")
+        console.print(tb)
+        out = CFG.out_dir / f"twin_sim_{sec}_{t.quarter}.json"
+        out.write_text(json.dumps(r, indent=2))
+        console.print(f"[green]Saved -> {out}[/]")
+        return
+
+
 def cmd_cross_country(args):
     import json
     from .core.cross_country import cross_country_spillovers
@@ -640,6 +752,26 @@ def main():
     ch.add_argument("--sector", default="M")
     ch.add_argument("--quarter", default=current_quarter())
     ch.set_defaults(func=cmd_chat)
+
+    tw = sub.add_parser("twin", help="digital twin: dated system state, diffs, what-ifs")
+    tw.add_argument("action", choices=["sync", "show", "history", "diff", "simulate"])
+    tw.add_argument("--sector", default="M")
+    tw.add_argument("--quarter", default=None,
+                    help="as-of quarter (default: current; 'show' defaults to latest stored)")
+    tw.add_argument("--live", action="store_true", help="sync against live sources")
+    tw.add_argument("--from", dest="from_q", default=None, help="diff: earlier quarter")
+    tw.add_argument("--to", dest="to_q", default=None, help="diff: later quarter")
+    tw.add_argument("--crisis-delta", type=float, default=0.0, dest="crisis_delta",
+                    help="simulate: shift macro crisis probability")
+    tw.add_argument("--concentration-delta", type=float, default=0.0,
+                    dest="concentration_delta",
+                    help="simulate: shift tier-1 supplier concentration")
+    tw.add_argument("--cpi-delta", type=float, default=0.0, dest="cpi_delta",
+                    help="simulate: shift institutional quality (CPI points)")
+    tw.add_argument("--countries", default=None,
+                    help="simulate: restrict structural shocks to these ISO3 codes")
+    tw.add_argument("--top", type=int, default=10, help="simulate: rows to print")
+    tw.set_defaults(func=cmd_twin)
 
     nw = sub.add_parser("nowcast", help="run nowcasting across sectors")
     nw.add_argument("--sectors", default="M,J,K,C,G",

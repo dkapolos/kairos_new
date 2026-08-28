@@ -173,6 +173,19 @@ SKILLS: list[Skill] = [
           [],
           ["data sources", "what data", "which data", "where does the data",
            "πηγές", "τι δεδομένα", "ποια δεδομένα", "από πού"]),
+    Skill("digital_twin", "Digital twin state (current, dated, comparable)",
+          "The system's persisted estimate of the sector's EU network state as of "
+          "a quarter: macro crisis probability, every cell's crisis probability, "
+          "expected growth and supply-chain risk, plus provenance (sources, live "
+          "or offline, code version, content hash). Also answers what CHANGED "
+          "between two stored vintages. Use for 'what is the current state', "
+          "'what changed since', 'show the twin'. NOT for hypothetical shocks — "
+          "that is stress_test.",
+          [],
+          ["digital twin", "twin", "current state", "state of the system",
+           "system state", "snapshot", "vintage", "what changed", "changed since",
+           "since last", "ψηφιακό δίδυμο", "δίδυμο", "τρέχουσα κατάσταση",
+           "κατάσταση του συστήματος", "τι άλλαξε", "στιγμιότυπο"]),
     Skill("variable_analysis", "Econometric analysis on any data variable",
           "Profile or relate ANY of the ~95 workbook variables (compensation, "
           "employment, hours, gross output, investment by asset type incl. R&D/IT/"
@@ -366,6 +379,17 @@ def route(question: str) -> dict:
     return {"skill_id": sid, "rationale": why, "source": "keyword"}
 
 
+def _previous_vintage(sector: str, quarter: str):
+    """The most recent stored twin for `sector` from a quarter before `quarter`,
+    so "what changed?" compares against real history instead of re-syncing the
+    same quarter and reporting no change."""
+    from ..core import twin as TW
+    earlier = [q for q in (p.stem.split("_", 2)[-1]
+                           for p in TW.twin_dir().glob(f"twin_{sector}_*.json"))
+               if q < quarter]
+    return TW.load(sector, max(earlier)) if earlier else None
+
+
 def run_skill(skill_id: str, sector: str = "M", quarter: str = current_quarter(),
               state: KairosState | None = None) -> KairosState:
     skill = SKILL_BY_ID[skill_id]
@@ -461,6 +485,24 @@ def answer(question: str, sector: str = "M", quarter: str = current_quarter(),
         sec = secs[0] if secs else sector
         from ..core.showcase import run_showcase
         extra["showcase"] = run_showcase(sec, quarter, on_progress=on_progress)
+        extra["sectors_used"] = [sec]
+        from .state import new_state
+        state = new_state(sector, quarter)
+    elif skill.id == "digital_twin":
+        from ..core import twin as TW
+        ql = question.lower()
+        secs = extract_sectors(question)
+        sec = secs[0] if secs else sector
+        # A twin question is a question about STORED state: read the vintage
+        # rather than syncing a fresh one, so the answer cites the same
+        # snapshot_id anything else that read the twin would have cited.
+        current = TW.sync_or_load(sec, quarter)
+        payload = {"state": current.to_dict(), "summary": current.summary_text()}
+        if any(k in ql for k in ("changed", "change", "since", "άλλαξε", "από τότε")):
+            prev = _previous_vintage(sec, quarter)
+            payload["diff"] = (TW.diff(prev, current) if prev is not None else
+                               {"error": "no earlier vintage stored for this sector yet"})
+        extra["digital_twin"] = payload
         extra["sectors_used"] = [sec]
         from .state import new_state
         state = new_state(sector, quarter)

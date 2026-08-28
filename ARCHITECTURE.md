@@ -43,6 +43,49 @@ MADDPG.update():  centralized critics Q_i(x, a_1..a_n) + decentralized actors π
 maddpg_policy.pt → loaded by Agent 9.5 at inference
 ```
 
+## The digital twin (`core/twin.py`)
+
+Everything else here computes state *ad hoc* — a question arrives, the panel is
+reloaded, the nowcast refetched, per-cell probabilities derived, the answer
+rendered, all of it discarded. Two identical questions minutes apart could be
+answered off two different underlying states, and nothing recorded which state
+any given answer saw.
+
+A `TwinState` makes that state a first-class object: the model's estimate of one
+sector's EU network at one point in time.
+
+```
+sync(sector, quarter)          -> pull state up to a quarter, persist the vintage
+load(sector, quarter)          -> read back the exact state an answer used
+diff(old, new)                 -> what moved; who crossed the alert line
+simulate(twin, shocks...)      -> counterfactual against the twin, non-mutating
+```
+
+Stored at `outputs/twin/twin_<sector>_<quarter>.json`, with an append-only
+`history_<sector>.jsonl` of vintages. Each state carries provenance: which
+sources fed it, live or offline, the git SHA that produced it, and a
+`snapshot_id` content-hashed over the state itself. The hash deliberately
+excludes the sync timestamp and the code version, so re-syncing an unchanged
+world reproduces the same id — "did anything actually move?" is one comparison,
+not a field-by-field diff.
+
+The per-cell projection (`project_cells`) lives here rather than in
+`agents/analytical.py`, and `agent_nowcasting` calls it. One implementation
+means a stored vintage and a live agent run can never disagree about what a
+cell's crisis probability is.
+
+`simulate()` re-derives the baseline from the stored state instead of reading it
+off, so baseline and shocked runs pass through the same code with the same RNG
+seed (seeded on sector+quarter) — every reported difference is caused by the
+shock, not by resampling.
+
+**Known limitation.** `nowcast(as_of=...)` truncates *fetched* sources to the
+requested date, but its synthetic fallback (offline, or no source with enough
+usable history) is generated over a fixed window and returned before that
+truncation runs. Vintages built that way are labelled with a quarter they do not
+actually reconstruct. The twin does not paper over this: `provenance.point_in_time`
+is False with an explicit note whenever the cut failed to bind.
+
 ## Data flow
 `data/loader.py` builds the per sector-country cell table. It reads the real
 EU KLEMS / CPI / ECI / WGI files when present (column-tolerant fuzzy matching),

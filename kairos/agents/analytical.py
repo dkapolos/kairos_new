@@ -6,11 +6,10 @@ key and append a human-readable line to state['log']. Where an LLM adds value
 a deterministic fallback so the graph runs without the LLM.
 """
 from __future__ import annotations
-import zlib
-import numpy as np
 
 from ..core.state import KairosState
 from ..core.llm import get_llm
+from ..core.twin import project_cells
 from ..data.loader import load_cells
 
 
@@ -64,32 +63,18 @@ def agent_nowcasting(s: KairosState) -> KairosState:
     s["nowcast_macro"] = nc
     macro_cp = nc["crisis_probability"]
 
-    p = s["panel"]
-    # zlib.crc32, NOT the builtin hash(): Python randomizes str hashing per
-    # process (PYTHONHASHSEED) by default, so the same quarter string used to
-    # seed different noise on every process restart — breaking "same question,
-    # same quarter -> same numbers" across server restarts or multiple workers.
-    # Seed on sector+quarter (not quarter alone) so two sectors nowcast in the
-    # same quarter don't get an identical noise vector — see
-    # agent_competitive_rl's identical reasoning/fix in decision.py.
-    rng = np.random.default_rng(zlib.crc32(f"{s['sector']}{s['quarter']}".encode()))
-    conc = p["tier1_concentration"].to_numpy()
-    cpi = p["CPI"].to_numpy() / 100
-    vdi = p["VDI"].to_numpy()
-    vdi_n = (vdi - vdi.min()) / (vdi.max() - vdi.min() + 1e-9)
-    # per-cell crisis prob: macro factor modulated by concentration, institutions, VoC distance
-    crisis_prob = np.clip(
-        0.5 * macro_cp + 0.3 * conc - 0.2 * cpi + 0.2 * vdi_n
-        + rng.normal(0, 0.03, len(p)), 0, 1)
-    nowcast_growth = np.clip(0.02 - 0.10 * crisis_prob + rng.normal(0, 0.01, len(p)), -0.2, 0.1)
+    # per-cell crisis prob: macro factor modulated by concentration, institutions,
+    # VoC distance. The projection itself lives in core/twin.py (project_cells)
+    # because the digital twin stores exactly this state — keeping one
+    # implementation means a twin vintage and a live agent run can never
+    # disagree about what a cell's crisis probability is.
+    proj = project_cells(s["panel"], macro_cp, s["sector"], s["quarter"])
     s["nowcast"] = {
         "macro_crisis_prob": macro_cp,
         "sources": nc["sources"],
         "as_of_requested": nc.get("as_of_requested"),
         "data_through": nc.get("data_through"),
-        "crisis_prob": dict(zip(p["country"], crisis_prob.round(3))),
-        "nowcast_growth": dict(zip(p["country"], nowcast_growth.round(4))),
-        "alert_countries": p["country"][crisis_prob > 0.55].tolist(),
+        **proj,
     }
     _log(s, f"[Agent 1.5] Nowcast (sources={nc['sources']}, macro CP={macro_cp}) "
             f"alerts: {s['nowcast']['alert_countries']}")

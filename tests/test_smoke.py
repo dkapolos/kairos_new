@@ -280,3 +280,63 @@ def test_mc2_backtest_runs():
     r = mc2_crisis_backtest("C", tol=0.05, max_sims=200, batch=100)
     assert "metrics" in r and r["n_sims"] >= 100
     assert 0 <= r["metrics"]["detection_rate"]["mean"] <= 1
+
+
+def test_twin_sync_persist_and_snapshot_stability(tmp_path, monkeypatch):
+    # Redirect out_dir like test_maddpg_trains_quickly does: without it these
+    # syncs would write real vintages into outputs/twin/ and append to the
+    # sector's history log on every pytest run.
+    monkeypatch.setattr(CFG, "out_dir", tmp_path)
+    from kairos.core import twin as TW
+
+    t = TW.sync("M", "2022Q1", live=False)
+    assert t.snapshot_id and len(t.cells) > 5
+    assert TW.twin_path("M", "2022Q1").exists()
+
+    # snapshot_id is a content address over the state only — re-syncing an
+    # unchanged world must reproduce it, even though `vintage` moved.
+    t2 = TW.sync("M", "2022Q1", live=False)
+    assert t2.snapshot_id == t.snapshot_id
+    assert TW.diff(t, t2)["identical"] is True
+
+    back = TW.load("M", "2022Q1")
+    assert back is not None and back.snapshot_id == t.snapshot_id
+    assert back.cells == t.cells
+
+    hist = TW.history("M")
+    assert len(hist) == 2 and hist[0]["changed"] is True and hist[1]["changed"] is False
+
+
+def test_twin_projection_matches_live_agent_path():
+    """The twin and agent_nowcasting must never disagree about a cell's state —
+    they share project_cells(), and this is the invariant that guarantees it."""
+    from kairos.agents.analytical import agent_setup, agent_nowcasting
+    from kairos.core.state import new_state
+    from kairos.core.twin import project_cells
+
+    s = agent_nowcasting(agent_setup(new_state("M", "2022Q1")))
+    proj = project_cells(s["panel"], s["nowcast"]["macro_crisis_prob"], "M", "2022Q1")
+    assert proj["crisis_prob"] == s["nowcast"]["crisis_prob"]
+    assert proj["nowcast_growth"] == s["nowcast"]["nowcast_growth"]
+    assert proj["alert_countries"] == s["nowcast"]["alert_countries"]
+
+
+def test_twin_simulate_is_a_pure_counterfactual(tmp_path, monkeypatch):
+    monkeypatch.setattr(CFG, "out_dir", tmp_path)
+    from kairos.core import twin as TW
+
+    t = TW.sync("M", "2022Q1", live=False)
+    before = {c: v["crisis_prob"] for c, v in t.cells.items()}
+
+    r = TW.simulate(t, crisis_prob_delta=0.3)
+    assert r["mean_d_crisis_prob"] > 0
+    # baseline and shocked share the RNG seed, so every cell moves by the same
+    # amount as the macro shock passes through the 0.5 loading — no resampling noise
+    assert all(row["d_crisis_prob"] > 0 for row in r["cells"])
+    assert {c: v["crisis_prob"] for c, v in t.cells.items()} == before  # unmutated
+
+    # a structural shock restricted to one cell must not move the others
+    one = TW.simulate(t, concentration_delta=0.2, countries=["DEU"])
+    moved = [row["country"] for row in one["cells"] if row["d_crisis_prob"] != 0]
+    assert moved == ["DEU"]
+    assert "error" in TW.simulate(t, cpi_delta=1.0, countries=["XXX"])

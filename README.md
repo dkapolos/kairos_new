@@ -42,6 +42,7 @@ Core capabilities (each is a chat skill *and* a CLI command):
 | **Convergence** | Horse-race: does catch-up growth explain recovery better than institutions? |
 | **Econometrics on demand** | ADF, correlation matrices, fixed-effects elasticities, Granger — on any of ~94 workbook variables. |
 | **Validation** | Walk-forward backtests, bootstrap CIs (MC-3), adaptive Monte-Carlo backtest (MC-2), paired-seed RL evaluation. |
+| **Digital twin** | A persisted, dated state of the sector's EU network — macro crisis probability, every cell's risk/growth/supply exposure, provenance and a content hash. Diff two vintages; run counterfactuals against it. |
 | **Transparency** | Lists every data source and measures whether each adds independent signal. |
 
 ### A headline empirical finding
@@ -152,6 +153,10 @@ python -m kairos.run mc2 --sector C                    # adaptive Monte-Carlo ba
 python -m kairos.run train-maddpg --episodes 1500      # train the competitive RL policy
 python -m kairos.run rl-eval --episodes 300            # MADDPG vs baselines
 python -m kairos.run source-diagnostic --sector C      # which sources add real signal
+python -m kairos.run twin sync --sector M --live         # update the digital twin
+python -m kairos.run twin show --sector M                # its current state + provenance
+python -m kairos.run twin diff --sector M --from 2024Q1 --to 2025Q1   # what moved
+python -m kairos.run twin simulate --sector M --crisis-delta 0.25     # what-if vs the twin
 ```
 Live-data commands need `KAIROS_NOWCAST_LIVE=1` (Eurostat / World Bank / ECB / OECD).
 
