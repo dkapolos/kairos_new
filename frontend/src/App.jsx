@@ -3,23 +3,18 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
 } from "recharts";
 
+import TwinView from "./TwinView.jsx";
+import { API, AUTH_HEADERS, PALETTE, currentQuarter } from "./config.js";
+
 /**
- * KAIROS — chat UI
+ * KAIROS — chat UI + digital-twin view
  * Connects to the FastAPI backend (kairos/api.py):
  *   GET  {API}/sectors   -> [{code, name}]
  *   POST {API}/ask       -> {skill_id, routed_to, text, table, chart}
+ *   GET/POST {API}/twin* -> the digital twin (see TwinView.jsx)
  *
- * Set the backend URL here (or via window.KAIROS_API).
+ * API URL, auth header and palette live in config.js — shared with TwinView.
  */
-const API =
-  (typeof window !== "undefined" && window.KAIROS_API) ||
-  "http://localhost:8000";
-
-// Only sent if set (window.KAIROS_API_KEY) — the backend's KAIROS_API_KEY is
-// unset by default (no auth) for local dev, so omitting the header keeps
-// working exactly as before unless the deployment has opted into auth.
-const API_KEY = typeof window !== "undefined" ? window.KAIROS_API_KEY : undefined;
-const AUTH_HEADERS = API_KEY ? { "X-API-Key": API_KEY } : {};
 
 const JOB_POLL_MS = 1500;
 
@@ -51,18 +46,6 @@ const FALLBACK_SECTORS = [
   { code: "S", name: "Other services" },
 ];
 
-const PALETTE = {
-  ink: "#0E1A1B",        // near-black teal-navy (background)
-  panel: "#12252622",    // translucent panel
-  surface: "#0F2122",    // raised surface
-  line: "#1E3A3B",       // hairline
-  teal: "#2FB8A0",       // primary accent (signal green-teal)
-  tealDim: "#1C6B5E",
-  gold: "#C9A24B",       // secondary accent (sparingly)
-  text: "#E8EFEC",       // primary text
-  soft: "#8AA3A0",       // muted text
-  warn: "#D98A5B",       // caution
-};
 
 const STARTERS = [
   "Where should I invest in IT services?",
@@ -70,16 +53,6 @@ const STARTERS = [
   "Do institutions explain crisis resilience?",
   "Show me a full analysis of sector M",
 ];
-
-// Mirrors kairos/core/state.py's current_quarter() — "2026Q3"-style label for
-// right now. Used as the default "Reference quarter" so an unspecified quarter
-// means "latest data" (matching the backend's default), not a stale hardcoded
-// date — the backend now actually truncates data to this quarter, so a stale
-// frontend default would silently show old data instead of current.
-function currentQuarter() {
-  const now = new Date();
-  return `${now.getFullYear()}Q${Math.floor(now.getMonth() / 3) + 1}`;
-}
 
 function useModels() {
   // Same "never collapse to nothing while the API is slow/unreachable, retry
@@ -255,6 +228,10 @@ export default function App() {
   // which 422s on an unrecognized model).
   const [model, setModel] = useState("");
   const [advanced, setAdvanced] = useState(false);
+  // "chat" asks questions; "twin" reads the stored system state. Kept as one
+  // app rather than two pages so the sector/quarter/live controls in the
+  // sidebar drive both — a twin you sync is the twin the chat answers from.
+  const [view, setView] = useState("chat");
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -364,6 +341,13 @@ export default function App() {
           </div>
         </div>
 
+        <nav className="kx-nav">
+          <button className={view === "chat" ? "on" : ""} disabled={busy}
+            onClick={() => setView("chat")}>Chat</button>
+          <button className={view === "twin" ? "on" : ""} disabled={busy}
+            onClick={() => setView("twin")}>Twin</button>
+        </nav>
+
         <label className="kx-field">
           <span>Sector</span>
           <select value={sector} disabled={busy} onChange={(e) => setSector(e.target.value)}>
@@ -428,6 +412,10 @@ export default function App() {
 
       {/* Main */}
       <main className="kx-main">
+        {view === "twin" ? (
+          <TwinView sector={sector} quarter={quarter} live={live} />
+        ) : (
+        <>
         <div className="kx-thread" ref={scrollRef}>
           {messages.length === 0 && (
             <div className="kx-welcome">
@@ -470,6 +458,8 @@ export default function App() {
             Analyse
           </button>
         </div>
+        </>
+        )}
       </main>
     </div>
   );
@@ -499,6 +489,15 @@ const CSS = `
 .kx-brand { display: flex; align-items: center; gap: 11px; }
 .kx-wordmark { font-family: var(--serif); font-size: 21px; font-weight: 600; letter-spacing: .04em; }
 .kx-tagline { font-size: 11px; color: ${PALETTE.soft}; letter-spacing: .02em; margin-top: 1px; }
+.kx-nav { display: flex; gap: 6px; }
+.kx-nav button {
+  flex: 1; background: none; border: 1px solid ${PALETTE.line}; color: ${PALETTE.soft};
+  border-radius: 8px; padding: 8px 10px; font-family: var(--mono); font-size: 10.5px;
+  letter-spacing: .1em; text-transform: uppercase; cursor: pointer; transition: .16s;
+}
+.kx-nav button:hover:not(:disabled) { border-color: ${PALETTE.teal}; color: ${PALETTE.teal}; }
+.kx-nav button.on { background: ${PALETTE.tealDim}; border-color: ${PALETTE.tealDim}; color: #fff; }
+.kx-nav button:disabled { opacity: .5; cursor: not-allowed; }
 .kx-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: ${PALETTE.soft}; }
 .kx-field span { text-transform: uppercase; letter-spacing: .12em; font-size: 10px; font-family: var(--mono); }
 .kx-field select, .kx-field input {

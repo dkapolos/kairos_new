@@ -134,6 +134,8 @@ python3 run_api.py                      # or: uvicorn kairos.api:app --port 8000
 - `GET /sectors` — available NACE sectors `[{code, name}]`
 - `POST /ask` — `{"question": "...", "sector": "M", "quarter": "2022Q1", "live": true}` →
   `{skill_id, routed_to, sector, text, table, chart, router_critic, critic}`
+- `GET /twin` · `POST /twin/sync` · `GET /twin/history` · `GET /twin/diff` ·
+  `POST /twin/simulate` — the digital twin (state, vintages, what-ifs)
 
 Interactive docs at `http://localhost:8000/docs`. A ready React UI lives in
 [`frontend/`](frontend/).
@@ -170,6 +172,14 @@ A polished chat UI is in [`frontend/`](frontend/):
 python3 run_api.py                          # backend, in one terminal
 cd frontend && npm install && npm run dev   # frontend → http://localhost:5173
 ```
+
+Two views, switched from the sidebar:
+
+- **Chat** — ask anything; the router picks the agents.
+- **Twin** — the digital twin: current state, per-cell table and chart, the
+  vintage log with a two-vintage comparison, and what-if sliders that shock the
+  twin without changing it. The sidebar's sector / quarter / live controls drive
+  both views, so the twin you sync is the twin the chat answers from.
 
 ---
 

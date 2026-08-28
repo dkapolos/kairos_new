@@ -12,6 +12,11 @@ GET  /models                → Ollama models pulled on this machine + the serve
 POST /ask                  → run a question synchronously, return text + optional table + chart
 POST /ask/async             → same request body, returns {"job_id": ...} immediately (202)
 GET  /jobs/{job_id}         → poll a job: {"status", "progress", "result", "error"}
+GET  /twin                  → the stored digital-twin state for a sector/quarter
+POST /twin/sync             → bring the twin up to date and persist a new vintage
+GET  /twin/history          → the sector's vintage log (append-only)
+GET  /twin/diff             → what moved between two stored vintages
+POST /twin/simulate         → counterfactual against the stored twin (non-mutating)
 
 The /ask (and /jobs/{id} result) response is plain JSON designed to be rendered directly:
     {
@@ -77,6 +82,9 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 _RATE_LIMIT = os.getenv("KAIROS_RATE_LIMIT", "20/minute")
 _JOBS_RATE_LIMIT = os.getenv("KAIROS_JOBS_RATE_LIMIT", "120/minute")
+# Twin reads are cheap (a JSON file off disk); a live /twin/sync is not, but it
+# is the same order of cost as one /ask, so it shares that budget's spirit.
+_TWIN_RATE_LIMIT = os.getenv("KAIROS_TWIN_RATE_LIMIT", "60/minute")
 
 # Single shared API key. Unset (default) -> auth is a no-op, matching local/dev
 # use and kairos/core/llm.py's "LangSmith only activates if configured" convention.
@@ -168,6 +176,16 @@ def models() -> dict[str, Any]:
             "llm_available": bool(getattr(llm, "available", False))}
 
 
+def _validate_sector_code(code: str | None) -> None:
+    """Shared by /ask and the /twin endpoints — see _validate_sector below for
+    why this is a 422 rather than a 200 with an error body."""
+    if not code or code not in NACE_SECTORS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"unknown sector '{code}'. Valid sectors: "
+                   f"{list(NACE_SECTORS.keys())}")
+
+
 def _validate_sector(req: AskRequest) -> None:
     if not req.sector or req.sector not in NACE_SECTORS:
         # Was previously returned as a 200 OK with an {"error": ...} body —
@@ -235,6 +253,117 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
         "router_critic": result.get("router_critic"),
         "critic": (result.get("state") or {}).get("critic"),
     }
+
+
+# --------------------------------------------------------------------------
+# Digital twin (kairos/core/twin.py)
+#
+# These are deliberately NOT routed through /ask: the twin is state, not a
+# question. A UI reading it wants the same object every time, addressed by
+# (sector, quarter), with its snapshot_id intact — not a natural-language
+# answer regenerated per call.
+# --------------------------------------------------------------------------
+class TwinSyncRequest(BaseModel):
+    sector: str = Field("M", description="NACE sector code")
+    quarter: str | None = Field(None, description="as-of quarter; default current")
+    live: bool = Field(True, description="sync against live sources")
+
+
+class TwinSimulateRequest(BaseModel):
+    sector: str = Field("M", description="NACE sector code")
+    quarter: str | None = Field(None, description="which stored vintage; default latest")
+    crisis_prob_delta: float = Field(0.0, ge=-1.0, le=1.0,
+                                     description="shift macro crisis probability")
+    concentration_delta: float = Field(0.0, ge=-1.0, le=1.0,
+                                       description="shift tier-1 supplier concentration")
+    cpi_delta: float = Field(0.0, ge=-100.0, le=100.0,
+                             description="shift institutional quality (CPI points)")
+    countries: list[str] | None = Field(
+        None, description="restrict structural shocks to these ISO3 codes")
+
+
+def _load_twin_or_404(sector: str, quarter: str | None):
+    from .core import twin as TW
+    t = TW.load(sector, quarter)
+    if t is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(f"no stored twin for sector {sector}"
+                    + (f" quarter {quarter}" if quarter else "")
+                    + " — POST /twin/sync first"))
+    return t
+
+
+@app.get("/twin")
+@limiter.limit(_TWIN_RATE_LIMIT)
+def twin_state(request: Request, sector: str = "M",
+               quarter: str | None = None) -> dict[str, Any]:
+    """The stored twin state. With no quarter, the latest vintage held."""
+    _validate_sector_code(sector)
+    return _load_twin_or_404(sector, quarter).to_dict()
+
+
+@app.post("/twin/sync")
+@limiter.limit(_TWIN_RATE_LIMIT)
+def twin_sync(request: Request, req: TwinSyncRequest,
+              _auth: None = Depends(require_api_key)) -> dict[str, Any]:
+    """Bring the twin up to date and persist the vintage.
+
+    With live=true this makes the same ~13 external fetches the nowcast does,
+    so it can take tens of seconds — the caller should show progress. It stays
+    synchronous rather than job-backed because, unlike 'showcase', it is one
+    bounded pass, not a chain of analyses.
+    """
+    from .core import twin as TW
+    _validate_sector_code(req.sector)
+    set_live(req.live)
+    t = TW.sync(req.sector, req.quarter, live=req.live)
+    return t.to_dict()
+
+
+@app.get("/twin/history")
+@limiter.limit(_TWIN_RATE_LIMIT)
+def twin_history(request: Request, sector: str = "M") -> dict[str, Any]:
+    """The sector's append-only vintage log, oldest first. Empty (not 404) when
+    nothing has been synced yet — 'no history' is a valid state for a twin that
+    exists, and the UI shows it as an empty timeline."""
+    from .core import twin as TW
+    _validate_sector_code(sector)
+    return {"sector": sector, "vintages": TW.history(sector)}
+
+
+@app.get("/twin/diff")
+@limiter.limit(_TWIN_RATE_LIMIT)
+def twin_diff(request: Request, sector: str = "M",
+              from_quarter: str = "", to_quarter: str = "") -> dict[str, Any]:
+    """What moved between two stored vintages."""
+    from .core import twin as TW
+    _validate_sector_code(sector)
+    if not from_quarter or not to_quarter:
+        raise HTTPException(status_code=422,
+                            detail="from_quarter and to_quarter are both required")
+    a = _load_twin_or_404(sector, from_quarter)
+    b = _load_twin_or_404(sector, to_quarter)
+    return TW.diff(a, b)
+
+
+@app.post("/twin/simulate")
+@limiter.limit(_TWIN_RATE_LIMIT)
+def twin_simulate(request: Request, req: TwinSimulateRequest,
+                  _auth: None = Depends(require_api_key)) -> dict[str, Any]:
+    """Counterfactual against the stored twin. Never mutates it, and never
+    syncs implicitly — a shock is meaningless until you have said which state
+    it is a shock to."""
+    from .core import twin as TW
+    _validate_sector_code(req.sector)
+    t = _load_twin_or_404(req.sector, req.quarter)
+    countries = [c.strip().upper() for c in req.countries] if req.countries else None
+    r = TW.simulate(t, crisis_prob_delta=req.crisis_prob_delta,
+                    concentration_delta=req.concentration_delta,
+                    cpi_delta=req.cpi_delta, countries=countries)
+    if "error" in r:
+        raise HTTPException(status_code=422, detail=r["error"])
+    return r
 
 
 @app.post("/ask")

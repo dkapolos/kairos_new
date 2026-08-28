@@ -29,3 +29,6 @@ kairos/data/*.csv
 .idea/
 .vscode/
 .pytest_cache/
+
+# Digital-twin vintages (generated state, per-machine)
+outputs/twin/
