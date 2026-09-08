@@ -200,6 +200,41 @@ def test_mc1_selection_accuracy():
     assert set(r["per_class_accuracy"]) == set(r["labels"])
 
 
+def test_diffusion_generator(tmp_path, monkeypatch):
+    # Small, fast train (not the production defaults) so this stays a smoke
+    # test; redirect out_dir so it doesn't clobber a real cached model.
+    from kairos.core.config import CFG
+    monkeypatch.setattr(CFG, "out_dir", tmp_path)
+    import numpy as np
+    from kairos.core.diffusion_dgp import train_diffusion_generator, diffusion_generate, SEQ_LEN, LABEL
+    trained = train_diffusion_generator(samples_per_dgp=10, epochs=20, batch_size=32)
+    assert (tmp_path / "diffusion_dgp.pt").exists()
+    assert trained["meta"]["config_hash"]
+
+    samples = diffusion_generate(n_samples=3, seed=1)
+    assert len(samples) == 3
+    for s in samples:
+        assert s["label"] == LABEL
+        assert s["y"].shape == (SEQ_LEN,)
+        assert s["X"].shape == (SEQ_LEN, 1)
+        assert np.isfinite(s["y"]).all() and np.isfinite(s["X"]).all()
+
+
+def test_benchmark_novelty(tmp_path, monkeypatch):
+    from kairos.core.config import CFG
+    monkeypatch.setattr(CFG, "out_dir", tmp_path)
+    # pre-train small/fast so benchmark_novelty's implicit autotrain doesn't
+    # fall back to the slow production defaults
+    from kairos.core.diffusion_dgp import train_diffusion_generator
+    train_diffusion_generator(samples_per_dgp=10, epochs=20, batch_size=32)
+
+    from kairos.core.dgp_select import benchmark_novelty, DGP_LABELS
+    r = benchmark_novelty(n_samples=10, selector="rule", seed=1)
+    assert set(r["label_distribution"]) == set(DGP_LABELS)
+    assert sum(r["label_distribution"].values()) == 10
+    assert r["most_common_label"] in DGP_LABELS
+
+
 def test_nowcast_backtest():
     from kairos.core.nowcasting import backtest_lead_time
     r = backtest_lead_time(live=False, sector="C")

@@ -129,6 +129,17 @@ SKILLS: list[Skill] = [
           ["dgp", "model selection", "selection accuracy", "benchmark", "which model",
            "data generating", "monte carlo selection", "mc-1", "επιλογή μοντέλου",
            "ακρίβεια επιλογής"]),
+    Skill("dgp_novelty", "Novelty robustness (diffusion / out-of-family data)",
+          "Does the model-selector correctly flag data that belongs to NONE of the "
+          "7 known families? Trains a small diffusion model (DDPM) on the same "
+          "synthetic corpus used for MC-1, samples out-of-family sequences from "
+          "it, and reports how the selector's 7-way guesses distribute across "
+          "them — since it structurally cannot say 'unknown'.",
+          ["setup"],
+          ["diffusion", "novelty", "novel", "unknown data", "unseen", "out of family",
+           "out-of-family", "out of distribution", "out-of-distribution", "ddpm",
+           "generative model", "synthetic scenario", "άγνωστο", "νέο σενάριο",
+           "εκτός οικογένειας", "μη αναγνωρισμ", "diffusion model"]),
     Skill("resilience", "Institutional resilience scoring (VoC)",
           "Which sector-country cells best withstand crises, and whether VoC "
           "institutional structure explains it. Drawdown-based resilience scores "
@@ -423,6 +434,13 @@ def answer(question: str, sector: str = "M", quarter: str = current_quarter(),
         from ..core.dgp_select import benchmark
         sel = "llm" if get_llm().available else "rule"
         extra["dgp_benchmark"] = benchmark(samples_per_dgp=30, selector=sel)
+        from .state import new_state
+        from ..agents.analytical import agent_setup
+        state = agent_setup(new_state(sector, quarter))
+    elif skill.id == "dgp_novelty":
+        from ..core.dgp_select import benchmark_novelty
+        sel = "llm" if get_llm().available else "rule"
+        extra["dgp_novelty"] = benchmark_novelty(n_samples=30, selector=sel)
         from .state import new_state
         from ..agents.analytical import agent_setup
         state = agent_setup(new_state(sector, quarter))

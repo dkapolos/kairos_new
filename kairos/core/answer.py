@@ -355,6 +355,27 @@ def _summarize(result: dict) -> dict:
             out["chart"] = ("accuracy", tab[["DGP", "accuracy"]])
         return out
 
+    if sid == "dgp_novelty":
+        n = result.get("dgp_novelty", {})
+        dist = n.get("label_distribution", {})
+        share = n.get("max_share", 0.0) or 0.0
+        bias_txt = ("a strong, consistent bias" if share > 0.3 else
+                    "roughly spread across all 7 — indistinguishable from guessing")
+        out["text"] = (
+            f"Novelty robustness ({n.get('selector')} selector, {n.get('n_samples')} "
+            f"diffusion-generated samples that belong to NONE of the 7 known DGPs): "
+            f"the selector has no 'unknown' option, so it always picks one of the 7 "
+            f"anyway. It put **{share:.0%}** of its guesses on "
+            f"**{n.get('most_common_label')}** — {bias_txt}. A selector that "
+            f"can't be told apart from random guessing here shouldn't be trusted to "
+            f"flag genuinely novel regimes in production; a consistent bias instead "
+            f"means it's keying off a real structural signature.")
+        if dist:
+            tab = pd.DataFrame([{"DGP guessed": k, "count": v} for k, v in dist.items()])
+            out["table"] = tab
+            out["chart"] = ("count", tab[["DGP guessed", "count"]])
+        return out
+
     if sid == "robustness":
         rb = result.get("robustness", {})
         sec = rb.get("sector", "?")

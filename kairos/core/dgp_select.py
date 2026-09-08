@@ -339,3 +339,43 @@ def benchmark(samples_per_dgp: int = 100, selector: str = "rule",
         "confusion_matrix": conf.tolist(),
         "labels": DGP_LABELS,
     }
+
+
+# ----------------------------- novelty benchmark -----------------------------
+def benchmark_novelty(n_samples: int = 30, selector: str = "rule", seed: int = 0) -> dict:
+    """Run a selector on diffusion-generated ("out-of-family") samples and
+    report how it distributes its 7-way guesses across DGP_LABELS.
+
+    There is no true label to score accuracy against here — diffusion_generate()
+    samples deliberately don't come from any of the 7 known analytical DGPs
+    (see kairos/core/diffusion_dgp.py). rule_select/llm_select were built to
+    always return one of the 7 families, so this measures a failure mode
+    benchmark() can't see: does the selector notice these samples don't fit
+    any known family (which it structurally cannot express — there's no
+    "none of the above" option), or does it pick a consistent favorite? A
+    label_distribution concentrated on one or two families indicates the
+    selector is keying off some real structural signature the diffusion
+    model reproduces; a distribution close to uniform (1/7 each) means the
+    selector can't be distinguished from random guessing on genuinely novel
+    data — a caution against trusting it to flag regimes outside the 7 it
+    was designed against.
+    """
+    if selector not in ("rule", "llm"):
+        raise ValueError(f"selector must be 'rule' or 'llm', got {selector!r}")
+    from .diffusion_dgp import diffusion_generate
+    samples = diffusion_generate(n_samples=n_samples, seed=seed)
+    diags = [diagnostics(s) for s in samples]
+    if selector == "llm":
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            preds = list(pool.map(_llm_family, diags))
+    else:
+        preds = [_rule_family(d) for d in diags]
+    counts = {lab: preds.count(lab) for lab in DGP_LABELS}
+    top = max(counts, key=counts.get) if n_samples else None
+    return {
+        "selector": selector,
+        "n_samples": n_samples,
+        "label_distribution": counts,
+        "most_common_label": top,
+        "max_share": round(counts[top] / n_samples, 3) if n_samples else 0.0,
+    }
