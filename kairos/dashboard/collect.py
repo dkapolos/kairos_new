@@ -46,6 +46,8 @@ def collect(sector: str = "M", quarter: str | None = None) -> dict:
             "production_regression": s["diagnostics"].get("production_regression"),
         },
         "transmission": s.get("transmission", {}),
+        "supply_chain_bottlenecks": s.get("supply_chain", {}).get("bottlenecks", []),
+        "supply_chain_recent_events": s.get("supply_chain", {}).get("recent_events", []),
         "nowcast_macro": s.get("nowcast_macro", {}),
         "game_theory": s.get("game_theory", {}),
         "competitive_rl": s.get("competitive_rl", {}),

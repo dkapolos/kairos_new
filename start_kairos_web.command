@@ -40,11 +40,12 @@ fi
 # through `npm run dev` / `npx`. Verified necessary: those add two wrapper
 # processes, and killing the outermost one orphaned vite, which kept holding
 # port 5173 after the window closed so the next launch found the port taken.
-API_PID=""; WEB_PID=""
+API_PID=""; WEB_PID=""; NEWS_PID=""
 cleanup() {
   echo; echo "Stopping KAIROS…"
   [ -n "$API_PID" ] && kill "$API_PID" 2>/dev/null
   [ -n "$WEB_PID" ] && kill "$WEB_PID" 2>/dev/null
+  [ -n "$NEWS_PID" ] && kill "$NEWS_PID" 2>/dev/null
   exit 0
 }
 trap cleanup INT TERM EXIT
@@ -53,6 +54,16 @@ export KAIROS_NOWCAST_LIVE=1
 echo "Starting the KAIROS engine…"
 uvicorn kairos.api:app --host 0.0.0.0 --port 8000 > /tmp/kairos_api.log 2>&1 &
 API_PID=$!
+
+# News aggregator (kairos/core/news_aggregator.py): refreshes the persisted
+# outputs/news/ store every hour for as long as this window stays open, so
+# chat headlines are populated and the nowcast's news_sentiment signal can
+# accumulate the calendar history it needs. Only runs while KAIROS is open —
+# see refresh_news.command's docstring if you'd rather have it run
+# unattended (launchd/cron) instead of tying it to this session.
+echo "Starting the news aggregator (hourly background refresh)…"
+python -m kairos.core.news_aggregator --loop 3600 > /tmp/kairos_news.log 2>&1 &
+NEWS_PID=$!
 
 # Wait for the API rather than racing it — the UI's first request would
 # otherwise land before the engine is listening and show a connection error.
@@ -69,7 +80,7 @@ sleep 4
 echo
 echo "  KAIROS is running:  http://localhost:5173"
 echo "  Engine:             http://localhost:8000"
-echo "  Logs:               /tmp/kairos_api.log  ·  /tmp/kairos_web.log"
+echo "  Logs:               /tmp/kairos_api.log  ·  /tmp/kairos_web.log  ·  /tmp/kairos_news.log"
 echo
 echo "  Keep this window open. Close it (or press Ctrl-C) to stop KAIROS."
 echo

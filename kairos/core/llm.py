@@ -124,6 +124,12 @@ class LLM:
         # per-request override (UI model picker) beats the server default,
         # so concurrent requests can each pick a different pulled model.
         model = get_model_override() or self.model
+        # KAIROS_LLM_FAST=1: force no-reasoning everywhere a caller left
+        # think unset (None), instead of each of them trading latency for
+        # quality individually — see config.py's fast_llm docstring. A
+        # caller that explicitly passed True/False keeps its own choice.
+        if think is None and CFG.fast_llm:
+            think = False
         out = self._chat_langchain(system, user, temperature, agent, model, max_tokens, think)
         if out is not None:
             self.available = True

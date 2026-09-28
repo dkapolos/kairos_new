@@ -40,6 +40,29 @@ SOURCES = [
      "frequency": "annual, live"},
     {"name": "Euro Stoxx 50 realized volatility", "provider": "Yahoo Finance (yfinance)",
      "feeds": "nowcast market-stress signal", "frequency": "daily→monthly, live"},
+    {"name": "News aggregator (Google News, GDELT DOC API, ECB press RSS)",
+     "provider": "kairos/core/news_aggregator.py",
+     "feeds": "LLM-extracted headlines/sentiment for chat context + nowcast "
+              "'news_sentiment' signal (once enough history has accumulated)",
+     "frequency": "batch-refreshed periodically, persisted (not per-request live)"},
+    {"name": "Eurostat SBS (sbs_na_ind_r2 / sbs_na_dt_r2 / sbs_na_con_r2 / sbs_na_1a_se_r2)",
+     "provider": "Eurostat API",
+     "feeds": "sector-specific Revealed Comparative Advantage (RCA) index, weighted "
+              "into the country ranking so it reflects specialization, not only NPV",
+     "frequency": "annual, live"},
+    {"name": "Eurostat business demography (bd_size)", "provider": "Eurostat API",
+     "feeds": "enterprise birth/death rate context alongside the RCA index",
+     "frequency": "annual, live"},
+    {"name": "Eurostat bilateral trade (EXT_TEC03)", "provider": "Eurostat API",
+     "feeds": "top export/import partner countries per broad sector group "
+              "(value-chain/target-market context in the narrative)",
+     "frequency": "annual, live"},
+    {"name": "OECD FDI flows by economic activity (DF_FDI_FLOW_IND, BMD4)",
+     "provider": "OECD SDMX API",
+     "feeds": "net FDI inflow context per sector/country (flow direction, NOT a "
+              "greenfield-vs-M&A split — no public source publishes that) + an "
+              "LSTM forecaster covariate", "frequency": "annual, live (disk-cached "
+              "30 days — OECD rate-limits at ~20 req/hr)"},
 ]
 
 

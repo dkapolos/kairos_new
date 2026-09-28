@@ -43,7 +43,7 @@ def _bullwhip_cascade(tier1_demand_var: float, crisis: float) -> dict:
             "tier3_var": round(t3, 3), "amplification": round(amp, 3)}
 
 
-def supply_chain_analysis(panel: pd.DataFrame, nowcast: dict) -> dict:
+def supply_chain_analysis(panel: pd.DataFrame, nowcast: dict, sector: str | None = None) -> dict:
     rng = np.random.default_rng(123)
     crisis_prob = nowcast.get("crisis_prob", {})
     results = {}
@@ -70,4 +70,21 @@ def supply_chain_analysis(panel: pd.DataFrame, nowcast: dict) -> dict:
             "risk_score": round(float(risk), 1),
         }
     bottlenecks = [c for c, v in results.items() if v["risk_score"] > 55]
-    return {"by_country": results, "bottlenecks": bottlenecks}
+
+    # Recent supply_chain-tagged headlines, purely informational — deliberately
+    # NOT folded into risk_score above. The HHI/bullwhip model is a
+    # deterministic function of (VoC, crisis_prob, CPI) with a fixed rng seed
+    # so a rerun is reproducible and auditable; mixing in a live/unverified
+    # text signal would make the "risk_score" number non-reproducible and
+    # would double-count crisis_prob, which news_sentiment can already feed
+    # into upstream via nowcasting.py's factor model once it has enough
+    # history. Same "color, never a computed fact" convention as
+    # answer.py's explain() and agent_output()'s narrative.
+    recent_events = []
+    if sector:
+        try:
+            from .news_aggregator import get_news_context
+            recent_events = get_news_context(sector=sector, event_type="supply_chain", top_n=5)
+        except Exception:  # noqa: BLE001
+            recent_events = []
+    return {"by_country": results, "bottlenecks": bottlenecks, "recent_events": recent_events}

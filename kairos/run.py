@@ -53,6 +53,31 @@ def cmd_train(args):
     train_maddpg(episodes=args.episodes, n_agents=args.agents)
 
 
+def cmd_train_attention(args):
+    from .rl.train_attention import train_sac_attention
+    train_sac_attention(episodes=args.episodes, sector=args.sector)
+
+
+def cmd_train_supply_chain_rl(args):
+    from .rl.train_supply_chain import train_sac_supply_chain
+    train_sac_supply_chain(episodes=args.episodes)
+
+
+def cmd_train_portfolio(args):
+    from .rl.train_portfolio import train_ppo_portfolio
+    train_ppo_portfolio(episodes=args.episodes)
+
+
+def cmd_train_explanation(args):
+    from .rl.train_explanation import train_dqn_explanation
+    train_dqn_explanation(episodes=args.episodes)
+
+
+def cmd_train_option_exercise(args):
+    from .rl.train_option_exercise import train_dqn_option_exercise
+    train_dqn_option_exercise(episodes=args.episodes)
+
+
 def cmd_train_lstm(args):
     from .core.lstm_forecaster import train_lstm_forecaster
     from .data.loader import NACE_SECTORS
@@ -69,9 +94,19 @@ def cmd_train_lstm(args):
 
 
 def cmd_full(args):
-    console.print("[bold]Step 1/2 — training MADDPG competitive module[/]")
+    console.print("[bold]Step 1/2 — training all RL modules[/]")
     train_maddpg(episodes=args.episodes, n_agents=args.agents)
-    console.print("\n[bold]Step 2/2 — running orchestration with trained policy[/]")
+    from .rl.train_attention import train_sac_attention
+    from .rl.train_supply_chain import train_sac_supply_chain
+    from .rl.train_portfolio import train_ppo_portfolio
+    from .rl.train_explanation import train_dqn_explanation
+    from .rl.train_option_exercise import train_dqn_option_exercise
+    train_sac_attention(episodes=args.episodes, sector=args.sector)
+    train_sac_supply_chain(episodes=args.episodes)
+    train_ppo_portfolio(episodes=args.episodes)
+    train_dqn_explanation(episodes=args.episodes)
+    train_dqn_option_exercise(episodes=args.episodes)
+    console.print("\n[bold]Step 2/2 — running orchestration with trained policies[/]")
     state = run_orchestration(args.sector, args.quarter)
     _print_recommendation(state)
 
@@ -242,7 +277,8 @@ def cmd_diagnose(args):
 def cmd_diagnose_leading(args):
     import json
     from .core.leading_diagnostic import diagnose_leading
-    r = diagnose_leading(country_oecd=args.country, geo_eurostat=args.geo)
+    r = diagnose_leading(country_oecd=args.country, geo_eurostat=args.geo,
+                        news_sector=args.news_sector)
     console.print(Panel.fit("[bold cyan]Leading-indicator diagnostic[/]  "
                             "[dim](which signals actually lead crises?)[/]"))
     from rich.table import Table as _T
@@ -707,6 +743,15 @@ def cmd_cross_country(args):
         console.print(t)
     console.print(f"Significant directional links: [bold]{r['n_significant_links']}[/]")
     console.print(r["interpretation"])
+    ns = r.get("news_sentiment", {})
+    if ns.get("pairs"):
+        console.print("[dim]Exploratory news-sentiment co-movement (correlational only, "
+                      "not Granger):[/]")
+        for p in ns["pairs"][:5]:
+            console.print(f"  {p['a']}–{p['b']}: r={p['corr']:+.2f} ({p['n_months']} months)")
+    elif ns.get("countries_missing"):
+        console.print(f"[dim]News-sentiment co-movement: not enough country-tagged "
+                      f"history yet ({ns['note']})[/]")
     out = CFG.out_dir / f"cross_country_{args.sector}.json"
     out.write_text(json.dumps({k: v for k, v in r.items()
                                if not k.startswith("_")}, indent=2))
@@ -726,6 +771,30 @@ def main():
     t.add_argument("--episodes", type=int, default=300)
     t.add_argument("--agents", type=int, default=3)
     t.set_defaults(func=cmd_train)
+
+    ta = sub.add_parser("train-attention", help="train the SAC data-attention module (Agent 1.6)")
+    ta.add_argument("--episodes", type=int, default=300)
+    ta.add_argument("--sector", default="M")
+    ta.set_defaults(func=cmd_train_attention)
+
+    tsc = sub.add_parser("train-supply-chain-rl",
+                         help="train the SAC supply-chain mitigation policy (Agent 4.5)")
+    tsc.add_argument("--episodes", type=int, default=300)
+    tsc.set_defaults(func=cmd_train_supply_chain_rl)
+
+    tp = sub.add_parser("train-portfolio", help="train the PPO portfolio optimizer (Agent 3.5)")
+    tp.add_argument("--episodes", type=int, default=300)
+    tp.set_defaults(func=cmd_train_portfolio)
+
+    te = sub.add_parser("train-explanation",
+                        help="train the DQN explanation-element policy (Agent 7.6)")
+    te.add_argument("--episodes", type=int, default=400)
+    te.set_defaults(func=cmd_train_explanation)
+
+    tox = sub.add_parser("train-option-exercise",
+                         help="train the DQN option-exercise policy (Agent 8.5)")
+    tox.add_argument("--episodes", type=int, default=500)
+    tox.set_defaults(func=cmd_train_option_exercise)
 
     tl = sub.add_parser("train-lstm", help="train (and cache) the LSTM forecaster")
     tl.add_argument("--sector", default="M", help="NACE sector code, or 'all'")
@@ -813,6 +882,8 @@ def main():
                         help="test which leading indicators (CLI, yield curve, ESI) predict crises")
     dl.add_argument("--country", default="EA20", help="OECD country code for CLI")
     dl.add_argument("--geo", default="EU27_2020", help="Eurostat geo for ESI")
+    dl.add_argument("--news-sector", default="M",
+                    help="NACE sector to test the news_aggregator sentiment signal for")
     dl.set_defaults(func=cmd_diagnose_leading)
 
     rs = sub.add_parser("resilience",

@@ -27,6 +27,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 nowcast = ["eurostat>=1.0", "pytrends>=4.9", "requests>=2.31", "yfinance>=0.2.0"]
+news = ["feedparser>=6.0", "requests>=2.31"]
 xai = ["shap>=0.44"]
 dashboard = ["streamlit>=1.30",
     "fastapi>=0.110",

@@ -41,6 +41,46 @@ def _country_panel(sector: str, countries: list[str] | None) -> pd.DataFrame:
     return demeaned
 
 
+def news_sentiment_comovement(countries: list[str], min_months: int = 6) -> dict:
+    """Correlation of monthly news sentiment between country pairs, from the
+    persisted news_aggregator.py store — a much weaker-power, purely
+    exploratory companion to the VA_Q Granger analysis above, not a
+    replacement for it.
+
+    Deliberately NOT Granger causality: LLM-tagged per-country article volume
+    is far too sparse (most queries are sector/institution-scoped, not
+    country-scoped — see news_aggregator.fetch_country_news_signal's
+    docstring) to support a lag structure. Reporting plain correlation with
+    an explicit sample size, and honestly listing which countries have no
+    signal yet, keeps this from being dressed up as more rigorous than the
+    data supports — same "honest None over a fabricated signal" convention
+    used throughout nowcasting.py.
+    """
+    from .news_aggregator import fetch_country_news_signal
+    series = {}
+    for c in countries:
+        s = fetch_country_news_signal(c, min_months=min_months)
+        if s is not None:
+            series[c.upper()] = s
+    pairs = []
+    for a, b in itertools.combinations(sorted(series.keys()), 2):
+        joined = pd.concat([series[a], series[b]], axis=1, join="inner").dropna()
+        if len(joined) < min_months:
+            continue
+        corr = float(joined.iloc[:, 0].corr(joined.iloc[:, 1]))
+        pairs.append({"a": a, "b": b, "corr": round(corr, 3), "n_months": int(len(joined))})
+    pairs.sort(key=lambda p: abs(p["corr"]), reverse=True)
+    missing = sorted(set(c.upper() for c in countries) - set(series.keys()))
+    return {
+        "countries_with_signal": sorted(series.keys()),
+        "countries_missing": missing,
+        "pairs": pairs,
+        "note": (f"Correlational only (not Granger — too little text volume for a lag "
+                f"structure); each pair needs >={min_months} overlapping months of "
+                f"country-tagged news. Missing: {', '.join(missing) or 'none'}."),
+    }
+
+
 def cross_country_spillovers(sector: str = "C",
                              countries: list[str] | None = None,
                              maxlag: int = 2) -> dict:
@@ -92,6 +132,16 @@ def cross_country_spillovers(sector: str = "C",
             pairs.append((a, b, float(lvl_corr.loc[a, b])))
     pairs.sort(key=lambda x: abs(x[2]), reverse=True)
 
+    # news_sentiment_comovement() is a local-file read (news_aggregator's
+    # persisted store), never a live call, but wrapped anyway so a fresh
+    # install with no store yet (or one mid-refresh) can't take down the
+    # real, VA_Q-based spillover result above.
+    try:
+        news_comovement = news_sentiment_comovement(cols)
+    except Exception:  # noqa: BLE001
+        news_comovement = {"countries_with_signal": [], "countries_missing": cols,
+                           "pairs": [], "note": "unavailable"}
+
     return {
         "analysis": "cross_country", "sector": sector,
         "countries": cols, "n_years": int(len(dm)),
@@ -104,6 +154,7 @@ def cross_country_spillovers(sector: str = "C",
         "granger_links": sig_links,
         "n_significant_links": len(sig_links),
         "network_leaders": [{"country": c, "leads_n": n} for c, n in leaders if n > 0],
+        "news_sentiment": news_comovement,
         "interpretation": (
             f"Cross-country spillovers in sector {sector} across {len(cols)} "
             f"countries, after removing the common EU trend each year. "

@@ -20,7 +20,10 @@ CRISES = {"2008 GFC": "2008-09", "2020 COVID": "2020-03", "2022 Energy": "2022-0
 # (e.g. an already-inverted "recession probability" series, or unemployment,
 # which is already high = bad) doesn't get silently flipped the wrong way with
 # no warning — add it here explicitly rather than assuming.
-_PRO_CYCLICAL = {"OECD_CLI", "yield_curve", "ESI"}
+# NewsSentiment (news_aggregator.fetch_news_signal) is also pro-cyclical: it's
+# -1 (very negative for the economy) to +1 (very positive), so high = healthy
+# same as the others.
+_PRO_CYCLICAL = {"OECD_CLI", "yield_curve", "ESI", "NewsSentiment"}
 
 
 def _crisis_direction(name: str, s: pd.Series) -> pd.Series:
@@ -67,7 +70,8 @@ def evaluate_indicator(name: str, s: pd.Series) -> dict:
             "separation_sd": sep, "verdict": verdict, "per_crisis": per}
 
 
-def diagnose_leading(country_oecd: str = "EA20", geo_eurostat: str = "EU27_2020") -> dict:
+def diagnose_leading(country_oecd: str = "EA20", geo_eurostat: str = "EU27_2020",
+                     news_sector: str = "M") -> dict:
     """Fetch each leading indicator and test its predictive separation."""
     results = []
     for name, fetch in LEADING_FETCHERS.items():
@@ -85,6 +89,25 @@ def diagnose_leading(country_oecd: str = "EA20", geo_eurostat: str = "EU27_2020"
                             "note": "not available / too short"})
             continue
         results.append(evaluate_indicator(name, s))
+
+    # NewsSentiment (news_aggregator.py) is sector-scoped, not a single
+    # EU-wide/OECD series like the fetchers above, so it doesn't fit
+    # LEADING_FETCHERS' no-arg/single-geo-arg calling convention and is
+    # fetched separately here. Same "honest None" contract as every other
+    # fetcher: a fresh install (or one whose refresh_news.command hasn't run
+    # long enough to accumulate 12 calendar months) just reports unusable
+    # rather than fabricating a signal from a short/noisy series.
+    try:
+        from .news_aggregator import fetch_news_signal
+        ns = fetch_news_signal(news_sector)
+    except Exception:  # noqa: BLE001
+        ns = None
+    if ns is None or len(ns) < 12:
+        results.append({"indicator": "NewsSentiment", "usable": False,
+                        "note": "not available / too short (needs >=12 months of "
+                                "accumulated refresh_news.command history)"})
+    else:
+        results.append(evaluate_indicator("NewsSentiment", ns))
     # rank usable indicators by separation
     usable = [r for r in results if r.get("usable")]
     usable.sort(key=lambda r: r.get("separation_sd", -9), reverse=True)

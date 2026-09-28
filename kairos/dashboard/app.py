@@ -45,6 +45,15 @@ c4.metric("Crisis prob", rec.get("crisis_prob", "—"))
 st.subheader("Executive narrative")
 st.info(rec.get("narrative", "—"))
 
+news = rec.get("news") or []
+if news:
+    with st.expander(f"Recent headlines used as context ({len(news)}) — "
+                     "unverified news, not a computed fact"):
+        for a in news:
+            s_score = a.get("sentiment")
+            tag = f" · sentiment {s_score:+.2f}" if isinstance(s_score, (int, float)) else ""
+            st.markdown(f"- **{a['title']}** — {a.get('source') or 'unknown source'}{tag}")
+
 # --- agent decisions & automatic review ---
 st.subheader("Agent decisions & automatic review")
 from kairos.core.config import CFG as _CFG
@@ -91,6 +100,15 @@ left, right = st.columns([3, 2])
 with left:
     st.subheader("Sector-country cells")
     st.dataframe(df, use_container_width=True, height=380)
+    bottlenecks = d.get("supply_chain_bottlenecks") or []
+    if bottlenecks:
+        st.caption(f"Supply-chain bottleneck cells: {', '.join(bottlenecks)}")
+    sc_events = d.get("supply_chain_recent_events") or []
+    if sc_events:
+        with st.expander(f"Recent supply-chain-tagged headlines ({len(sc_events)}) — "
+                         "unverified news, not a computed input"):
+            for a in sc_events:
+                st.markdown(f"- **{a['title']}** — {a.get('source') or 'unknown source'}")
 with right:
     st.subheader("Crisis probability by cell")
     if "crisis_prob" in df:

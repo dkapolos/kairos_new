@@ -70,7 +70,10 @@ def fetch_quarterly_va(sector: str = "C") -> pd.DataFrame | None:
         return None
     nace = NACE_A10.get(sector, sector)
     try:
-        df = eurostat.get_data_df("namq_10_a10")
+        # explicit timeout: the eurostat package defaults to 120s per call
+        # when none is given, which would let one slow/unresponsive endpoint
+        # stall this fetcher for minutes with no user-visible progress.
+        df = eurostat.get_data_df("namq_10_a10", timeout=20)
     except Exception:  # noqa: BLE001
         return None
     if df is None or df.empty:

@@ -23,6 +23,7 @@ outputs/pilot_kit/
 # Data files (do NOT commit licensed/large data)
 kairos/data/*.xlsx
 kairos/data/*.csv
+kairos/data/*.tsv
 
 # OS / editor
 .DS_Store
@@ -32,3 +33,7 @@ kairos/data/*.csv
 
 # Digital-twin vintages (generated state, per-machine)
 outputs/twin/
+
+# Generated caches (per-machine)
+outputs/fdi_cache/
+outputs/news/

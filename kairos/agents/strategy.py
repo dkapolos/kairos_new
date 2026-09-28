@@ -1,5 +1,7 @@
 """Real Options (Agent 8) and static Game Theory (Agent 9)."""
 from __future__ import annotations
+import os
+import zlib
 import numpy as np
 from itertools import product
 
@@ -46,6 +48,56 @@ def agent_real_options(s: KairosState) -> KairosState:
     s["real_options"] = res
     top = max(res, key=lambda c: res[c]["expand_value"])
     _log(s, f"[Agent 8] Real options priced; highest expand value: {top}")
+    return s
+
+
+# --- Agent 8.5: RL optimal-stopping exercise policy (DQN) ---
+def agent_option_exercise_rl(s: KairosState) -> KairosState:
+    """Loop the trained DQN policy over every country's binomial lattice
+    (same S0/sigma agent_real_options already computed) to get a learned
+    EXERCISE/WAIT/ABANDON decision, instead of only the static expand/abandon
+    values. See rl/option_exercise_env.py — trained against the exact same
+    lattice parameters _binomial_option() uses, so evaluate_option_exercise()
+    can check the learned policy's realized value against that closed-form
+    DP optimum."""
+    from ..core.config import CFG
+    from ..rl.option_exercise_env import OptionExerciseEnv
+    from ..rl.dqn import DQN
+
+    probe = OptionExerciseEnv()
+    algo = DQN(probe.obs_dim, probe.n_actions)
+    path = CFG.out_dir / "dqn_option_exercise_policy.pt"
+    trained = path.exists()
+    if not trained and os.getenv("KAIROS_RL_AUTOTRAIN", "1") == "1":
+        try:
+            from ..rl.train_option_exercise import train_dqn_option_exercise
+            _log(s, "[Agent 8.5] No policy found — auto-training DQN option-exercise "
+                    "policy (one-off)…")
+            train_dqn_option_exercise(
+                episodes=int(os.getenv("KAIROS_RL_AUTOTRAIN_EPISODES_OPTION_EXERCISE", "500")))
+            trained = path.exists()
+        except Exception:  # noqa: BLE001
+            trained = False
+    if trained:
+        algo.load(path)
+
+    fc = s["forecast"]["annual_growth"]
+    by_country = {}
+    for c, opt in s["real_options"].items():
+        S0 = max(0.5, 1 + fc.get(c, 0.0) * 5)
+        seed = zlib.crc32(f"{s['sector']}{s['quarter']}{c}".encode()) % (2 ** 31)
+        env = OptionExerciseEnv(S0=S0, K=1.0, sigma=opt["sigma"], seed=seed)
+        obs = env.reset()
+        realized_value, action_label, done = 0.0, "WAIT", False
+        while not done:
+            act = algo.act(obs, eps=0.0)
+            obs, rew, done, info = env.step(act)
+            realized_value += rew
+            action_label = info["action"]
+        by_country[c] = {"action": action_label, "realized_value": round(realized_value, 4)}
+    s["option_exercise_rl"] = {"trained": trained, "by_country": by_country}
+    _log(s, f"[Agent 8.5] Option-exercise RL policy {'(trained)' if trained else '(UNTRAINED)'} "
+            f"computed for {len(by_country)} countries")
     return s
 
 

@@ -46,15 +46,22 @@ class KairosState(TypedDict, total=False):
     nowcast_macro: dict[str, Any]   # Agent 1.5 (macro-level nowcast, set by agent_nowcasting
                                     # before per-cell adjustment — see note on panel_ts above)
     nowcast: dict[str, Any]         # Agent 1.5
+    data_attention: dict[str, Any]  # Agent 1.6 (RL data-source attention, SAC)
     model_choice: dict[str, Any]    # Agent 2
     forecast: dict[str, Any]        # Agent 3
+    portfolio_rl: dict[str, Any]    # Agent 3.5 (RL portfolio/allocation optimizer, PPO)
     supply_chain: dict[str, Any]    # Agent 4
+    supply_chain_rl: dict[str, Any] # Agent 4.5 (RL supply-chain mitigation policy, SAC)
     transmission: dict[str, Any]    # Agent 5
     real_options: dict[str, Any]    # Agent 8
+    option_exercise_rl: dict[str, Any]  # Agent 8.5 (RL optimal-stopping exercise policy, DQN)
     game_theory: dict[str, Any]     # Agent 9 (static Nash)
     competitive_rl: dict[str, Any]  # Agent 9.5 (MADDPG)
     npv: dict[str, Any]             # Agent 10
     xai: dict[str, Any]             # Agent 7.5/7.6
+    comparative_advantage: dict[str, float] | None  # {country: RCA} for this sector, Agent 7.5/7.6
+    business_demography: dict[str, dict] | None  # {country: {birth/death rate}}, Agent 7.5/7.6
+    explanation_policy: dict[str, Any]  # Agent 7.6 (RL explanation-element selection, DQN)
     critic: dict[str, Any]          # independent LLM review of key agent decisions
 
     # --- final ---

@@ -86,6 +86,73 @@ truncation runs. Vintages built that way are labelled with a quarter they do not
 actually reconstruct. The twin does not paper over this: `provenance.point_in_time`
 is False with an explicit note whenever the cut failed to bind.
 
+**Network diffusion of idiosyncratic shocks.** `simulate()`'s per-country
+`idio_crisis_prob_delta` (a shock confined to one country, e.g. `{"HUN": 0.3}`)
+now also spreads along `cross_country.py`'s significant Granger links between
+countries: a shock aimed at one country nudges the countries it structurally
+leads too, scaled by `diffusion_damping` (default 0.35). `network_diffusion=False`
+reproduces the pre-diffusion behavior exactly. `twin_mc.simulate_batch()`
+inherits this automatically since every scenario is one `simulate()` call.
+
+**Scheduled sync + alerting.** `watch_once()` re-syncs one (sector, quarter)
+and, only when a country newly crosses `ALERT_THRESHOLD` relative to the
+previous vintage (via `diff()`'s own `entered_alert`), appends the event to
+`outputs/twin/alerts_<sector>.jsonl` and best-effort POSTs it to
+`KAIROS_TWIN_ALERT_WEBHOOK` if set. `python -m kairos.core.twin --loop 3600`
+(or `watch_twin.command`, mirroring `refresh_news.command`) drives this on an
+interval; `GET /twin/alerts` reads the persisted log.
+
+**Multi-sector portfolio view.** `portfolio()` is a read-only (never syncs)
+view across every sector's already-stored twin: which sector currently
+carries the most systemic risk, and which countries are on alert in more than
+one sector at the same quarter — a signal no single-sector twin can see on its
+own. Sectors with no stored twin are reported as `sectors_missing`, not an
+error. Exposed as `GET /twin/portfolio`.
+
+**Calibration backtest** (`kairos/core/twin_calibration.py`). Compares every
+stored vintage's `nowcast_growth`/`crisis_prob` against the REAL annual VA_Q
+figure Eurostat eventually publishes for that country/year: `growth_calibration()`
+reports MAE/bias/sign accuracy, `crisis_prob_calibration()` reports a
+reliability curve + Brier score (crisis defined as realized growth below a
+threshold). Honestly reports `usable: False` until a stored vintage has a
+matching realized figure, rather than a 0-row metric. Exposed as
+`GET /twin/calibration`.
+
+## News aggregator (`core/news_aggregator.py`)
+
+Every other live source in this codebase is numeric (Eurostat, ECB, World Bank,
+GDELT *tone* — a single daily number). This adds actual article text: Google
+News RSS (general + site-scoped for institutions whose own RSS blocks
+non-browser clients), the GDELT DOC 2.0 API (article search, not the tone
+timeline), and ECB's press RSS (the one institutional feed confirmed to answer
+a plain `requests.get`). The LLM extracts structured signals per new article
+(sectors, countries, event type, sentiment, one-line summary) via the same
+`llm.json()` machinery the router uses.
+
+It is batch/scheduled, not per-request: `refresh()` makes real network calls
+(plus GDELT's server-side ~1 req/5s rate limit) and one LLM call per new
+article, so it runs periodically (`refresh_news.command`, or
+`python -m kairos.core.news_aggregator --loop 3600`) and persists to
+`outputs/news/articles.jsonl` — content-addressed by a hash of the article URL,
+same dedup philosophy as the twin's vintage log. Chat and nowcasting only ever
+*read* that store:
+
+```
+news_context_text(sector)  -> recent headlines injected into answer.py's
+                               explain() as grounding color (explicitly
+                               labeled "unverified news", never blended with
+                               the anti-hallucination-guarded computed numbers)
+fetch_news_signal(sector)  -> a monthly sentiment Series, an additional
+                               nowcasting._assemble() column — returns None
+                               (same as every other fetcher) until enough
+                               calendar months of refreshes have accumulated
+```
+
+**Known limitation.** A fresh install has zero history — `fetch_news_signal`
+won't feed the nowcast at all until `refresh_news.command` has been running
+for roughly a year of periodic refreshes. `news_context_text` is useful
+immediately (it only needs *some* recent articles, not months of them).
+
 ## Data flow
 `data/loader.py` builds the per sector-country cell table. It reads the real
 EU KLEMS / CPI / ECI / WGI files when present (column-tolerant fuzzy matching),

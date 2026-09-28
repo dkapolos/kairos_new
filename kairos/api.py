@@ -17,6 +17,13 @@ POST /twin/sync             → bring the twin up to date and persist a new vint
 GET  /twin/history          → the sector's vintage log (append-only)
 GET  /twin/diff             → what moved between two stored vintages
 POST /twin/simulate         → counterfactual against the stored twin (non-mutating)
+POST /twin/simulate/batch   → Monte Carlo batch of counterfactuals against the stored twin
+GET  /twin/alerts           → persisted log of newly-crossed alert lines (watch_once/--loop)
+GET  /twin/portfolio        → read-only cross-sector view over stored twins
+GET  /twin/calibration      → backtest of the twin's nowcast_growth/crisis_prob vs. realized VA_Q
+GET  /news/status           → last news-aggregator batch refresh metadata
+POST /news/refresh          → trigger a batch news refresh (async job)
+POST /news/fetch            → on-demand scoped news fetch (sector/country/query), synchronous
 
 The /ask (and /jobs/{id} result) response is plain JSON designed to be rendered directly:
     {
@@ -56,7 +63,7 @@ from slowapi.util import get_remote_address
 
 from .core import jobs
 from .core.router import answer
-from .core.answer import summarize, explain
+from .core.answer import summarize, explain, translate_deterministic_text
 from .core.live_context import set_live
 from .core.llm import get_llm
 from .core.model_context import set_model_override
@@ -214,14 +221,25 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
                      on_progress=on_progress)
     summary = summarize(result)
     text = summary.get("text", "") or ""
-    # optional LLM explanation, skipped for list-style skills (already self-describing)
-    if req.explain and result.get("skill_id") not in (
-        "showcase", "data_sources", "source_diagnostic", "rl_evaluation"
-    ):
+    # List-style skills skip the explain() narrative pass (their text is
+    # already self-describing) — but that text is a deterministic,
+    # English-only f-string, so without a separate step it stayed English
+    # even for a Greek question, purely because of which skill the router
+    # picked. translate_deterministic_text() closes that gap with a
+    # translation-only pass (no added narrative), same "match the
+    # question's language" rule explain() itself follows.
+    _NO_EXPLAIN_SKILLS = ("showcase", "data_sources", "source_diagnostic",
+                         "rl_evaluation", "news", "leading_diagnostic")
+    if req.explain and result.get("skill_id") not in _NO_EXPLAIN_SKILLS:
         try:
             extra = explain(req.question, result, summary)
             if extra:
                 text = text + "\n\n" + extra if text else extra
+        except Exception:  # noqa: BLE001
+            pass
+    elif req.explain and result.get("skill_id") in _NO_EXPLAIN_SKILLS:
+        try:
+            text = translate_deterministic_text(req.question, text)
         except Exception:  # noqa: BLE001
             pass
     routed = result.get("rationale") or result.get("skill_id", "")
@@ -280,6 +298,48 @@ class TwinSimulateRequest(BaseModel):
                              description="shift institutional quality (CPI points)")
     countries: list[str] | None = Field(
         None, description="restrict structural shocks to these ISO3 codes")
+    idio_crisis_prob_delta: dict[str, float] | None = Field(
+        None, description="per-country idiosyncratic crisis-prob shock, e.g. "
+                          '{"HUN": 0.3} for a political crisis confined to Hungary')
+    network_diffusion: bool = Field(
+        True, description="spread idio_crisis_prob_delta along significant Granger "
+                          "links between countries (cross_country.py), instead of "
+                          "keeping it confined to exactly the countries named")
+    diffusion_damping: float = Field(
+        0.35, ge=0.0, le=1.0,
+        description="max fraction of an idiosyncratic shock a Granger-linked "
+                    "neighbour absorbs, even for a p-value -> 0 link")
+
+
+class TwinSimulateBatchRequest(TwinSimulateRequest):
+    """Same shock fields as TwinSimulateRequest, reinterpreted as the MEAN of
+    a per-scenario Normal distribution — each of the n_scenarios draws its
+    own shock from Normal(mean, sd), clipped to the same valid ranges.
+
+    The inherited `idio_crisis_prob_delta` (a FIXED per-country shock) is
+    ignored here — batch scenarios sample their own idiosyncratic hits from
+    idio_prob/idio_crisis_prob_delta_mean/_sd below instead. `network_diffusion`
+    and `diffusion_damping` DO still apply, to whichever idiosyncratic shock
+    each scenario draws."""
+    n_scenarios: int = Field(300, ge=10, le=2000,
+                             description="number of Monte Carlo scenarios")
+    crisis_prob_delta_sd: float = Field(0.1, ge=0.0, le=1.0,
+                                        description="std dev of the crisis-prob shock")
+    concentration_delta_sd: float = Field(0.0, ge=0.0, le=1.0,
+                                          description="std dev of the concentration shock")
+    cpi_delta_sd: float = Field(0.0, ge=0.0, le=100.0,
+                                description="std dev of the CPI shock")
+    idio_prob: float = Field(
+        0.0, ge=0.0, le=1.0,
+        description="probability that a GIVEN country gets an extra, independent "
+                    "idiosyncratic shock in a GIVEN scenario (default 0: off) — "
+                    "models an asymmetric event (e.g. one country's political "
+                    "crisis) on top of the shared systemic shock every scenario "
+                    "already applies to every country alike")
+    idio_crisis_prob_delta_mean: float = Field(
+        0.25, ge=-1.0, le=1.0, description="mean size of the idiosyncratic shock when it fires")
+    idio_crisis_prob_delta_sd: float = Field(
+        0.1, ge=0.0, le=1.0, description="std dev of the idiosyncratic shock when it fires")
 
 
 def _load_twin_or_404(sector: str, quarter: str | None):
@@ -358,12 +418,155 @@ def twin_simulate(request: Request, req: TwinSimulateRequest,
     _validate_sector_code(req.sector)
     t = _load_twin_or_404(req.sector, req.quarter)
     countries = [c.strip().upper() for c in req.countries] if req.countries else None
+    idio = ({c.strip().upper(): v for c, v in req.idio_crisis_prob_delta.items()}
+            if req.idio_crisis_prob_delta else None)
     r = TW.simulate(t, crisis_prob_delta=req.crisis_prob_delta,
                     concentration_delta=req.concentration_delta,
-                    cpi_delta=req.cpi_delta, countries=countries)
+                    cpi_delta=req.cpi_delta, countries=countries,
+                    idio_crisis_prob_delta=idio,
+                    network_diffusion=req.network_diffusion,
+                    diffusion_damping=req.diffusion_damping)
     if "error" in r:
         raise HTTPException(status_code=422, detail=r["error"])
     return r
+
+
+@app.post("/twin/simulate/batch")
+@limiter.limit(_TWIN_RATE_LIMIT)
+def twin_simulate_batch(request: Request, req: TwinSimulateBatchRequest,
+                        _auth: None = Depends(require_api_key)) -> dict[str, Any]:
+    """Monte Carlo batch of counterfactuals against the stored twin: each of
+    n_scenarios samples its own shock from Normal(mean, sd) and its own
+    structural-noise draw, and the response summarizes the resulting
+    distribution per cell (95% band) rather than a single point estimate.
+    Synchronous like /twin/simulate — each scenario is one project_cells()
+    pass over an already-synced twin (no live fetch), 2-3 orders of
+    magnitude cheaper than /twin/sync, so even the 2000-scenario cap
+    completes well under a second."""
+    from .core import twin as TW
+    from .core import twin_mc as TWMC
+    _validate_sector_code(req.sector)
+    t = _load_twin_or_404(req.sector, req.quarter)
+    countries = [c.strip().upper() for c in req.countries] if req.countries else None
+    r = TWMC.simulate_batch(
+        t, n_scenarios=req.n_scenarios,
+        crisis_prob_delta_mean=req.crisis_prob_delta, crisis_prob_delta_sd=req.crisis_prob_delta_sd,
+        concentration_delta_mean=req.concentration_delta,
+        concentration_delta_sd=req.concentration_delta_sd,
+        cpi_delta_mean=req.cpi_delta, cpi_delta_sd=req.cpi_delta_sd,
+        idio_prob=req.idio_prob,
+        idio_crisis_prob_delta_mean=req.idio_crisis_prob_delta_mean,
+        idio_crisis_prob_delta_sd=req.idio_crisis_prob_delta_sd,
+        countries=countries,
+        network_diffusion=req.network_diffusion, diffusion_damping=req.diffusion_damping)
+    if "error" in r:
+        raise HTTPException(status_code=422, detail=r["error"])
+    return r
+
+
+@app.get("/twin/alerts")
+@limiter.limit(_TWIN_RATE_LIMIT)
+def twin_alerts(request: Request, sector: str = "M",
+                limit: int | None = None) -> dict[str, Any]:
+    """Persisted log of newly-crossed alert lines for a sector — each entry
+    is one watch_once() tick (see the `--loop`/watch_twin.command CLI in
+    twin.py) that found a country newly entering alert since the previous
+    vintage. Empty (not 404) when nothing has fired yet."""
+    from .core import twin as TW
+    _validate_sector_code(sector)
+    return {"sector": sector, "alerts": TW.alerts(sector, limit)}
+
+
+@app.get("/twin/portfolio")
+@limiter.limit(_TWIN_RATE_LIMIT)
+def twin_portfolio(request: Request, sectors: str | None = None,
+                   quarter: str | None = None) -> dict[str, Any]:
+    """Read-only cross-sector view over whatever twins are already stored:
+    which sector currently carries the most systemic risk, and which
+    countries are on alert in more than one sector at once. Never syncs —
+    POST /twin/sync per sector first for a fresh vintage.
+    `sectors`: comma-separated NACE letters, default all known sectors."""
+    from .core import twin as TW
+    sector_list = None
+    if sectors:
+        sector_list = [s.strip().upper() for s in sectors.split(",") if s.strip()]
+        for s in sector_list:
+            _validate_sector_code(s)
+    return TW.portfolio(sector_list, quarter)
+
+
+@app.get("/twin/calibration")
+@limiter.limit(_TWIN_RATE_LIMIT)
+def twin_calibration(request: Request, sector: str = "M") -> dict[str, Any]:
+    """Backtest of this sector's stored twin vintages against realized annual
+    VA_Q figures: growth-prediction error (MAE/bias/sign accuracy) and a
+    crisis_prob reliability curve. Honestly reports usable=False per section
+    until a stored vintage has a matching realized figure — see
+    twin_calibration.py."""
+    from .core import twin_calibration as TWC
+    _validate_sector_code(sector)
+    return {"sector": sector,
+            "growth": TWC.growth_calibration(sector),
+            "crisis_prob": TWC.crisis_prob_calibration(sector)}
+
+
+# --------------------------------------------------------------------------
+# News aggregator (kairos/core/news_aggregator.py) — a persisted store, not a
+# per-request live fetch. /news/refresh triggers the batch job (real network
+# calls + LLM extraction, can take a while) as a background job, same as
+# /ask/async; /news/status reads the last refresh's metadata without
+# triggering a new one.
+# --------------------------------------------------------------------------
+class NewsRefreshRequest(BaseModel):
+    sectors: list[str] | None = Field(
+        None, description="NACE letters to refresh news for; default a curated subset")
+
+
+@app.get("/news/status")
+def news_status() -> dict[str, Any]:
+    from .core.news_aggregator import refresh_state
+    return refresh_state() or {"last_refresh": None}
+
+
+@app.post("/news/refresh", status_code=202)
+@limiter.limit(_TWIN_RATE_LIMIT)
+def news_refresh(request: Request, req: NewsRefreshRequest,
+                 _auth: None = Depends(require_api_key)) -> dict[str, Any]:
+    """Kick off a batch news refresh in the background — real RSS/GDELT
+    fetches plus one LLM extraction call per new article, so this can take
+    tens of seconds to a few minutes. Poll GET /jobs/{job_id} or just read
+    GET /news/status once it settles."""
+    from .core.news_aggregator import refresh
+    job_id = jobs.create_job()
+    jobs.submit(job_id, lambda: refresh(sectors=req.sectors))
+    return {"job_id": job_id}
+
+
+class NewsFetchRequest(BaseModel):
+    sector: str | None = Field(None, description="NACE sector to scope the query to")
+    country: str | None = Field(None, description="ISO3 country code to scope the query to")
+    query: str | None = Field(None, description="free-text query; overrides sector/country")
+    max_records: int = Field(10, ge=1, le=30, description="max articles to fetch")
+
+
+@app.post("/news/fetch")
+@limiter.limit(_TWIN_RATE_LIMIT)
+def news_fetch(request: Request, req: NewsFetchRequest,
+               _auth: None = Depends(require_api_key)) -> dict[str, Any]:
+    """On-demand, synchronous news fetch scoped to one sector/country/query —
+    unlike /news/refresh (a full batch sweep run as a background job), this is
+    ONE Google News RSS call plus LLM extraction of just the new articles, so
+    it stays fast enough to call inline (same reasoning /twin/sync gives: one
+    bounded pass, not a chain of analyses). Persists into the same store
+    /news/refresh uses, so a later read (here, /ask, or the chat 'news' skill)
+    sees these articles too. This is what /ask's router calls internally when
+    a news question explicitly asks for it 'now'/'live' — see router.py's
+    _LIVE_FETCH_WORDS."""
+    from .core.news_aggregator import fetch_now
+    if req.sector:
+        _validate_sector_code(req.sector)
+    return fetch_now(sector=req.sector, country=req.country, query=req.query,
+                     max_records=req.max_records)
 
 
 @app.post("/ask")

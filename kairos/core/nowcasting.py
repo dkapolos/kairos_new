@@ -65,7 +65,7 @@ SOURCE_LABELS = {
     "unemployment_inv": "Unemployment", "retail": "RetailTrade",
     "credit_spread_inv": "CreditSpread", "epu_inv": "PolicyUncertainty",
     "ciss_inv": "ECB_CISS", "imf_gdp_growth": "IMF_WEO",
-    "equity_vol_inv": "YahooVolatility",
+    "equity_vol_inv": "YahooVolatility", "news_sentiment": "NewsAggregator",
 }
 
 
@@ -109,6 +109,11 @@ def fetch_eurostat_sector(sector: str = "M", geo: str = "EU27_2020") -> pd.Serie
     df = None
     for code in candidates:
         try:
+            # NOTE: eurostat==1.1.1's get_data()/get_data_df() only accept
+            # filter_pars/verbose/reverse_time kwargs — a `timeout` kwarg
+            # (this used to pass one) raises AssertionError, silently caught
+            # below, so this fetcher returned None on every call. No timeout
+            # kwarg exists in this package version; none is passed.
             df = eurostat.get_data_df(code)
             if df is not None and not df.empty:
                 break
@@ -157,7 +162,7 @@ def fetch_eurostat_monthly(indicator: str = "EI_BSIN_M_R2",
     Requires the `eurostat` package; returns None if unavailable/offline."""
     try:
         import eurostat
-        df = eurostat.get_data_df(indicator)
+        df = eurostat.get_data_df(indicator)  # see fetch_eurostat_sector's comment
         # eurostat frames are wide (time columns). Best-effort melt + filter.
         geo_col = next((c for c in df.columns if "geo" in str(c).lower()), None)
         if geo_col is not None:
@@ -195,7 +200,7 @@ def fetch_unemployment(geo: str = "EU27_2020") -> pd.Series | None:
     A true high-frequency crisis signal: rises sharply in downturns."""
     try:
         import eurostat
-        df = eurostat.get_data_df("UNE_RT_M")
+        df = eurostat.get_data_df("UNE_RT_M")  # see fetch_eurostat_sector's comment
     except Exception:  # noqa: BLE001
         return None
     if df is None or df.empty:
@@ -234,7 +239,7 @@ def fetch_retail_trade(geo: str = "EU27_2020") -> pd.Series | None:
     demand signal. Higher = healthier (already activity-aligned)."""
     try:
         import eurostat
-        df = eurostat.get_data_df("STS_TRTU_M")
+        df = eurostat.get_data_df("STS_TRTU_M")  # see fetch_eurostat_sector's comment
     except Exception:  # noqa: BLE001
         return None
     if df is None or df.empty:
@@ -522,6 +527,16 @@ def _assemble(live: bool, sector: str = "M",
             vol = fetch_yahoo_volatility()
             if vol is not None:
                 cols["equity_vol_inv"] = vol; sources_used.append("YahooVolatility")
+            # Reads the persisted article store built by news_aggregator.py's
+            # batch refresh() — never a live network call itself, so this is
+            # cheap even though it's inside the same try as the live fetches
+            # above. Returns None (silently skipped) until enough calendar
+            # months of periodic refreshes have accumulated; see
+            # fetch_news_signal()'s docstring for why.
+            from .news_aggregator import fetch_news_signal
+            ns = fetch_news_signal(sector)
+            if ns is not None:
+                cols["news_sentiment"] = ns; sources_used.append("NewsAggregator")
         except Exception:  # noqa: BLE001
             pass
     if not cols:
@@ -533,7 +548,7 @@ def _assemble(live: bool, sector: str = "M",
     #   1) resample every source to monthly,
     #   2) keep only sources with enough of their own history (>= 12 months),
     #   3) build the panel on their UNION, light-fill short gaps,
-    #   4) trim to rows where at least the primary (Eurostat 'activity') is present.
+    #   4) trim to rows where every ANCHOR column (see below) is present.
     # An Eurostat-only signal is far better than synthetic, so we prefer it.
     aligned = {}
     for name, s in cols.items():
@@ -543,7 +558,16 @@ def _assemble(live: bool, sector: str = "M",
             s = s[~s.index.isna()]
             s = s.resample("ME").mean().dropna()
             if as_of is not None:
-                s = s[s.index <= as_of]
+                # min(as_of, now): as_of alone is the right cut for a PAST
+                # quarter, but for a FUTURE one it would let a source whose
+                # index date is the FORECASTED PERIOD rather than a real
+                # observation date (fetch_imf_gdp_growth's own forward-
+                # looking WEO projections, e.g. an entry dated "2027-01-01"
+                # that IMF published today, not something observed in 2027)
+                # leak through as if it were known data "as of" that future
+                # date. Nothing genuinely observed can postdate real "now"
+                # regardless of what quarter was requested.
+                s = s[s.index <= min(as_of, pd.Timestamp.now())]
         except Exception:  # noqa: BLE001
             pass
         if len(s) >= 12:                       # source must have its own history
@@ -555,15 +579,73 @@ def _assemble(live: bool, sector: str = "M",
     df = pd.concat(aligned, axis=1).sort_index()
     # light-fill short gaps so short auxiliary series don't punch holes
     df = df.ffill(limit=3).bfill(limit=3)
-    # anchor on the primary activity series if present, else require >=1 column
-    anchor = "activity" if "activity" in df.columns else None
-    if anchor:
-        df = df[df[anchor].notna()]
     df = df.dropna(how="all")
-    # keep only columns that are still mostly populated over the anchored window
-    keep = [c for c in df.columns if df[c].notna().mean() >= 0.6]
-    df = df[keep].dropna()
-    if len(df) < 12 or df.shape[1] == 0:
+
+    # Coverage must be measured against each column's OWN span (its first-to-
+    # last real value), not the full union range: a genuinely complete but
+    # recent source (e.g. Google Trends, live only since ~2021, or a sector's
+    # Eurostat series that only starts ~2015) used to be checked against a
+    # union stretching back to the 1980s and was silently dropped even with
+    # zero real gaps within its own life. Verified live: this was the reason
+    # _assemble() only ever kept 3 of up to 9 successfully-fetched sources.
+    def _own_span_coverage(c: str) -> float:
+        col = df[c]
+        fv, lv = col.first_valid_index(), col.last_valid_index()
+        if fv is None or lv is None:
+            return 0.0
+        span = col.loc[fv:lv]
+        return float(span.notna().mean()) if len(span) else 0.0
+
+    keep = [c for c in df.columns if _own_span_coverage(c) >= 0.6]
+    if not keep:
+        syn = _synthetic_hf()
+        return syn, (sources_used + ["synthetic(insufficient-overlap)"])
+    df = df[keep]
+
+    # ANCHOR columns are the ones whose own history starts early enough to
+    # cover the earliest known crisis (2008-09, needs data from >=12 months
+    # prior, plus buffer for z-score stability) — only THEY gate the panel's
+    # row range via a strict dropna(). Without this split, a short-but-real
+    # recent source (sector 'activity' for services often only starts
+    # ~2015; Yahoo vol ~2016) would force the WHOLE panel to truncate to its
+    # own start via a row-wise dropna() over ALL columns — silently deleting
+    # 2008 (and sometimes 2020) from every consumer of this panel (nowcast,
+    # backtest_lead_time, every RL agent that reads _assemble). That is
+    # worse than not adding the short source at all.
+    # 1995-01: comfortably after yield_curve/EPU/CISS's own starts (1994/1987/
+    # 1980) but before unemployment's (2000) and credit_spread's (2004) —
+    # those two stay auxiliary (mean-imputed pre-start) rather than anchors,
+    # so they add real signal from their own start onward WITHOUT dragging
+    # the anchor intersection's start date later than it needs to be. Picking
+    # this cutoff too late (originally 2006-01, before credit_spread's 2004
+    # start) shrank the anchor intersection from 1994 to 2004 — 10 years of
+    # otherwise-available calm history lost for one moderately-early source;
+    # verified live this changed the 2008 GFC lead time (11mo -> 5mo) for the
+    # worse, which is why the cutoff sits before ALL but the longest sources.
+    ANCHOR_CUTOFF = pd.Timestamp("1995-01-01")
+    anchor_cols = [c for c in keep if df[c].first_valid_index() is not None
+                  and df[c].first_valid_index() <= ANCHOR_CUTOFF]
+    aux_cols = [c for c in keep if c not in anchor_cols]
+
+    if anchor_cols:
+        df = df[df[anchor_cols].notna().all(axis=1)]
+    else:
+        # no source goes back far enough to anchor on — fall back to the
+        # previous, stricter behavior (every kept column must be present).
+        df = df.dropna(subset=keep)
+    if len(df) < 12:
+        syn = _synthetic_hf()
+        return syn, (sources_used + ["synthetic(insufficient-overlap)"])
+
+    # Auxiliary (short-history) columns keep their real values where known;
+    # months before they existed (or occasional remaining gaps) are filled
+    # with that column's OWN mean over its real values — neutral in raw
+    # units, and exactly 0 after every consumer's own z-scoring downstream,
+    # i.e. "no information" for that month rather than a fabricated trend.
+    for c in aux_cols:
+        df[c] = df[c].fillna(df[c].mean())
+
+    if df.shape[1] == 0:
         syn = _synthetic_hf()
         return syn, (sources_used + ["synthetic(insufficient-overlap)"])
     # report exactly the sources whose column survived into the final panel

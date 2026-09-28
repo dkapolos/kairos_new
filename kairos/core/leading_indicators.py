@@ -33,7 +33,13 @@ def fetch_eurostat_esi(geo: str = "EU27_2020") -> pd.Series | None:
         return None
     for code in ("EI_BSSI_M_R2", "ei_bssi_m_r2"):
         try:
-            df = eurostat.get_data_df(code)
+            # The eurostat package defaults to a 120s timeout per HTTP call
+            # when none is given; with 2 candidate codes tried sequentially,
+            # an unresponsive (not just erroring) Eurostat endpoint could
+            # otherwise stall this one fetcher for minutes. 20s matches the
+            # explicit timeout every raw requests.get() call in this codebase
+            # already uses (see nowcasting.py).
+            df = eurostat.get_data_df(code, timeout=20)
             if df is None or df.empty:
                 continue
 

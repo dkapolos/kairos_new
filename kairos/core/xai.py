@@ -37,7 +37,27 @@ def _build_matrix(panel, nowcast, supply_chain, forecast, npv) -> pd.DataFrame:
     return pd.DataFrame(rows).set_index("country")
 
 
-def explain(panel, nowcast, supply_chain, forecast, npv) -> dict:
+def _zscore(s: pd.Series) -> pd.Series:
+    std = s.std(ddof=0)
+    return (s - s.mean()) / std if std > 1e-9 else pd.Series(0.0, index=s.index)
+
+
+# How much a country's sector specialization (RCA) can move the WINNER versus
+# raw NPV. 0.5 means a country roughly 1 SD more specialized than its peers
+# can overturn an NPV gap of up to ~1 SD — enough to flip close calls (which
+# is the actual problem: NPV alone always favours the same large economy)
+# without letting RCA override a genuinely lopsided NPV difference on its own.
+RCA_RANKING_WEIGHT = 0.5
+
+
+def explain(panel, nowcast, supply_chain, forecast, npv, comparative_advantage=None) -> dict:
+    """`comparative_advantage`: optional {country: RCA} from
+    comparative_advantage.rca_by_country() for this state's sector. Blended
+    into WHICH cell is picked as top_cell (a z-scored, weighted sum with
+    NPV — see RCA_RANKING_WEIGHT) so the pick reflects sector-specific
+    specialization, not only macro NPV — without touching FEATURES/the
+    surrogate model, whose fixed shape a trained RL policy depends on
+    (rl/explanation_env.py's N_FEATURES)."""
     df = _build_matrix(panel, nowcast, supply_chain, forecast, npv)
     X, y = df[FEATURES].to_numpy(), df["target"].to_numpy()
 
@@ -69,7 +89,14 @@ def explain(panel, nowcast, supply_chain, forecast, npv) -> dict:
     except Exception:  # noqa: BLE001
         pass
 
-    top_cell = df["target"].idxmax()
+    ranking_score = _zscore(df["target"])
+    rca_used = False
+    if comparative_advantage:
+        rca = df.index.to_series().map(lambda c: comparative_advantage.get(c))
+        if rca.notna().sum() >= 2:  # need >=2 real values for a meaningful z-score
+            ranking_score = ranking_score + RCA_RANKING_WEIGHT * _zscore(rca.fillna(rca.mean()))
+            rca_used = True
+    top_cell = ranking_score.idxmax()
     xi = df.loc[top_cell, FEATURES].to_numpy().reshape(1, -1)
 
     # --- attribution: SHAP if installed, else permutation importance ---
@@ -138,4 +165,6 @@ def explain(panel, nowcast, supply_chain, forecast, npv) -> dict:
         "attribution": attribution,
         "top_drivers": [k for k, _ in ranked[:3]],
         "counterfactual": counterfactual,
+        "comparative_advantage_used": rca_used,
+        "comparative_advantage": (comparative_advantage or {}).get(top_cell),
     }

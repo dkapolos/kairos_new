@@ -36,6 +36,16 @@ class Config:
     ollama_model: str = os.getenv("KAIROS_OLLAMA_MODEL", "qwen3.5:35b-a3b")
     ollama_host: str = os.getenv("KAIROS_OLLAMA_HOST", "http://localhost:11434")
     no_llm: bool = _bool(os.getenv("KAIROS_NO_LLM"), False)
+    # The default model is a REASONING model: left to its own default, it
+    # emits a <think>...</think> block before every answer, even a one-line
+    # JSON classification — llm.py's json() docstring documents 200s+ per
+    # call observed from this. Most call sites (router classification, chat
+    # explanations, critics) leave `think` unset (None = model default) on
+    # purpose, trading latency for quality — see each call site's own
+    # reasoning. KAIROS_LLM_FAST=1 is a blanket override for anyone who wants
+    # every call fast instead (a slower machine, a live demo): it forces
+    # think=False wherever a caller didn't explicitly pass think= itself.
+    fast_llm: bool = _bool(os.getenv("KAIROS_LLM_FAST"), False)
     device_pref: str = os.getenv("KAIROS_DEVICE", "auto")
     data_dir: Path = _resolve_dir(os.getenv("KAIROS_DATA_DIR", "kairos/data"))
     out_dir: Path = _resolve_dir(os.getenv("KAIROS_OUT_DIR", "outputs"))

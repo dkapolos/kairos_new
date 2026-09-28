@@ -6,6 +6,9 @@ key and append a human-readable line to state['log']. Where an LLM adds value
 a deterministic fallback so the graph runs without the LLM.
 """
 from __future__ import annotations
+import os
+import zlib
+import numpy as np
 
 from ..core.state import KairosState
 from ..core.llm import get_llm
@@ -81,6 +84,69 @@ def agent_nowcasting(s: KairosState) -> KairosState:
     return s
 
 
+# --- Agent 1.6: RL data-source attention (SAC) ---
+def agent_data_attention_rl(s: KairosState) -> KairosState:
+    """Learn a per-month attention distribution over nowcasting.py's leading-
+    indicator sources, rewarded for a composite that rises before known
+    crises and stays flat in calm months — see rl/attention_env.py. Rolled
+    out deterministically over the MOST RECENT window (not a random training
+    slice) so the reported weights reflect current conditions.
+
+    Conditioned on the SAME live/offline mode as the rest of this request
+    (get_live(), matching agent_nowcasting) rather than always training
+    offline: AttentionEnv's offline mode is a tiny synthetic fallback (one
+    embedded COVID-shaped dip, 2-3 of 12 sources ever present — see its
+    docstring), not real history, so a policy trained on it has never
+    actually seen most of the sources or two of the three named crises. A
+    live-trained policy sees real distributions the offline one never did,
+    so the two get SEPARATE checkpoint files rather than silently
+    overwriting/mismatching each other."""
+    from ..core.config import CFG
+    from ..core.live_context import get_live
+    from ..rl.attention_env import AttentionEnv, SOURCES
+    from ..rl.sac import SAC
+
+    live = get_live()
+    env = AttentionEnv(sector=s["sector"], live=live)
+    algo = SAC(env.obs_dim, env.act_dim)
+    path = CFG.out_dir / ("sac_data_attention_policy_live.pt" if live
+                          else "sac_data_attention_policy.pt")
+    trained = path.exists()
+    if not trained and os.getenv("KAIROS_RL_AUTOTRAIN", "1") == "1":
+        try:
+            from ..rl.train_attention import train_sac_attention
+            _log(s, f"[Agent 1.6] No policy found — auto-training SAC data-attention "
+                    f"(live={live}, one-off)…")
+            train_sac_attention(
+                episodes=int(os.getenv("KAIROS_RL_AUTOTRAIN_EPISODES_DATA_ATTENTION", "300")),
+                sector=s["sector"], live=live)
+            trained = path.exists()
+        except Exception:  # noqa: BLE001
+            trained = False
+    if trained:
+        algo.load(path)
+
+    obs = env.reset(start=max(0, env.n_months - env.max_steps))
+    final_weights = np.zeros(env.act_dim)
+    composite_latest = 0.0
+    done = False
+    while not done:
+        act = algo.act(obs, deterministic=True)
+        obs, _rew, done, info = env.step(act)
+        final_weights = info["weights"]
+        composite_latest = info["composite_z"]
+    source_weights = {src: round(float(w), 4) for src, w in zip(SOURCES, final_weights)}
+
+    s["data_attention"] = {
+        "trained": trained,
+        "source_weights": source_weights,
+        "composite_z_latest": round(float(composite_latest), 3),
+    }
+    _log(s, f"[Agent 1.6] Data-attention {'(trained)' if trained else '(UNTRAINED)'} "
+            f"top source: {max(source_weights, key=source_weights.get)}")
+    return s
+
+
 # --- Agent 2: AI model selection (LLM-assisted) ---
 def agent_model_selection(s: KairosState) -> KairosState:
     llm = get_llm()
@@ -130,13 +196,64 @@ def agent_forecast(s: KairosState) -> KairosState:
 # --- Agent 4: Supply-chain intelligence (real HHI + bullwhip cascade) ---
 def agent_supply_chain(s: KairosState) -> KairosState:
     from ..core.supply_chain import supply_chain_analysis
-    sc = supply_chain_analysis(s["panel"], s["nowcast"])
+    sc = supply_chain_analysis(s["panel"], s["nowcast"], sector=s["sector"])
     s["supply_chain"] = {
         "by_country": sc["by_country"],
         "risk_score": {c: v["risk_score"] for c, v in sc["by_country"].items()},
         "bottlenecks": sc["bottlenecks"],
+        "recent_events": sc["recent_events"],
     }
     _log(s, f"[Agent 4] Supply-chain bottlenecks (HHI+bullwhip): {sc['bottlenecks']}")
+    return s
+
+
+# --- Agent 4.5: RL supply-chain mitigation policy (SAC) ---
+def agent_supply_chain_rl(s: KairosState) -> KairosState:
+    """Loop the trained per-cell SAC mitigation policy over every country in
+    the panel — same 'per-cell loop around a trained single-entity policy'
+    pattern agent_real_options/agent_npv use for their own math. crisis_bias
+    conditions on the real nowcast, same mapping agent_competitive_rl uses."""
+    from ..core.config import CFG
+    from ..rl.supply_chain_env import SupplyChainPolicyEnv
+    from ..rl.sac import SAC
+
+    probe_env = SupplyChainPolicyEnv()
+    algo = SAC(probe_env.obs_dim, probe_env.act_dim)
+    path = CFG.out_dir / "sac_supply_chain_policy.pt"
+    trained = path.exists()
+    if not trained and os.getenv("KAIROS_RL_AUTOTRAIN", "1") == "1":
+        try:
+            from ..rl.train_supply_chain import train_sac_supply_chain
+            _log(s, "[Agent 4.5] No policy found — auto-training SAC supply-chain policy "
+                    "(one-off)…")
+            train_sac_supply_chain(
+                episodes=int(os.getenv("KAIROS_RL_AUTOTRAIN_EPISODES_SUPPLY_CHAIN", "300")))
+            trained = path.exists()
+        except Exception:  # noqa: BLE001
+            trained = False
+    if trained:
+        algo.load(path)
+
+    macro_cp = float((s.get("nowcast") or {}).get("macro_crisis_prob", 0.3))
+    crisis_bias = float(np.clip(2 * (macro_cp - 0.3), -0.3, 0.3))
+    by_country = {}
+    for _, row in s["panel"].iterrows():
+        c, voc, cpi = row["country"], row["voc"], float(row["CPI"])
+        seed = zlib.crc32(f"{s['sector']}{s['quarter']}{c}".encode()) % (2 ** 31)
+        env = SupplyChainPolicyEnv(voc=voc, seed=seed, crisis_bias=crisis_bias, cpi=cpi)
+        obs = env.reset()
+        act = algo.act(obs, deterministic=True)
+        _obs2, _rew, _done, info = env.step(act)
+        stance = ("DIVERSIFY" if info["diversify"] > 0.6 else
+                  "BUFFER" if info["buffer"] > 0.6 else
+                  "ACCEPT_RISK" if info["accept_risk"] > 0.6 else "BALANCED")
+        by_country[c] = {"diversify": round(float(info["diversify"]), 3),
+                         "buffer": round(float(info["buffer"]), 3),
+                         "accept_risk": round(float(info["accept_risk"]), 3),
+                         "recommended_stance": stance}
+    s["supply_chain_rl"] = {"trained": trained, "by_country": by_country}
+    _log(s, f"[Agent 4.5] Supply-chain RL policy {'(trained)' if trained else '(UNTRAINED)'} "
+            f"computed for {len(by_country)} countries")
     return s
 
 

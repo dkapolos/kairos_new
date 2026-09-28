@@ -32,7 +32,18 @@ from .config import CFG
 warnings.filterwarnings("ignore")
 
 VOC_CLASSES = ["CME", "MME", "DME"]
-FEATURES = ["growth", "emp_growth", "gfcf_growth", "crisis"]  # + VOC one-hot
+# fdi_flow_norm/fdi_available: OECD net FDI inflow for this sector, per-country
+# z-scored (comparable in scale to the diff-based growth features above,
+# without needing a currency/GDP conversion — see _country_features) plus a
+# binary "was real data available this year" flag, since OECD's BMD4 series
+# only starts ~2013 (KAIROS's own panel starts 1995) — zero-filling without
+# the flag would silently tell the model "FDI was exactly at its mean" for
+# every pre-2013 year instead of "unknown".
+FEATURES = ["growth", "emp_growth", "gfcf_growth", "crisis", "fdi_flow_norm", "fdi_available"]
+
+
+def _fdi_enabled() -> bool:
+    return os.getenv("KAIROS_LSTM_USE_FDI", "1") == "1"
 
 
 def _safe_log(x):
@@ -61,7 +72,28 @@ def _config_hash(lookback: int, horizon: int, hidden: int) -> str:
     return hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:12]
 
 
-def _country_features(sub: pd.DataFrame, lookback: int, horizon: int):
+def _fdi_columns(years: np.ndarray, fdi_series: pd.Series | None) -> tuple[np.ndarray, np.ndarray]:
+    """(fdi_flow_norm, fdi_available) aligned to `years`. Normalizes within
+    this one country's own available FDI history (a per-series z-score, not
+    a global one) so the feature sits on roughly the same N(0,1)-ish scale
+    as the diff-based growth features without a currency/GDP conversion —
+    Germany's absolute FDI values are ~100x Greece's, but each country's OWN
+    deviation-from-its-own-mean is comparable. See FEATURES comment."""
+    if fdi_series is None or fdi_series.empty:
+        z = np.zeros(len(years))
+        return z, z.copy()
+    vals = fdi_series.reindex(years)
+    avail = vals.notna().to_numpy().astype(np.float32)
+    if vals.notna().sum() >= 2:
+        mu, sigma = vals.mean(), vals.std()
+        norm = (((vals - mu) / sigma) if sigma > 1e-9 else vals * 0.0).fillna(0.0).to_numpy()
+    else:
+        norm = np.zeros(len(years))
+    return norm.astype(np.float32), avail
+
+
+def _country_features(sub: pd.DataFrame, lookback: int, horizon: int,
+                      fdi_series: pd.Series | None = None):
     """Per-country chronological feature matrix + the growth target series, or
     None if the series is too short to build even one window."""
     va = sub["VA_Q"].to_numpy()
@@ -74,9 +106,11 @@ def _country_features(sub: pd.DataFrame, lookback: int, horizon: int):
     emp_g = np.diff(_safe_log(emp))
     gfcf_g = np.diff(_safe_log(gfcf))
     crisis_t = crisis[1:]
+    years_t = sub["year"].to_numpy()[1:]
+    fdi_norm, fdi_avail = _fdi_columns(years_t, fdi_series)
     voc = sub["voc"].iloc[0] if "voc" in sub.columns else "MME"
     onehot = np.array([1.0 if voc == k else 0.0 for k in VOC_CLASSES])
-    feats = np.column_stack([growth, emp_g, gfcf_g, crisis_t,
+    feats = np.column_stack([growth, emp_g, gfcf_g, crisis_t, fdi_norm, fdi_avail,
                              np.tile(onehot, (len(growth), 1))])
     return feats, growth
 
@@ -90,16 +124,41 @@ def _make_windows(features: np.ndarray, target_growth: np.ndarray,
     return X, y
 
 
+def _fetch_all_fdi(countries: list[str], sector: str | None) -> dict[str, pd.Series]:
+    """Best-effort {country: FDI series}, one OECD fetch per country (each
+    itself cached to disk — see fdi.py). Wrapped at this level too: if the
+    fdi module/its `requests` dependency is entirely unavailable, every
+    country just gets no FDI signal (fdi_available=0 throughout) rather than
+    losing the LSTM forecaster altogether."""
+    if not sector or not _fdi_enabled():
+        return {}
+    try:
+        from .fdi import fetch_fdi_flow_series
+    except Exception:  # noqa: BLE001
+        return {}
+    out = {}
+    for c in countries:
+        try:
+            s = fetch_fdi_flow_series(c, sector)
+        except Exception:  # noqa: BLE001
+            s = None
+        if s is not None and not s.empty:
+            out[c] = s
+    return out
+
+
 def _build_dataset(panel_ts: pd.DataFrame, lookback: int, horizon: int,
-                   val_frac: float = 0.2):
+                   val_frac: float = 0.2, sector: str | None = None):
     """Pool windows across countries into train/val sets, split TEMPORALLY per
     country (last val_frac of each country's own windows held out, not a
     random shuffle) so validation never leaks future information into
     training. Also returns each country's most recent window for inference."""
+    fdi_by_country = _fetch_all_fdi(sorted(panel_ts["country"].unique()), sector)
     train_X, train_y, val_X, val_y = [], [], [], []
     last_windows = {}
     for c, sub in panel_ts.sort_values("year").groupby("country"):
-        r = _country_features(sub.sort_values("year"), lookback, horizon)
+        r = _country_features(sub.sort_values("year"), lookback, horizon,
+                              fdi_by_country.get(c))
         if r is None:
             continue
         feats, growth = r
@@ -111,13 +170,16 @@ def _build_dataset(panel_ts: pd.DataFrame, lookback: int, horizon: int,
             if n_val:
                 val_X += Xc[n_train:]; val_y += yc[n_train:]
         last_windows[c] = feats[-lookback:]
-    return train_X, train_y, val_X, val_y, last_windows
+    return train_X, train_y, val_X, val_y, last_windows, fdi_by_country
 
 
-def _last_windows(panel_ts: pd.DataFrame, lookback: int, horizon: int):
+def _last_windows(panel_ts: pd.DataFrame, lookback: int, horizon: int,
+                  sector: str | None = None):
+    fdi_by_country = _fetch_all_fdi(sorted(panel_ts["country"].unique()), sector)
     out = {}
     for c, sub in panel_ts.sort_values("year").groupby("country"):
-        r = _country_features(sub.sort_values("year"), lookback, horizon)
+        r = _country_features(sub.sort_values("year"), lookback, horizon,
+                              fdi_by_country.get(c))
         if r is not None:
             out[c] = r[0][-lookback:]
     return out
@@ -150,7 +212,8 @@ def train_lstm_forecaster(sector: str, lookback: int = 6, horizon: int = 3,
     from ..data.loader import load_panel
 
     panel_ts = load_panel(sector=sector)
-    train_X, train_y, val_X, val_y, last_windows = _build_dataset(panel_ts, lookback, horizon)
+    train_X, train_y, val_X, val_y, last_windows, fdi_coverage = _build_dataset(
+        panel_ts, lookback, horizon, sector=sector)
     if len(train_X) < 20:
         raise ValueError(f"not enough data to train an LSTM forecaster for sector {sector}")
     if not (np.isfinite(np.array(train_X)).all() and np.isfinite(np.array(train_y)).all()):
@@ -222,6 +285,7 @@ def train_lstm_forecaster(sector: str, lookback: int = 6, horizon: int = 3,
         "epochs_trained": epoch + 1, "val_rmse": val_rmse, "val_mae": val_mae,
         "val_residual_std": val_resid_std, "n_train_windows": len(train_X),
         "n_val_windows": len(val_X), "trained_at": time.time(),
+        "fdi_countries_covered": sorted(fdi_coverage.keys()),
     }
     torch.save(model.state_dict(), CFG.out_dir / f"lstm_forecaster_{sector}.pt")
     (CFG.out_dir / f"lstm_forecaster_{sector}_meta.json").write_text(json.dumps(meta, indent=2))
@@ -239,9 +303,9 @@ def forecast_panel_lstm(panel_ts: pd.DataFrame, nowcast: dict | None = None,
     try:
         import torch
     except Exception:  # noqa: BLE001
-        return _fallback(panel_ts, crisis_prob)
+        return _fallback(panel_ts, crisis_prob, horizon)
     if sector is None:
-        return _fallback(panel_ts, crisis_prob)
+        return _fallback(panel_ts, crisis_prob, horizon)
 
     cfg_hash = _config_hash(lookback, horizon, hidden)
     path = CFG.out_dir / f"lstm_forecaster_{sector}.pt"
@@ -259,11 +323,11 @@ def forecast_panel_lstm(panel_ts: pd.DataFrame, nowcast: dict | None = None,
     cached_run = meta is not None
     if meta is None:
         if os.getenv("KAIROS_LSTM_AUTOTRAIN", "1") != "1":
-            return _fallback(panel_ts, crisis_prob)
+            return _fallback(panel_ts, crisis_prob, horizon)
         try:
             trained = train_lstm_forecaster(sector, lookback, horizon, hidden)
         except Exception:  # noqa: BLE001
-            return _fallback(panel_ts, crisis_prob)
+            return _fallback(panel_ts, crisis_prob, horizon)
         model, meta, last_windows, device = (trained["model"], trained["meta"],
                                               trained["last_windows"], trained["device"])
     else:
@@ -272,9 +336,9 @@ def forecast_panel_lstm(panel_ts: pd.DataFrame, nowcast: dict | None = None,
         try:
             model.load_state_dict(torch.load(path, map_location=device))
         except Exception:  # noqa: BLE001
-            return _fallback(panel_ts, crisis_prob)
+            return _fallback(panel_ts, crisis_prob, horizon)
         model.eval()
-        last_windows = _last_windows(panel_ts, meta["lookback"], meta["horizon"])
+        last_windows = _last_windows(panel_ts, meta["lookback"], meta["horizon"], sector=sector)
 
     val_std = meta.get("val_residual_std")
     out = {}
@@ -292,27 +356,56 @@ def forecast_panel_lstm(panel_ts: pd.DataFrame, nowcast: dict | None = None,
                 lo = float(np.clip(_annualize(mean_g - 1.28 * val_std) - 0.12 * cp, -0.9, 0.9))
                 hi = float(np.clip(_annualize(mean_g + 1.28 * val_std) - 0.12 * cp, -0.9, 0.9))
                 interval = [round(lo, 4), round(hi, 4)]
+            # Per-step (year 1, year 2, … horizon) forecast, BEFORE collapsing
+            # to the single horizon-mean `adjusted_growth` above — lets a
+            # caller that actually needs "growth N years out" (twin.py's
+            # future-quarter sync) read the specific step instead of the
+            # averaged figure every other consumer (agent_forecast) uses.
+            # Same crisis-adjustment and val_std-based band per step; val_std
+            # is itself already an aggregate over the pooled horizon, not
+            # per-step, so applying it uniformly per step is consistent with
+            # that existing approximation, not a new one.
+            step_growth, step_interval = [], []
+            for g in fc.tolist():
+                g_ann = _annualize(float(g))
+                step_growth.append(round(float(np.clip(g_ann - 0.12 * cp, -0.6, 0.4)), 4))
+                if val_std is not None:
+                    lo_s = float(np.clip(_annualize(g - 1.28 * val_std) - 0.12 * cp, -0.9, 0.9))
+                    hi_s = float(np.clip(_annualize(g + 1.28 * val_std) - 0.12 * cp, -0.9, 0.9))
+                    step_interval.append([round(lo_s, 4), round(hi_s, 4)])
+                else:
+                    step_interval.append(None)
             out[c] = {"base_annual_growth": round(annual, 4), "crisis_prob": round(cp, 3),
                       "adjusted_growth": round(adjusted, 4), "model": "LSTM",
-                      "interval_80": interval}
+                      "interval_80": interval,
+                      "step_adjusted_growth": step_growth, "step_interval_80": step_interval}
     out["_meta"] = {
         "model": "LSTM", "device": str(device), "sector": sector, "cached": cached_run,
         "val_rmse": meta.get("val_rmse"), "val_mae": meta.get("val_mae"),
         "epochs_trained": meta.get("epochs_trained"), "n_train_windows": meta.get("n_train_windows"),
         "lookback": meta.get("lookback"), "horizon": meta.get("horizon"),
+        "fdi_countries_covered": meta.get("fdi_countries_covered", []),
     }
     return out
 
 
-def _fallback(panel_ts, crisis_prob):
+def _fallback(panel_ts, crisis_prob, horizon: int = 3):
     out = {}
     for c, sub in panel_ts.sort_values("year").groupby("country"):
         g = np.diff(_safe_log(sub["VA_Q"].to_numpy()))
         base = float(np.nanmean(g)) if len(g) else 0.0
         annual = _annualize(base)
         cp = float(crisis_prob.get(c, 0.0))
+        adjusted = round(float(np.clip(annual - 0.12 * cp, -0.6, 0.4)), 4)
+        # A flat historical-mean drift has no per-step dynamics to expose —
+        # the same figure repeats at every future step (year 1, year 2, …),
+        # so a caller reading `step_adjusted_growth[n]` for "n years out"
+        # gets a well-defined, if uninformative, answer instead of a
+        # missing key.
         out[c] = {"base_annual_growth": round(annual, 4), "crisis_prob": round(cp, 3),
-                  "adjusted_growth": round(float(np.clip(annual - 0.12 * cp, -0.6, 0.4)), 4),
-                  "model": "mean-drift", "interval_80": None}
-    out["_meta"] = {"model": "mean-drift (torch unavailable)", "device": "cpu"}
+                  "adjusted_growth": adjusted, "model": "mean-drift", "interval_80": None,
+                  "step_adjusted_growth": [adjusted] * horizon,
+                  "step_interval_80": [None] * horizon}
+    out["_meta"] = {"model": "mean-drift (torch unavailable)", "device": "cpu",
+                    "horizon": horizon}
     return out
