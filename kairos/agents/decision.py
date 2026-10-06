@@ -159,8 +159,16 @@ def agent_xai(s: KairosState) -> KairosState:
     try:
         from ..core.comparative_advantage import rca_by_country, business_demography_by_country
         countries = list(s["panel"]["country"])
-        rca = rca_by_country(s["sector"], countries)
-        demography = business_demography_by_country(s["sector"], countries)
+        # rca_nace_class: an optional FINER product-level SBS code than
+        # s["sector"] (e.g. sector="C10-C12", hint="C1051" for dairy
+        # specifically) set by router.extract_rca_hint() when the question
+        # names a specific product — sharpens the RCA signal beyond the
+        # EU KLEMS panel's own band granularity without changing which
+        # panel/forecast/NPV numbers are computed.
+        product_class = s.get("rca_nace_class")
+        rca = rca_by_country(s["sector"], countries, product_class=product_class)
+        demography = business_demography_by_country(s["sector"], countries,
+                                                     product_class=product_class)
     except Exception:  # noqa: BLE001
         rca, demography = None, None
     ex = explain(s["panel"], s["nowcast"], s["supply_chain"],

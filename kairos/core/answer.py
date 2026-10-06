@@ -547,14 +547,21 @@ def _summarize(result: dict) -> dict:
         df = cell_df({"static_npv": {c: v["static_npv"] for c, v in npv.items()},
                       "expanded_npv": {c: v["expanded_npv"] for c, v in npv.items()},
                       "option_premium_%": {c: v["option_premium_pct"] for c, v in npv.items()},
+                      "payback_years": {c: v.get("payback_years") for c, v in npv.items()},
                       "crisis_prob": {c: round(float(cprob.get(c, 0)), 3)
                                       for c in npv}})
         df = df.sort_values("expanded_npv", ascending=False)
+        def _pbtxt(r):
+            return f"{r.payback_years}y to break even" if r.payback_years is not None else "break-even beyond 20y"
         top3 = " | ".join(f"{r.country}: NPV {r.expanded_npv} "
-                          f"(crisis prob {r.crisis_prob:.0%})"
+                          f"(crisis prob {r.crisis_prob:.0%}, {_pbtxt(r)})"
                           for r in df.head(3).itertuples())
         out["text"] = f"Top expanded NPV: {top3}."
         t = df.iloc[0]
+        if t["payback_years"] is not None:
+            out["text"] += (f" For the top pick ({t['country']}), discounted free cash "
+                            f"flow recovers an initial outlay sized to one year of current "
+                            f"revenue in ~{t['payback_years']:.1f} years.")
         med = float(df["expanded_npv"].median())
         if t["expanded_npv"] > 4 * max(med, 1e-9):
             out["text"] += (f" Note: {t['country']}'s NPV is "
@@ -567,6 +574,86 @@ def _summarize(result: dict) -> dict:
         out["text"] += (" For the risk-adjusted view (traffic lights, VaR), ask for "
                         "the full investment recommendation.")
         out["table"] = df; out["chart"] = ("expanded_npv", df)
+
+    elif sid == "startup_scaleup":
+        fc = s["forecast"]["annual_growth"]
+        cprob = (s.get("nowcast") or {}).get("crisis_prob", {})
+        sc = (s.get("supply_chain") or {}).get("risk_score", {})
+        ro = s.get("real_options", {})
+        npv = s.get("npv", {})
+        port = s.get("portfolio_rl", {})
+        gt = s.get("game_theory", {})
+        rl = s.get("competitive_rl", {})
+        alloc = port.get("allocation", {})
+        ca = s.get("comparative_advantage") or {}
+        rows = []
+        for c in panel["country"]:
+            rows.append({
+                "country": c,
+                "growth": round(float(fc.get(c, 0.0)), 4),
+                "crisis_prob": round(float(cprob.get(c, 0.0)), 3),
+                "supply_chain_risk": round(float(sc.get(c, 0.0)), 1),
+                "expand_value": ro.get(c, {}).get("expand_value"),
+                "payback_years": npv.get(c, {}).get("payback_years"),
+                "rl_allocation": float(alloc.get(c, 0.0)),
+                "rca": ca.get(c),
+            })
+        df = pd.DataFrame(rows)
+        # Blend sector-specific comparative advantage (RCA) into the RL
+        # allocation ranking — same convention/weight as xai.RCA_RANKING_WEIGHT
+        # and the full_recommendation traffic-light ranking above, so a
+        # founder asking about a specific product (e.g. yoghurt vs furniture)
+        # gets a genuinely different top market, not just the same RL
+        # allocation (which reacts to macro growth/crisis/supply-chain only).
+        from .xai import _zscore, RCA_RANKING_WEIGHT
+        rca_used = df["rca"].notna().sum() >= 2
+        if rca_used:
+            df["_rank_score"] = _zscore(df["rl_allocation"]) + RCA_RANKING_WEIGHT * _zscore(
+                df["rca"].fillna(df["rca"].mean()))
+        else:
+            df["_rank_score"] = df["rl_allocation"]
+        df = df.sort_values("_rank_score", ascending=False).drop(columns=["_rank_score"])
+        top = df.iloc[0]
+        top3 = " | ".join(f"{r.country}: alloc {r.rl_allocation:.0%}, growth {r.growth:+.1%}, "
+                          f"crisis prob {r.crisis_prob:.0%}"
+                          + (f", RCA {r.rca:.2f}" if pd.notna(r.rca) else "")
+                          for r in df.head(3).itertuples())
+        avg_expand = float(np.mean([v.get("expand_value", 0.0) for v in ro.values()])) if ro else 0.0
+        macro_cp = float((s.get("nowcast") or {}).get("macro_crisis_prob", 0.3))
+        timing = ("**EXPAND now**" if macro_cp < 0.35 and avg_expand > 0.15 else
+                  "**WAIT** — strengthen the position before committing capital")
+        stance = rl.get("recommended_competitive_stance", "n/a")
+        lines = [
+            f"Scale-up ranking (RL portfolio-allocation policy, reacting to this "
+            f"sector's crisis-adjusted growth + supply-chain risk): {top3}.",
+            f"Timing: macro crisis probability {macro_cp:.0%}, real-options expand "
+            f"value {avg_expand:.2f} → {timing}.",
+            f"Competitive stance to take while scaling (game theory + trained MADDPG): "
+            f"**{stance}** (policy trained: {rl.get('trained', False)}).",
+        ]
+        if top["payback_years"] is not None:
+            lines.append(f"In {top['country']}, your top-ranked market, capital sized to "
+                         f"one year of the sector's current revenue pays back in "
+                         f"~{top['payback_years']:.1f} years.")
+        else:
+            lines.append(f"In {top['country']}, your top-ranked market, payback on that "
+                         f"scale of investment runs beyond 20 years — this is a long-game "
+                         f"bet, not a quick-return one.")
+        if top["supply_chain_risk"] >= 50:
+            lines.append(f"Caution: {top['country']} supply-chain concentration risk is "
+                         f"{top['supply_chain_risk']:.0f}/100 — diversify suppliers before "
+                         f"scaling fulfilment there.")
+        if rca_used:
+            lines.append(f"Ranking blends RL allocation with sector-specific comparative "
+                         f"advantage (RCA, weight {RCA_RANKING_WEIGHT}) — a real Eurostat "
+                         f"specialization signal, so a different product/sector within the "
+                         f"same panel can surface a different top market.")
+        lines.append("Grounded in this sector's EU panel data and crisis signals, not your "
+                     "own startup's financials — treat as directional market/timing context, "
+                     "not a business plan.")
+        out["text"] = "  ".join(lines)
+        out["table"] = df
+        out["chart"] = ("rl_allocation", df[["country", "rl_allocation"]])
 
     elif sid == "competition":
         gt = s["game_theory"]; rl = s["competitive_rl"]
@@ -653,10 +740,21 @@ def _summarize(result: dict) -> dict:
         var5_vals = np.array([c[4] for c in cells])
         var5_black_cut = float(np.quantile(var5_vals, 0.15))
         var5_red_cut = float(np.quantile(var5_vals, 0.40))
+        # Comparative advantage (RCA, {country: value}) — already computed by
+        # agent_xai when the full agent cycle ran (it picks xai's own
+        # single-cell "top_cell" with this same blend; folding it into the
+        # ranking TABLE here too means the GREEN/RED picks a user actually
+        # sees differentiate by sector-specific specialization, not only by
+        # macro growth/crisis — the same number for every sector was the
+        # actual complaint this fixes). Same weight/z-score convention as
+        # xai.RCA_RANKING_WEIGHT, reused here rather than re-derived.
+        from .xai import _zscore, RCA_RANKING_WEIGHT
+        ca = s.get("comparative_advantage") or {}
         rows = []
         for c, g, p, sg, var5 in cells:
             r = res_map.get(c)
             v = npv.get(c, {}).get("expanded_npv") if isinstance(npv.get(c), dict) else None
+            pb = npv.get(c, {}).get("payback_years") if isinstance(npv.get(c), dict) else None
             # traffic light: prob + downside (relative to this panel) + resilience
             if p >= 0.6 or var5 < var5_black_cut:
                 light = "BLACK"
@@ -668,11 +766,20 @@ def _summarize(result: dict) -> dict:
                 light = "GREEN"
             rows.append({"country": c, "light": light, "exp_growth": round(g, 4),
                          "crisis_prob": round(p, 3), "VaR5": round(var5, 4),
-                         "resilience": r, "expanded_npv": v})
+                         "resilience": r, "expanded_npv": v, "payback_years": pb,
+                         "rca": ca.get(c)})
         df = pd.DataFrame(rows)
         order = {"GREEN": 0, "YELLOW": 1, "RED": 2, "BLACK": 3}
-        df = df.sort_values(["light", "exp_growth"],
+        rca_used = df["rca"].notna().sum() >= 2
+        if rca_used:
+            rank_score = _zscore(df["exp_growth"]) + RCA_RANKING_WEIGHT * _zscore(
+                df["rca"].fillna(df["rca"].mean()))
+        else:
+            rank_score = df["exp_growth"]
+        df["_rank_score"] = rank_score
+        df = df.sort_values(["light", "_rank_score"],
                             key=lambda col: col.map(order) if col.name == "light" else -col)
+        df = df.drop(columns=["_rank_score"])
         out["table"] = df
         out["chart"] = ("exp_growth", df[["country", "exp_growth"]])
         # narrative: top picks + avoid list
@@ -680,9 +787,12 @@ def _summarize(result: dict) -> dict:
         avoid = df[df["light"].isin(["RED", "BLACK"])].head(3)
         def cellline(r):
             npvtxt = f", NPV {r.expanded_npv:.0f}" if r.expanded_npv is not None else ""
+            pbtxt = (f", payback ~{r.payback_years:.1f}y" if r.payback_years is not None
+                     else ", payback beyond 20y")
             res = f", resilience {r.resilience:.0f}/100" if r.resilience == r.resilience and r.resilience is not None else ""
+            rcatxt = f", RCA {r.rca:.2f}" if pd.notna(r.rca) else ""
             return (f"{r.country}: growth {r.exp_growth:+.1%}, crisis prob "
-                    f"{r.crisis_prob:.0%}, 5% VaR {r.VaR5:+.1%}{res}{npvtxt}")
+                    f"{r.crisis_prob:.0%}, 5% VaR {r.VaR5:+.1%}{res}{npvtxt}{pbtxt}{rcatxt}")
         lines = []
         if not top.empty:
             lines.append("Top picks (GREEN): " +
@@ -690,6 +800,28 @@ def _summarize(result: dict) -> dict:
         if not avoid.empty:
             lines.append("Caution (RED/BLACK): " +
                          " | ".join(cellline(r) for r in avoid.itertuples()))
+        if rca_used:
+            lines.append(f"Ranking within each light bucket blends growth with sector-specific "
+                         f"comparative advantage (RCA, weight {RCA_RANKING_WEIGHT}) — a real "
+                         f"Eurostat specialization signal for sector {s.get('sector')}, not "
+                         f"just macro size, so different sectors/products genuinely surface "
+                         f"different top picks.")
+            # Target markets for the #1 GREEN pick only (cheap: one live fetch,
+            # not one per country) — where that country's industry actually
+            # sells, as value-chain context alongside the specialization story.
+            if not top.empty:
+                try:
+                    from .target_markets import top_target_markets
+                    best_c = top.iloc[0]["country"]
+                    tm = top_target_markets(s.get("sector", "M"), best_c, top_n=2)
+                    if tm.get("top_markets"):
+                        dests = ", ".join(
+                            m["partner"] for m in tm["top_markets"][:2])
+                        lines.append(f"{best_c}'s sector group mainly exports to: {dests} "
+                                     f"({tm.get('year')}, coarse 3-group Eurostat breakdown, "
+                                     f"not this exact sector).")
+                except Exception:  # noqa: BLE001
+                    pass
         if rec.get("narrative"):
             lines.append("Focus-cell deep-dive: " + rec["narrative"].strip())
         lines.append("Traffic light = crisis probability + 5% growth-VaR + resilience; "

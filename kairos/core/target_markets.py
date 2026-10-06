@@ -46,7 +46,11 @@ _AGGREGATE_PARTNERS = {
 
 
 def _group_for(sector_letter: str) -> str:
-    return _NACE_GROUP_FOR.get(sector_letter.upper(), _RESIDUAL_GROUP)
+    # First character only: `sector` may be an EU KLEMS sub-sector band
+    # ("C10-C12", "G45") rather than a bare section letter — Eurostat's
+    # EXT_TEC03 partner breakdown is section-level regardless, so a band
+    # still belongs to its section's group (e.g. "C10-C12" -> "B-E").
+    return _NACE_GROUP_FOR.get(sector_letter[0].upper(), _RESIDUAL_GROUP)
 
 
 @cached_fetch(ttl_seconds=6 * 3600)

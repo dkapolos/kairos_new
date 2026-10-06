@@ -21,9 +21,11 @@ def current_quarter() -> str:
 
 class KairosState(TypedDict, total=False):
     # --- inputs ---
-    sector: str                 # e.g. "M" (KIBS)
+    sector: str                 # e.g. "M" (KIBS), or an EU KLEMS sub-sector band ("C10-C12")
     quarter: str                # e.g. "2022Q1"
     ceo_posture: dict[str, float]  # risk_appetite, time_horizon, stakeholder
+    rca_nace_class: str | None  # optional FINER product-level SBS code than `sector` for
+                                # agent_xai's comparative-advantage read (router.extract_rca_hint)
 
     # --- data layer ---
     panel: Any                  # pd.DataFrame of cells (country x sector x year)

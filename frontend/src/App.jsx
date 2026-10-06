@@ -228,6 +228,11 @@ function Message({ m }) {
         {!isUser && m.model && (
           <div className="kx-badge">model · {m.model}</div>
         )}
+        {!isUser && m.rerouted_from && (
+          <div className="kx-badge kx-badge-warn">
+            ↻ rerouted from '{m.rerouted_from.skill_title}' (automatic review: {m.rerouted_from.reasoning})
+          </div>
+        )}
         {!isUser && m.sectorNote && (
           <div className="kx-badge kx-badge-warn">⚠ {m.sectorNote}</div>
         )}
@@ -334,7 +339,7 @@ export default function App() {
       setMessages((m) => [...m, {
         role: "bot", text: d.text, table: d.table, chart: d.chart,
         routed_to: d.routed_to, error: d.error, routerCritic: d.router_critic,
-        model: d.model,
+        model: d.model, rerouted_from: d.rerouted_from,
         // the sector actually analysed can differ from what was requested
         // (e.g. the question names a different sector) — show that if so.
         sectorNote: (d.sector && d.requested_sector && d.sector !== d.requested_sector)

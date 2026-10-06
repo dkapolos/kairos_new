@@ -96,6 +96,18 @@ SKILLS: list[Skill] = [
            "real_options", "npv"],
           ["npv", "value", "valuation", "real option", "discount", "wacc",
            "αξία", "αποτίμηση", "επένδυση", "worth", "price", "npv"]),
+    Skill("startup_scaleup", "Startup scale-up plan (where/when/how to expand)",
+          "For a founder asking how to scale up: ranks countries to expand into "
+          "(crisis-adjusted growth + RL portfolio allocation), times the move "
+          "(real-options expand-vs-wait signal), recommends a competitive stance "
+          "(game theory + MADDPG), and flags supply-chain/payback risk.",
+          ["setup", "diagnostics", "nowcasting", "forecast", "supply_chain",
+           "real_options", "npv", "xai", "game_theory", "competitive_rl", "portfolio_rl"],
+          ["startup", "scale up", "scaleup", "scaling", "scale my", "grow my",
+           "growing my company", "growing my business", "expand my business",
+           "expand my company", "expand my startup", "how do i grow", "hypergrowth",
+           "νεοφυ", "εκκίνηση", "κλιμάκωσ", "επέκταση της επιχείρησ",
+           "επεκτείνω την επιχείρησ", "μεγαλώσω την εταιρεία", "ανάπτυξη της startup"]),
     Skill("competition", "Competitive dynamics (Game Theory + RL)",
           "What competitive stance is optimal (static Nash + MADDPG)?",
           ["setup", "diagnostics", "nowcasting", "game_theory", "competitive_rl"],
@@ -321,12 +333,146 @@ _KNOWN_SECTORS = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L",
 # friendly word -> sector letter, so users can say "manufacturing" or "finance"
 _SECTOR_WORDS = {
     "manufacturing": "C", "industry": "C", "factory": "C",
-    "ict": "J", "information": "J", "communication": "J", "tech": "J", "software": "J",
+    "ict": "J", "information": "J", "communication": "J", "tech": "J",
     "finance": "K", "financial": "K", "banking": "K", "insurance": "K",
     "kibs": "M", "professional": "M", "scientific": "M", "consulting": "M",
     "trade": "G", "retail": "G", "wholesale": "G",
     "construction": "F", "transport": "H", "education": "P", "health": "Q",
 }
+
+# EU KLEMS sub-sector codes actually present in the national_accounts/
+# capital_accounts workbooks (see loader.available_sectors()'s "sub_sectors"
+# list) — one level finer than the single-letter NACE sections above, e.g.
+# "C10-C12" (food/beverages/tobacco) or "C31-C33" (furniture) instead of
+# just "C" (all Manufacturing). load_cells()/load_panel() already match
+# these verbatim against the workbook's "NACE Code" column — the only gap
+# was this router never recognizing them in a free-text question. Keep in
+# sync with loader.NACE_SECTORS/available_sectors() if the workbook changes.
+_SUBSECTOR_CODES = {
+    "C10-C12", "C13-C15", "C16-C18", "C19", "C20", "C20-C21", "C21",
+    "C22-C23", "C24-C25", "C26", "C26-C27", "C27", "C28", "C29-C30",
+    "C31-C33", "D-E", "G45", "G46", "G47", "H49", "H50", "H51", "H52", "H53",
+    "J58-J60", "J61", "J62-J63", "L68A", "M-N", "O-Q", "Q86", "Q87-Q88", "R-S",
+}
+
+# Product/activity words -> the EU KLEMS sub-sector band they fall under.
+# Fixes the "it should give different answers across sectors, not always
+# the same large economy" problem for specific products/activities: a
+# question about furniture now routes to C31-C33 (not generic "C"
+# Manufacturing), ICT software to J62-J63 (not generic "J"), etc. — the
+# finest level the EU KLEMS panel itself actually supports (growth/crisis/
+# NPV numbers differ genuinely by band, not just by country). For true
+# PRODUCT-level distinction within a band (e.g. yoghurt vs parmesan, both
+# inside C10-C12) see _PRODUCT_NACE_CLASS / extract_rca_hint() below — the
+# panel has no data finer than these bands, but the comparative-advantage
+# (RCA) signal can go finer independently.
+_SUBSECTOR_WORDS = {
+    # C10-C12: food, beverages & tobacco
+    "dairy": "C10-C12", "γαλακτοκομικ": "C10-C12",
+    "yogurt": "C10-C12", "yoghurt": "C10-C12", "γιαούρτι": "C10-C12", "γιαουρτι": "C10-C12",
+    "cheese": "C10-C12", "τυρί": "C10-C12", "τυρι": "C10-C12",
+    "parmesan": "C10-C12", "παρμεζάνα": "C10-C12", "παρμεζανα": "C10-C12",
+    "meat": "C10-C12", "κρέας": "C10-C12", "κρεας": "C10-C12",
+    "cold cuts": "C10-C12", "αλλαντικά": "C10-C12", "αλλαντικα": "C10-C12",
+    "cured meat": "C10-C12", "charcuterie": "C10-C12",
+    "wine": "C10-C12", "κρασί": "C10-C12", "κρασι": "C10-C12",
+    "beer": "C10-C12", "μπύρα": "C10-C12", "μπυρα": "C10-C12",
+    "beverages": "C10-C12", "ποτά": "C10-C12", "ποτα": "C10-C12",
+    "food products": "C10-C12", "τρόφιμα": "C10-C12", "τροφιμα": "C10-C12",
+    # C13-C15: textiles, apparel, leather
+    "textile": "C13-C15", "υφάσματα": "C13-C15", "υφασματα": "C13-C15",
+    "clothing": "C13-C15", "ρούχα": "C13-C15", "ρουχα": "C13-C15", "apparel": "C13-C15",
+    "leather": "C13-C15", "δέρμα": "C13-C15", "δερμα": "C13-C15",
+    "footwear": "C13-C15", "υποδήματα": "C13-C15", "υποδηματα": "C13-C15",
+    # C16-C18: wood, paper, printing
+    "wood": "C16-C18", "ξύλο": "C16-C18", "ξυλο": "C16-C18",
+    "paper": "C16-C18", "χαρτί": "C16-C18", "χαρτι": "C16-C18",
+    "printing": "C16-C18", "εκτύπωση": "C16-C18", "εκτυπωση": "C16-C18",
+    # C19: coke & refined petroleum
+    "petroleum": "C19", "πετρέλαιο": "C19", "πετρελαιο": "C19",
+    "refinery": "C19", "διύλιση": "C19", "διυλιση": "C19",
+    # C20 / C21: chemicals vs pharma
+    "chemicals": "C20", "χημικά": "C20", "χημικα": "C20",
+    "pharmaceutical": "C21", "φαρμακευτικ": "C21", "φάρμακα": "C21", "φαρμακα": "C21",
+    # C22-C23: rubber, plastics, non-metallic minerals
+    "plastics": "C22-C23", "πλαστικ": "C22-C23",
+    "rubber": "C22-C23", "ελαστικ": "C22-C23",
+    "glass": "C22-C23", "γυαλί": "C22-C23", "γυαλι": "C22-C23",
+    "cement": "C22-C23", "τσιμέντο": "C22-C23", "τσιμεντο": "C22-C23",
+    # C24-C25: basic & fabricated metals
+    "steel": "C24-C25", "χάλυβα": "C24-C25", "χαλυβα": "C24-C25",
+    "aluminium": "C24-C25", "αλουμίνιο": "C24-C25", "αλουμινιο": "C24-C25",
+    "metal": "C24-C25", "μέταλλα": "C24-C25", "μεταλλα": "C24-C25",
+    # C26-C27: electronics & electrical equipment
+    "electronics": "C26-C27", "ηλεκτρονικ": "C26-C27",
+    "semiconductor": "C26-C27", "ημιαγωγ": "C26-C27",
+    "electrical equipment": "C27", "ηλεκτρικ": "C27",
+    # C28: machinery
+    "machinery": "C28", "μηχανήματα": "C28", "μηχανηματα": "C28",
+    # C29-C30: automotive & other transport equipment
+    "automotive": "C29-C30", "αυτοκίνητα": "C29-C30", "αυτοκινητα": "C29-C30",
+    "car manufacturing": "C29-C30", "shipbuilding": "C29-C30", "ναυπηγ": "C29-C30",
+    # C31-C33: furniture, other manufacturing, repair
+    "furniture": "C31-C33", "έπιπλα": "C31-C33", "επιπλα": "C31-C33",
+    # G45/G46/G47: motor-vehicle trade / wholesale / retail
+    "car dealership": "G45", "εμπόριο αυτοκινήτων": "G45", "εμποριο αυτοκινητων": "G45",
+    "wholesale": "G46", "χονδρικό": "G46", "χονδρικο": "G46",
+    "retail": "G47", "λιανικό": "G47", "λιανικο": "G47",
+    # H49-H53: transport & storage sub-sectors
+    "road transport": "H49", "οδικές μεταφορές": "H49", "οδικες μεταφορες": "H49",
+    "water transport": "H50", "θαλάσσιες μεταφορές": "H50", "θαλασσιες μεταφορες": "H50",
+    "air transport": "H51", "αεροπορικές μεταφορές": "H51", "αεροπορικες μεταφορες": "H51",
+    "warehousing": "H52", "αποθήκευση": "H52", "αποθηκευση": "H52",
+    "postal": "H53", "ταχυδρομ": "H53", "courier": "H53",
+    # J58-J60/J61/J62-J63: media & publishing vs telecom vs software/IT
+    "publishing": "J58-J60", "εκδόσεις": "J58-J60", "εκδοσεις": "J58-J60",
+    "broadcasting": "J58-J60", "ραδιοτηλεόραση": "J58-J60", "ραδιοτηλεοραση": "J58-J60",
+    "film": "J58-J60", "κινηματογράφ": "J58-J60", "κινηματογραφ": "J58-J60",
+    "telecom": "J61", "τηλεπικοινωνί": "J61", "τηλεπικοινωνι": "J61",
+    "software": "J62-J63", "λογισμικό": "J62-J63", "λογισμικο": "J62-J63",
+    "computer programming": "J62-J63", "it services": "J62-J63",
+    "προγραμματισμ": "J62-J63",
+    # L68A: real estate
+    "real estate": "L68A", "ακίνητα": "L68A", "ακινητα": "L68A",
+    # Q86/Q87-Q88: health vs social work
+    "hospital": "Q86", "νοσοκομ": "Q86", "healthcare": "Q86",
+    "social work": "Q87-Q88", "κοινωνική πρόνοια": "Q87-Q88", "κοινωνικη προνοια": "Q87-Q88",
+}
+
+# Product words -> a FINER 4-digit (or 2-digit) SBS code than any
+# _SUBSECTOR_WORDS band, for the comparative-advantage (RCA) signal only
+# (see comparative_advantage.sector_specialization's nace_class/nace_group
+# split, and agent_xai's `rca_nace_class` use). The EU KLEMS panel that
+# drives growth/crisis/NPV has no data this fine — "yoghurt" and "parmesan"
+# both land on the C10-C12 panel band above — but Eurostat's live SBS
+# series does, so the specialization signal can still tell them apart even
+# though the macro numbers can't. Matches the exact examples in
+# comparative_advantage.py's own module docstring.
+_PRODUCT_NACE_CLASS = {
+    "yogurt": "C1051", "yoghurt": "C1051", "γιαούρτι": "C1051", "γιαουρτι": "C1051",
+    "cheese": "C1051", "τυρί": "C1051", "τυρι": "C1051",
+    "parmesan": "C1051", "παρμεζάνα": "C1051", "παρμεζανα": "C1051",
+    "dairy": "C1051", "γαλακτοκομικ": "C1051",
+    "meat": "C1013", "κρέας": "C1013", "κρεας": "C1013",
+    "cold cuts": "C1013", "αλλαντικά": "C1013", "αλλαντικα": "C1013",
+    "cured meat": "C1013", "charcuterie": "C1013", "salami": "C1013", "prosciutto": "C1013",
+    "wine": "C1102", "κρασί": "C1102", "κρασι": "C1102",
+    "beer": "C1105", "μπύρα": "C1105", "μπυρα": "C1105",
+    "furniture": "C31", "έπιπλα": "C31", "επιπλα": "C31",
+}
+
+
+def extract_rca_hint(question: str) -> str | None:
+    """A finer product-level SBS nace_class (e.g. "C1051" dairy) than
+    extract_sectors() would return, if the question names a specific
+    product in _PRODUCT_NACE_CLASS — else None (use the panel sector as-is).
+    Only sharpens the comparative-advantage/RCA signal (agent_xai), never
+    the panel itself — see _PRODUCT_NACE_CLASS's docstring."""
+    q = question.lower()
+    for w, code in _PRODUCT_NACE_CLASS.items():
+        if w in q:
+            return code
+    return None
 
 # EN + Greek country names -> ISO3, for scoping an on-demand news fetch
 # (router.answer()'s "news" branch) to the country a question actually names.
@@ -417,7 +563,20 @@ def extract_sectors(question: str) -> list[str]:
             continue
         if tok in _KNOWN_SECTORS and tok not in found:
             found.append(tok)
-    # friendly words
+    # explicit EU KLEMS sub-sector codes typed verbatim ("C10-C12", "J62-J63")
+    # — checked against the whitelist so this stays a precise match, not a
+    # free regex that could grab unrelated alphanumeric tokens.
+    qu = question.upper()
+    for code in _SUBSECTOR_CODES:
+        if code in qu and code not in found:
+            found.insert(0, code)
+    # friendly sub-sector/product words (checked BEFORE the coarser
+    # single-letter words below, so "furniture" resolves to C31-C33, not
+    # just generic "C" Manufacturing, when both would otherwise match).
+    for w, sec in _SUBSECTOR_WORDS.items():
+        if w in q and sec not in found:
+            found.append(sec)
+    # friendly single-letter words
     for w, sec in _SECTOR_WORDS.items():
         if w in q and sec not in found:
             found.append(sec)
@@ -426,43 +585,80 @@ def extract_sectors(question: str) -> list[str]:
 
 
 
-def _catalog_text() -> str:
-    return "\n".join(f"- {s.id}: {s.title} — {s.description}" for s in SKILLS)
+# Build-vs-buy / greenfield-vs-M&A questions ("should I set up from scratch or
+# acquire?") have exactly one place in KAIROS that can answer them honestly:
+# full_recommendation, via fdi.py's real OECD net-FDI-flow signal plus its
+# explicit "this is NOT a greenfield-vs-M&A split — no public source publishes
+# that" caveat (see fdi.py's module docstring, decision.py's agent_output
+# system prompt). No other skill even attempts this question, and the LLM
+# router was observed picking 'startup_scaleup' for it (a country-ranking/
+# timing skill, unrelated) — hence a hard precedence rule rather than leaving
+# it to the LLM's judgment call, same convention as the variable-codes rule
+# below.
+_BUILD_VS_BUY_WORDS = (
+    "greenfield", "brownfield", "m&a", "merger", "mergers", "acquisition",
+    "acquisitions", "build vs buy", "build-vs-buy", "buy vs build",
+    "buy-vs-build", "εξαγορ", "συγχών", "από το μηδέν", "απο το μηδεν",
+    "απο μηδεν",
+)
 
 
-def _keyword_route(question: str) -> tuple[str, str]:
+def _keyword_route(question: str, exclude: frozenset[str] = frozenset()) -> tuple[str, str]:
     q = question.lower()
     best, score = None, 0.0
     for s in SKILLS:
+        if s.id in exclude:
+            continue
         # weight by keyword length: specific phrases ("rule of law") outrank
         # generic single words ("crisis") that appear in many questions
         hits = sum(len(k) for k in s.keywords if k in q)
         if hits > score:
             best, score = s, hits
     if best is None:
-        return "full_recommendation", "No specific intent matched; running the full cycle."
+        fallback = "full_recommendation" if "full_recommendation" not in exclude else None
+        if fallback is None:
+            # Every candidate (incl. the universal fallback) was excluded —
+            # only reachable from answer()'s one-shot reroute, which always
+            # excludes a single already-rejected skill, so some other skill
+            # still remains; return the skill catalog's first entry rather
+            # than crash.
+            fallback = next(s.id for s in SKILLS if s.id not in exclude)
+        return fallback, "No specific intent matched; running the full cycle."
     return best.id, f"Matched keywords for '{best.title}' (weight {score:.0f})."
 
 
-def route(question: str) -> dict:
-    """Return {skill_id, rationale, source} for a question."""
+def route(question: str, exclude: frozenset[str] = frozenset()) -> dict:
+    """Return {skill_id, rationale, source} for a question.
+
+    `exclude`: skill ids to not consider — used by answer()'s one-shot
+    reroute after critique_skill_choice() flags the first pick "questionable",
+    so the retry can't just pick the same rejected skill again."""
     # Hard precedence: if the question names actual workbook variable codes
     # (VA_Q, COMP, I_RD...), it's an econometrics request — route there directly,
     # so "correlation" doesn't get pulled to cross-sector spillovers.
     try:
         from ..data.variables import extract_variable_codes
-        if len(extract_variable_codes(question)) >= 1 and any(
-            kw in question.lower() for kw in
-            ("corr", "συσχέτ", "matrix", "πίνακ", "elasticit", "ελαστικ",
-             "relationship", "σχέσ", "granger", "adf", "stationar", "στάσιμ",
-             "analyse", "analyze", "ανάλυσε", "μεταβλητ", "variable")
-        ):
+        if ("variable_analysis" not in exclude and len(extract_variable_codes(question)) >= 1
+                and any(kw in question.lower() for kw in
+                        ("corr", "συσχέτ", "matrix", "πίνακ", "elasticit", "ελαστικ",
+                         "relationship", "σχέσ", "granger", "adf", "stationar", "στάσιμ",
+                         "analyse", "analyze", "ανάλυσε", "μεταβλητ", "variable"))):
             return {"skill_id": "variable_analysis",
                     "rationale": "explicit data variables named", "source": "rule"}
     except Exception:  # noqa: BLE001
         pass
+    if "full_recommendation" not in exclude and any(
+            kw in question.lower() for kw in _BUILD_VS_BUY_WORDS):
+        return {"skill_id": "full_recommendation",
+                "rationale": "Greenfield-vs-acquisition/M&A question — only "
+                             "full_recommendation surfaces real FDI-flow data "
+                             "and the honest caveat that no public source "
+                             "publishes a greenfield-vs-M&A split.",
+                "source": "rule"}
     llm = get_llm()
     if llm.available:
+        catalog = "\n".join(f"- {s.id}: {s.title} — {s.description}"
+                            for s in SKILLS if s.id not in exclude)
         out = llm.json(
             system=("You are a router for a strategic decision-support system. "
                     "Choose the single best skill to answer the user's question. "
@@ -473,16 +669,16 @@ def route(question: str) -> dict:
                     "their description); never choose one of those unless the "
                     "user explicitly asked for exactly that (e.g. a full "
                     "framework demo or audit).\n"
-                    "Skills:\n" + _catalog_text()),
+                    "Skills:\n" + catalog),
             user=(f'User question: "{question}"\n'
                   'Return {"skill_id": "<one id from the list>", '
                   '"rationale": "<one sentence why>"}'),
             agent="router",
         )
-        if out and out.get("skill_id") in SKILL_BY_ID:
+        if out and out.get("skill_id") in SKILL_BY_ID and out["skill_id"] not in exclude:
             return {"skill_id": out["skill_id"],
                     "rationale": out.get("rationale", ""), "source": "llm"}
-    sid, why = _keyword_route(question)
+    sid, why = _keyword_route(question, exclude)
     return {"skill_id": sid, "rationale": why, "source": "keyword"}
 
 
@@ -515,7 +711,38 @@ def answer(question: str, sector: str = "M", quarter: str = current_quarter(),
     decision = route(question)
     skill = SKILL_BY_ID[decision["skill_id"]]
     router_critic = critique_skill_choice(question, decision, skill.title, skill.description)
+    # The critic above was previously pure transparency metadata — surfaced
+    # to the caller but never acted on, so a question the critic itself
+    # correctly flagged as mismatched (e.g. a build-vs-buy question routed to
+    # the country-ranking 'startup_scaleup' skill) still got answered by the
+    # wrong skill. One capped retry: exclude the rejected skill and ask again;
+    # only switch if the retry *isn't itself* flagged "questionable" too, so
+    # a genuinely ambiguous question can't flip-flop between two rejected
+    # skills — this makes at most one extra LLM round-trip, never a loop.
+    rerouted_from = None
+    if router_critic.get("verdict") == "questionable":
+        retry_decision = route(question, exclude=frozenset({decision["skill_id"]}))
+        if retry_decision["skill_id"] != decision["skill_id"]:
+            retry_skill = SKILL_BY_ID[retry_decision["skill_id"]]
+            retry_critic = critique_skill_choice(
+                question, retry_decision, retry_skill.title, retry_skill.description)
+            if retry_critic.get("verdict") != "questionable":
+                rerouted_from = {"skill_id": decision["skill_id"],
+                                 "skill_title": skill.title,
+                                 "reasoning": router_critic.get("reasoning")}
+                decision, skill, router_critic = retry_decision, retry_skill, retry_critic
     extra = {}
+    # A sector/sub-sector/product named directly in the question overrides
+    # the caller-supplied `sector` (e.g. a UI dropdown default) — otherwise
+    # "I make furniture, where should I produce it?" would silently analyze
+    # whatever sector the dropdown happened to be left on instead of
+    # furniture. Most skill branches below already did their own
+    # extract_sectors() call for this reason; this makes it apply uniformly
+    # (including the plain "else: run_skill(...)" skills that didn't).
+    secs_named = extract_sectors(question)
+    if secs_named:
+        sector = secs_named[0]
+    rca_hint = extract_rca_hint(question)
     if skill.id == "resilience":
         secs = extract_sectors(question)
         sec = secs[0] if secs else sector
@@ -794,7 +1021,11 @@ def answer(question: str, sector: str = "M", quarter: str = current_quarter(),
         from ..agents.analytical import agent_setup
         state = agent_setup(new_state(sector, quarter))
     elif skill.id == "full_recommendation":
-        state = run_skill(skill.id, sector, quarter)
+        from .state import new_state
+        init_state = new_state(sector, quarter)
+        if rca_hint:
+            init_state["rca_nace_class"] = rca_hint
+        state = run_skill(skill.id, sector, quarter, state=init_state)
         # Broad "where should I invest" / "I have a <product> company, where
         # should I sell it" questions often name no KAIROS sector at all — a
         # product like "energy drinks" has no NACE mapping here, and "which
@@ -822,6 +1053,11 @@ def answer(question: str, sector: str = "M", quarter: str = current_quarter(),
                                  "query": question}
             except Exception:  # noqa: BLE001
                 pass
+    elif skill.id == "startup_scaleup" and rca_hint:
+        from .state import new_state
+        init_state = new_state(sector, quarter)
+        init_state["rca_nace_class"] = rca_hint
+        state = run_skill(skill.id, sector, quarter, state=init_state)
     else:
         state = run_skill(skill.id, sector, quarter)
     return {
@@ -831,6 +1067,7 @@ def answer(question: str, sector: str = "M", quarter: str = current_quarter(),
         "rationale": decision["rationale"],
         "router_source": decision["source"],
         "router_critic": router_critic,
+        "rerouted_from": rerouted_from,
         "agents_run": skill.agents,
         "state": state,
         **extra,

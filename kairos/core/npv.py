@@ -19,6 +19,35 @@ def _wacc(base_rate: float, crisis_prob: float, sc_risk_0_100: float) -> float:
     return base_rate + 0.06 * crisis_prob + 0.0008 * sc_risk_0_100
 
 
+def payback_period(revenue_base: float, growth: float, wacc: float,
+                    initial_investment: float | None = None,
+                    fcf_margin: float = 0.15, max_years: int = 20,
+                    discounted: bool = True) -> float | None:
+    """Years until cumulative free cash flow recovers an upfront investment
+    equal to `initial_investment` (default: one year of the project's current
+    revenue base — the natural "buy-in" scale for a sector-level, per-unit-
+    of-revenue techno-economic read, since no dollar ticket size is known at
+    this granularity). Discounted by default (uses the same risk-adjusted
+    WACC as the NPV itself); set discounted=False for a simple/nominal
+    payback. Linearly interpolates within the year that crosses the
+    threshold for a fractional answer. Returns None if not recovered within
+    `max_years` (i.e. payback exceeds the horizon, not "never")."""
+    if initial_investment is None:
+        initial_investment = revenue_base
+    rev = revenue_base
+    cum = 0.0
+    for t in range(1, max_years + 1):
+        rev = rev * (1 + growth)
+        fcf = rev * fcf_margin
+        cf = fcf / ((1 + wacc) ** t) if discounted else fcf
+        prev_cum = cum
+        cum += cf
+        if cum >= initial_investment:
+            frac = (initial_investment - prev_cum) / cf if cf > 1e-9 else 0.0
+            return round(t - 1 + frac, 2)
+    return None
+
+
 def dcf_npv(revenue_base: float, growth: float, wacc: float,
             horizon: int = 5, fcf_margin: float = 0.15,
             terminal_growth: float = 0.015) -> dict:
@@ -39,9 +68,10 @@ def dcf_npv(revenue_base: float, growth: float, wacc: float,
     else:
         tv = last_fcf / 0.02
     tv_pv = tv / ((1 + wacc) ** horizon)
+    payback = payback_period(revenue_base, growth, wacc, fcf_margin=fcf_margin)
     return {"pv_explicit": round(pv, 2), "pv_terminal": round(tv_pv, 2),
             "npv": round(pv + tv_pv, 2), "wacc": round(wacc, 4),
-            "discounted_flows": flows}
+            "discounted_flows": flows, "payback_years": payback}
 
 
 def npv_panel(panel, forecast: dict, nowcast: dict, supply_chain: dict,
@@ -74,5 +104,6 @@ def npv_panel(panel, forecast: dict, nowcast: dict, supply_chain: dict,
             "option_premium_pct": round(100 * option_val / (abs(d["npv"]) + 1e-6), 1),
             "pv_explicit": d["pv_explicit"],
             "pv_terminal": d["pv_terminal"],
+            "payback_years": d["payback_years"],
         }
     return out

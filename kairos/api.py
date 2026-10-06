@@ -269,6 +269,7 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
         "table": _df_to_json(summary.get("table")),
         "chart": _chart_to_json(summary.get("chart")),
         "router_critic": result.get("router_critic"),
+        "rerouted_from": result.get("rerouted_from"),
         "critic": (result.get("state") or {}).get("critic"),
     }
 

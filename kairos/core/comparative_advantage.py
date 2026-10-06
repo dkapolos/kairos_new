@@ -85,6 +85,18 @@ _SBS_TABLE_BY_SECTION = {
 
 
 def _sbs_table_for(nace_class: str) -> str | None:
+    # A hyphenated EU KLEMS sub-sector BAND ("C10-C12", "J62-J63"...) is not
+    # a real Eurostat SBS nace_r2 codelist value — SBS wants a section letter
+    # or a specific 2/3/4-digit class (e.g. "C20", "C1051"), never a range.
+    # Sending one anyway doesn't fail fast: the live eurostat package's
+    # provider-fallback + retry logic can take 20-45+ MINUTES to surface the
+    # resulting INVALID_QUERY_DIMENSION_VALUE fault (observed live). Treat it
+    # the same as "no SBS coverage" (RCA honestly undefined) up front instead
+    # — router.extract_sectors() can hand this module a band directly
+    # (router.py's _SUBSECTOR_WORDS), so this guard must live here, not just
+    # at the caller.
+    if "-" in nace_class:
+        return None
     return _SBS_TABLE_BY_SECTION.get(nace_class[0].upper())
 
 
@@ -253,26 +265,37 @@ def sector_specialization(countries: list[str], nace_class: str,
 
 
 def rca_by_country(sector: str, countries: list[str],
-                   as_of_year: int | None = None) -> dict[str, float]:
+                   as_of_year: int | None = None,
+                   product_class: str | None = None) -> dict[str, float]:
     """Thin convenience wrapper for callers (agent_xai) that just want
-    {country: rca} for KAIROS's single-NACE-letter `sector` state field, with
-    no per-country entry at all where RCA is undefined (no data / no SBS
-    coverage for that section) — a bare dict a caller can `.get(c)` safely.
+    {country: rca} for KAIROS's `sector` state field (a section letter or an
+    EU KLEMS sub-sector band, e.g. "C10-C12"), with no per-country entry at
+    all where RCA is undefined (no data / no SBS coverage for that section)
+    — a bare dict a caller can `.get(c)` safely.
+    `product_class`: optionally a FINER product-level SBS code than
+    `sector` (e.g. sector="C10-C12", product_class="C1051" for dairy
+    specifically — see sector_specialization()'s nace_class/nace_group
+    split, where this becomes nace_class and `sector` becomes nace_group).
+    When omitted, `sector` is used for both (as before).
     `as_of_year`: see sector_specialization()."""
-    out = sector_specialization(countries, nace_class=sector, as_of_year=as_of_year)
+    out = sector_specialization(countries, nace_class=product_class or sector,
+                                nace_group=sector, as_of_year=as_of_year)
     return {c: v["rca"] for c, v in out["by_country"].items() if v.get("rca") is not None}
 
 
 def business_demography_by_country(sector: str, countries: list[str],
-                                   as_of_year: int | None = None) -> dict[str, dict]:
+                                   as_of_year: int | None = None,
+                                   product_class: str | None = None) -> dict[str, dict]:
     """{country: {"birth_rate_pct", "death_rate_pct"}} — enterprise dynamism
-    context alongside RCA (see module docstring), for KAIROS's single-NACE-
-    letter `sector`. Piggybacks on sector_specialization()'s cached fetches
+    context alongside RCA (see module docstring), for KAIROS's `sector`
+    state field. Piggybacks on sector_specialization()'s cached fetches
     (same TTL cache as rca_by_country — calling both costs one live fetch,
-    not two, as long as `as_of_year` matches), and drops a country entirely
-    if neither rate is available rather than reporting a fabricated 0.
-    `as_of_year`: see sector_specialization()."""
-    out = sector_specialization(countries, nace_class=sector, as_of_year=as_of_year)
+    not two, as long as `as_of_year`/`product_class` match), and drops a
+    country entirely if neither rate is available rather than reporting a
+    fabricated 0. `product_class`: see rca_by_country(). `as_of_year`: see
+    sector_specialization()."""
+    out = sector_specialization(countries, nace_class=product_class or sector,
+                                nace_group=sector, as_of_year=as_of_year)
     result = {}
     for c, v in out["by_country"].items():
         d = {k: v[k] for k in ("birth_rate_pct", "death_rate_pct") if v.get(k) is not None}

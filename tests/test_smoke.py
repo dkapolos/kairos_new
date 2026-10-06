@@ -130,6 +130,89 @@ def test_sector_extraction():
     assert "C" in extract_sectors("how does manufacturing affect finance")
 
 
+def test_build_vs_buy_routes_to_full_recommendation():
+    # Greenfield-vs-M&A questions have exactly one skill that can answer them
+    # honestly (full_recommendation, via fdi.py's real net-FDI-flow signal +
+    # its "no public greenfield-vs-M&A split exists" caveat) — a hard
+    # precedence rule in route() sends them there directly, bypassing the LLM
+    # router entirely (checked before any LLM call, so this is safe under
+    # KAIROS_NO_LLM=1 too).
+    from kairos.core.router import route
+    for q in ("Should I do a greenfield investment or an acquisition?",
+              "Αξίζει να στήσω από το μηδέν ή να κάνω εξαγορά;",
+              "Is this an M&A opportunity or a brownfield build?"):
+        r = route(q)
+        assert r["skill_id"] == "full_recommendation"
+        assert r["source"] == "rule"
+
+
+def test_build_vs_buy_rule_respects_exclude():
+    from kairos.core.router import route
+    r = route("Should I do a greenfield investment or an acquisition?",
+              exclude=frozenset({"full_recommendation"}))
+    assert r["skill_id"] != "full_recommendation"
+
+
+def test_answer_reroutes_once_when_critic_flags_mismatch(monkeypatch):
+    # router_critic used to be pure transparency metadata — computed and
+    # shown, never acted on, so a question the critic itself flagged as a
+    # skill mismatch still got answered by the wrong skill. answer() now
+    # retries once (excluding the rejected skill) and switches only if the
+    # retry isn't itself flagged "questionable" — this test forces that
+    # branch with mocks so it needs no live LLM/network call.
+    import kairos.core.router as router_mod
+
+    def fake_route(question, exclude=frozenset()):
+        if "crisis_nowcast" not in exclude:
+            return {"skill_id": "crisis_nowcast", "rationale": "first pick", "source": "llm"}
+        return {"skill_id": "forecast_growth", "rationale": "retry pick", "source": "llm"}
+
+    def fake_critique(question, decision, skill_title="", skill_description=""):
+        if decision["skill_id"] == "crisis_nowcast":
+            return {"verdict": "questionable", "reasoning": "mismatched skill"}
+        return {"verdict": "sound", "reasoning": "fits"}
+
+    def fake_run_skill(skill_id, sector="M", quarter="2022Q1", state=None):
+        return {"log": [], "skill_id_ran": skill_id}
+
+    monkeypatch.setattr(router_mod, "route", fake_route)
+    monkeypatch.setattr(router_mod, "critique_skill_choice", fake_critique)
+    monkeypatch.setattr(router_mod, "run_skill", fake_run_skill)
+
+    res = router_mod.answer("Should I acquire or build from scratch?", "M", "2022Q1")
+    assert res["skill_id"] == "forecast_growth"
+    assert res["rerouted_from"] == {"skill_id": "crisis_nowcast",
+                                    "skill_title": "Crisis early-warning (nowcasting)",
+                                    "reasoning": "mismatched skill"}
+    assert res["router_critic"]["verdict"] == "sound"
+
+
+def test_answer_does_not_flip_flop_between_two_questionable_skills(monkeypatch):
+    # If the retry is ALSO flagged "questionable", answer() must keep the
+    # ORIGINAL pick rather than switching to an equally-rejected one — exactly
+    # one extra LLM round-trip either way, never a loop.
+    import kairos.core.router as router_mod
+
+    def fake_route(question, exclude=frozenset()):
+        if "crisis_nowcast" not in exclude:
+            return {"skill_id": "crisis_nowcast", "rationale": "first pick", "source": "llm"}
+        return {"skill_id": "forecast_growth", "rationale": "retry pick", "source": "llm"}
+
+    def fake_critique(question, decision, skill_title="", skill_description=""):
+        return {"verdict": "questionable", "reasoning": "neither fits well"}
+
+    def fake_run_skill(skill_id, sector="M", quarter="2022Q1", state=None):
+        return {"log": [], "skill_id_ran": skill_id}
+
+    monkeypatch.setattr(router_mod, "route", fake_route)
+    monkeypatch.setattr(router_mod, "critique_skill_choice", fake_critique)
+    monkeypatch.setattr(router_mod, "run_skill", fake_run_skill)
+
+    res = router_mod.answer("An ambiguous question.", "M", "2022Q1")
+    assert res["skill_id"] == "crisis_nowcast"
+    assert res["rerouted_from"] is None
+
+
 def test_fmols_beats_ols_under_endogeneity():
     """FMOLS's whole point is correcting the bias plain OLS has when a
     regressor is endogenous (correlated with the equation error) in a

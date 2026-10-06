@@ -106,6 +106,11 @@ for m in st.session_state.msgs:
         if m.get("routing"):
             r = m["routing"]
             with st.expander(f"🔎 Routed to: {r['skill_title']}  ·  via {r['router_source']}"):
+                rf = r.get("rerouted_from")
+                if rf:
+                    st.markdown(f"**Rerouted:** the automatic review flagged "
+                               f"'{rf['skill_title']}' as a mismatch ({rf['reasoning']}) "
+                               f"— retried and switched to this skill instead.")
                 st.markdown(f"**Why:** {r['rationale']}")
                 st.markdown("**Agents run (in order):** " + " → ".join(r["agents_run"]))
                 rc = r.get("router_critic", {})
@@ -144,8 +149,14 @@ if q:
             st.markdown(expl)
         routing = {"skill_title": res["skill_title"], "rationale": res["rationale"],
                    "router_source": res["router_source"], "agents_run": res["agents_run"],
-                   "router_critic": res.get("router_critic", {})}
+                   "router_critic": res.get("router_critic", {}),
+                   "rerouted_from": res.get("rerouted_from")}
         with st.expander(f"🔎 Routed to: {res['skill_title']}  ·  via {res['router_source']}"):
+            rf = routing["rerouted_from"]
+            if rf:
+                st.markdown(f"**Rerouted:** the automatic review flagged "
+                           f"'{rf['skill_title']}' as a mismatch ({rf['reasoning']}) "
+                           f"— retried and switched to this skill instead.")
             st.markdown(f"**Why:** {res['rationale']}")
             st.markdown("**Agents run (in order):** " + " → ".join(res["agents_run"]))
             rc = routing["router_critic"]
