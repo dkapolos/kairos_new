@@ -40,3 +40,6 @@ outputs/news/
 
 # Public-mode secrets (ngrok domain + API key)
 public.env
+
+# Node
+node_modules/
