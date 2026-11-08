@@ -95,7 +95,7 @@ function useModels() {
     let cancelled = false;
     let attempt = 0;
     const tryFetch = () => {
-      fetch(`${API}/models`)
+      fetch(`${API}/models`, { headers: { ...AUTH_HEADERS } })
         .then((r) => r.json())
         .then((d) => {
           if (cancelled || !Array.isArray(d.models) || !d.models.length) throw new Error("empty");
@@ -129,7 +129,7 @@ function useSectors() {
     let cancelled = false;
     let attempt = 0;
     const tryFetch = () => {
-      fetch(`${API}/sectors`)
+      fetch(`${API}/sectors`, { headers: { ...AUTH_HEADERS } })
         .then((r) => r.json())
         .then((d) => {
           if (cancelled || !Array.isArray(d) || !d.length) throw new Error("empty");

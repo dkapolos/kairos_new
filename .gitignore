@@ -37,3 +37,6 @@ outputs/twin/
 # Generated caches (per-machine)
 outputs/fdi_cache/
 outputs/news/
+
+# Public-mode secrets (ngrok domain + API key)
+public.env

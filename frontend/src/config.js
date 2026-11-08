@@ -9,14 +9,21 @@
  */
 export const API =
   (typeof window !== "undefined" && window.KAIROS_API) ||
+  import.meta.env.VITE_KAIROS_API ||
   "http://localhost:8000";
 
 // Only sent if set (window.KAIROS_API_KEY) — the backend's KAIROS_API_KEY is
 // unset by default (no auth) for local dev, so omitting the header keeps
 // working exactly as before unless the deployment has opted into auth.
 export const API_KEY =
-  typeof window !== "undefined" ? window.KAIROS_API_KEY : undefined;
-export const AUTH_HEADERS = API_KEY ? { "X-API-Key": API_KEY } : {};
+  (typeof window !== "undefined" ? window.KAIROS_API_KEY : undefined) ||
+  import.meta.env.VITE_KAIROS_API_KEY;
+// ngrok's free tier serves a browser-warning interstitial instead of the API
+// unless this header is present; any other host simply ignores it.
+export const AUTH_HEADERS = {
+  "ngrok-skip-browser-warning": "1",
+  ...(API_KEY ? { "X-API-Key": API_KEY } : {}),
+};
 
 export const PALETTE = {
   ink: "#0E1A1B",        // near-black teal-navy (background)
