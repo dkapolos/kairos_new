@@ -78,6 +78,9 @@ app = FastAPI(title="KAIROS API",
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv("KAIROS_CORS_ORIGINS", "*").split(","),
+    # Vercel serves every deployment from its own hash URL as well as the stable
+    # alias, so an exact-match list breaks on each redeploy; this pattern covers them.
+    allow_origin_regex=os.getenv("KAIROS_CORS_ORIGIN_REGEX") or None,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
