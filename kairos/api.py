@@ -108,7 +108,9 @@ def require_api_key(x_api_key: str | None = Header(None)) -> None:
 
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, examples=["Where should I invest in IT services?"])
-    sector: str = Field("M", description="NACE sector code, e.g. 'M' or 'C'")
+    sector: str | None = Field(None, description="Optional NACE sector code, e.g. 'M' or 'C'. "
+                                                 "When omitted the sector is read from the question; "
+                                                 "if it names none, the answer asks for one.")
     quarter: str = Field(default_factory=current_quarter,
                         description="Nowcast uses only data available up to this quarter "
                                     "(advanced) — defaults to the current quarter (latest "
@@ -197,7 +199,7 @@ def _validate_sector_code(code: str | None) -> None:
 
 
 def _validate_sector(req: AskRequest) -> None:
-    if not req.sector or req.sector not in NACE_SECTORS:
+    if req.sector is not None and req.sector not in NACE_SECTORS:
         # Was previously returned as a 200 OK with an {"error": ...} body —
         # indistinguishable from a real result to any caller that only checks
         # the HTTP status, letting a client silently proceed on bad input.
@@ -222,6 +224,14 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
     set_model_override(req.model)
     result = answer(req.question, sector=req.sector, quarter=req.quarter,
                      on_progress=on_progress)
+    if result.get("needs_clarification"):
+        return {"skill_id": "clarify", "routed_to": result["rationale"],
+                "sector": None, "requested_sector": None,
+                "needs_clarification": True,
+                "model": req.model or get_llm().model,
+                "text": result["clarification"], "table": None, "chart": None,
+                "router_critic": result.get("router_critic"),
+                "rerouted_from": result.get("rerouted_from"), "critic": None}
     summary = summarize(result)
     text = summary.get("text", "") or ""
     # List-style skills skip the explain() narrative pass (their text is

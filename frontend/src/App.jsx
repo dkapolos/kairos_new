@@ -233,9 +233,6 @@ function Message({ m }) {
             ↻ rerouted from '{m.rerouted_from.skill_title}' (automatic review: {m.rerouted_from.reasoning})
           </div>
         )}
-        {!isUser && m.sectorNote && (
-          <div className="kx-badge kx-badge-warn">⚠ {m.sectorNote}</div>
-        )}
         {!isUser && m.routerCritic && m.routerCritic.verdict && m.routerCritic.verdict !== "not_evaluated" && (
           <div className={`kx-badge ${m.routerCritic.verdict === "questionable" ? "kx-badge-warn" : ""}`}>
             {m.routerCritic.verdict === "sound" ? "✓" : "⚠"} automatic review: {m.routerCritic.verdict}
@@ -264,8 +261,9 @@ export default function App() {
   const [model, setModel] = useState("");
   const [advanced, setAdvanced] = useState(false);
   // "chat" asks questions; "twin" reads the stored system state. One app, two
-  // pages: the sidebar's sector/quarter/live controls drive both, so the twin
-  // you sync is the twin the chat answers from.
+  // pages: the sidebar's quarter/live controls drive both. The twin's sector is
+  // picked on the twin page itself; in chat the user names the sector in the
+  // question (the backend resolves it from the text).
   const [view, go] = useHashRoute();
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
@@ -319,7 +317,7 @@ export default function App() {
         // backend treats a missing/null model as "use the server default"
         // (AskRequest.model: str | None = None) but "" would fail
         // _validate_model as an unrecognized model name.
-        body: JSON.stringify({ question: q, sector, quarter, live, ...(model ? { model } : {}) }),
+        body: JSON.stringify({ question: q, quarter, live, ...(model ? { model } : {}) }),
       });
       if (!res.ok) {
         // The engine DID respond (e.g. a 422 validation error, or a 500) —
@@ -340,10 +338,6 @@ export default function App() {
         role: "bot", text: d.text, table: d.table, chart: d.chart,
         routed_to: d.routed_to, error: d.error, routerCritic: d.router_critic,
         model: d.model, rerouted_from: d.rerouted_from,
-        // the sector actually analysed can differ from what was requested
-        // (e.g. the question names a different sector) — show that if so.
-        sectorNote: (d.sector && d.requested_sector && d.sector !== d.requested_sector)
-          ? `analysed sector ${d.sector} (requested ${d.requested_sector})` : null,
       }]);
     } catch (e) {
       setMessages((m) => [...m, {
@@ -356,7 +350,7 @@ export default function App() {
       setBusy(false);
       setProgress(null);
     }
-  }, [input, busy, sector, quarter, live, model, pollJob]);
+  }, [input, busy, quarter, live, model, pollJob]);
 
   const onKey = (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
@@ -375,19 +369,6 @@ export default function App() {
             <div className="kx-tagline">EU strategic foresight</div>
           </div>
         </div>
-
-        <label className="kx-field">
-          <span>Sector</span>
-          <select value={sector} disabled={busy} onChange={(e) => setSector(e.target.value)}>
-            {sectors.map((s) => <option key={s.code} value={s.code}>{s.code} — {s.name}</option>)}
-          </select>
-          {!sectorsLive && (
-            <small style={{ color: PALETTE.warn }}>
-              Not connected to the API yet — showing the full sector list offline;
-              retrying…
-            </small>
-          )}
-        </label>
 
         <label className="kx-field">
           <span>Model</span>
@@ -428,7 +409,7 @@ export default function App() {
         )}
         {busy && (
           <small className="kx-side-note">
-            Settings locked while an answer is in progress — changing sector/quarter/live
+            Settings locked while an answer is in progress — changing quarter/live
             mid-request could produce an answer that doesn't match what's shown here.
           </small>
         )}
@@ -456,7 +437,8 @@ export default function App() {
         </nav>
 
         {view === "twin" ? (
-          <TwinView sector={sector} quarter={quarter} live={live} />
+          <TwinView sector={sector} sectors={sectors} sectorsLive={sectorsLive}
+            onSectorChange={setSector} quarter={quarter} live={live} />
         ) : (
         <>
         <div className="kx-thread" ref={scrollRef}>
@@ -476,7 +458,7 @@ export default function App() {
               <button className="kx-twincard" onClick={() => go("twin")}>
                 <span className="kx-twincard-label">Digital twin</span>
                 <span className="kx-twincard-text">
-                  The stored state of sector {sector} — current readings, what
+                  The stored state of an EU sector's network — current readings, what
                   changed since last time, and what-if scenarios.
                 </span>
                 <span className="kx-twincard-go">Open →</span>
@@ -504,7 +486,7 @@ export default function App() {
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKey}
             rows={1}
-            placeholder="Ask about a sector or country…  (English & Greek supported)"
+            placeholder="Ask about a sector or country — name the sector in your question if you want one…  (English & Greek supported)"
           />
           <button className="kx-send" onClick={() => send()} disabled={busy || !input.trim()}>
             Analyse

@@ -705,9 +705,48 @@ def run_skill(skill_id: str, sector: str = "M", quarter: str = current_quarter()
     return s
 
 
-def answer(question: str, sector: str = "M", quarter: str = current_quarter(),
+# Skills whose answer doesn't depend on which sector is analysed — everything
+# else runs on a sector-country panel, so with no sector in the question (and
+# none passed by the caller) answer() asks instead of silently defaulting.
+_SECTOR_AGNOSTIC_SKILLS = frozenset({
+    "dgp_benchmark", "dgp_novelty", "source_diagnostic", "leading_diagnostic",
+    "rl_evaluation", "news", "data_sources",
+})
+
+# "Which sector should I invest in?" — the question asks US to pick the sector.
+_SECTOR_CHOICE_RE = None
+
+
+def _asks_which_sector(question: str) -> bool:
+    import re
+    global _SECTOR_CHOICE_RE
+    if _SECTOR_CHOICE_RE is None:
+        _SECTOR_CHOICE_RE = re.compile(
+            r"\b(which|what|best|top)\b[^?.]{0,40}\bsectors?\b"
+            r"|\bsectors?\b[^?.]{0,40}\b(best|top|most)\b"
+            r"|ποι(ο|ος|α|ον)\s+(τομ[έε]α|κλ[άα]δο)|σε\s+ποι(ο|ον)\s+(τομ[έε]α|κλ[άα]δο)",
+            re.IGNORECASE)
+    return bool(_SECTOR_CHOICE_RE.search(question))
+
+
+def _clarification_text(question: str) -> str:
+    import re
+    from ..data.loader import NACE_SECTORS
+    options = ", ".join(f"{c} — {n}" for c, n in NACE_SECTORS.items())
+    if re.search(r"[\u0370-\u03ff]", question):
+        return ("Για ποιον τομέα να τρέξω την ανάλυση; Γράψε τον στο μήνυμά σου "
+                "(π.χ. «τομέας C» ή «μεταποίηση»).\n\nΔιαθέσιμοι τομείς: " + options)
+    return ("Which sector should I analyse? Name it in your message "
+            "(e.g. “sector C” or “manufacturing”).\n\nAvailable sectors: " + options)
+
+
+def answer(question: str, sector: str | None = None, quarter: str = current_quarter(),
            on_progress=None) -> dict:
-    """Full router pass: choose skill, run it, return result + transparency."""
+    """Full router pass: choose skill, run it, return result + transparency.
+
+    `sector=None` means the caller didn't pick one: the sector must then come
+    from the question text, otherwise a `{"needs_clarification": True, ...}`
+    result is returned instead of guessing a default."""
     decision = route(question)
     skill = SKILL_BY_ID[decision["skill_id"]]
     router_critic = critique_skill_choice(question, decision, skill.title, skill.description)
@@ -731,6 +770,17 @@ def answer(question: str, sector: str = "M", quarter: str = current_quarter(),
                                  "skill_title": skill.title,
                                  "reasoning": router_critic.get("reasoning")}
                 decision, skill, router_critic = retry_decision, retry_skill, retry_critic
+    if (sector is None and not extract_sectors(question)
+            and skill.id not in _SECTOR_AGNOSTIC_SKILLS
+            and not _asks_which_sector(question)):
+        return {"question": question, "skill_id": "clarify",
+                "skill_title": "Clarification needed",
+                "rationale": "No sector named in the question.",
+                "needs_clarification": True,
+                "clarification": _clarification_text(question),
+                "router_critic": router_critic, "rerouted_from": rerouted_from}
+    if sector is None:
+        sector = "M"  # sector-agnostic / "which sector?" questions: panel default
     extra = {}
     # A sector/sub-sector/product named directly in the question overrides
     # the caller-supplied `sector` (e.g. a UI dropdown default) — otherwise

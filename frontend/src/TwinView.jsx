@@ -885,7 +885,7 @@ function PurposePanel() {
   );
 }
 
-export default function TwinView({ sector, quarter, live }) {
+export default function TwinView({ sector, sectors = [], sectorsLive = true, onSectorChange, quarter, live }) {
   const [twin, setTwin] = useState(null);
   const [vintages, setVintages] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -959,9 +959,16 @@ export default function TwinView({ sector, quarter, live }) {
             or shock it without changing it.
           </p>
         </div>
-        <button className="tw-btn primary" onClick={sync} disabled={syncing}>
-          {syncing ? (live ? "Syncing live…" : "Syncing…") : "Sync now"}
-        </button>
+        <div className="tw-actions">
+          <select className="tw-select" value={sector} disabled={syncing}
+            aria-label="Sector" onChange={(e) => onSectorChange?.(e.target.value)}>
+            {sectors.map((s) => <option key={s.code} value={s.code}>{s.code} — {s.name}</option>)}
+          </select>
+          <button className="tw-btn primary" onClick={sync} disabled={syncing}>
+            {syncing ? (live ? "Syncing live…" : "Syncing…") : "Sync now"}
+          </button>
+          {!sectorsLive && <small className="tw-hint">API not reached — offline sector list</small>}
+        </div>
       </header>
 
       {syncing && live && (
@@ -1078,6 +1085,12 @@ const TWIN_CSS = `
 
 .tw-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; }
 .tw-head h1 { font-family: var(--serif); font-weight: 600; font-size: 27px; margin: 0 0 6px; }
+.tw-actions { display: flex; flex-direction: column; align-items: stretch; gap: 8px; min-width: 220px; }
+.tw-select {
+  background: ${PALETTE.panel}; color: inherit; border: 1px solid ${PALETTE.line};
+  border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 13px;
+}
+.tw-hint { color: ${PALETTE.warn}; font-size: 11px; }
 .tw-head p { color: ${PALETTE.soft}; font-size: 13.5px; line-height: 1.6; margin: 0; max-width: 620px; }
 
 .tw-btn {
