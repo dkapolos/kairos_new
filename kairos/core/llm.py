@@ -110,8 +110,42 @@ class LLM:
             console.print(f"[yellow]LangChain call failed ({e}); falling back to raw ollama.[/]")
             return None
 
+    @staticmethod
+    def _cloud_for(model: str) -> tuple[str, str] | None:
+        """(api_key, base_url) of the hosted provider serving `model`, if any."""
+        for key, base_url, models in CFG.cloud_providers:
+            if model in models:
+                return key, base_url
+        return None
+
+    def _chat_cloud(self, system: str, user: str, temperature: float, model: str,
+                    max_tokens: int | None, key: str, base_url: str) -> str:
+        """Hosted model (Kimi, Gemini) via an OpenAI-compatible endpoint (plain
+        httpx — no extra dependency). Returns "" on failure so callers use
+        their rule-based fallback, same contract as the Ollama path."""
+        import httpx
+        body: dict[str, Any] = {
+            "model": model, "temperature": temperature,
+            "messages": [{"role": "system", "content": system},
+                         {"role": "user", "content": user}],
+        }
+        if max_tokens is not None:
+            body["max_tokens"] = max_tokens
+        try:
+            r = httpx.post(f"{base_url.rstrip('/')}/chat/completions", json=body,
+                           headers={"Authorization": f"Bearer {key}"}, timeout=120)
+            r.raise_for_status()
+            return r.json()["choices"][0]["message"]["content"] or ""
+        except Exception as e:  # noqa: BLE001
+            console.print(f"[yellow]{model} call failed ({e}); falling back.[/]")
+            return ""
+
     def chat(self, system: str, user: str, temperature: float = 0.2, agent: str = "unknown",
              max_tokens: int | None = None, think: bool | str | None = None) -> str:
+        cloud = None if CFG.no_llm else self._cloud_for(get_model_override() or "")
+        if cloud:
+            return self._chat_cloud(system, user, temperature, get_model_override(),
+                                    max_tokens, *cloud)
         if not self.available:
             # `available` used to latch False permanently on the first failed
             # call for the life of the process — one transient Ollama hiccup
@@ -160,8 +194,9 @@ class LLM:
         picker. Falls back to just the configured default if Ollama is
         unreachable or the client's response shape is unrecognized (never
         raises — matches this module's never-crash-on-a-down-Ollama design)."""
+        kimi = [m for _, _, models in CFG.cloud_providers for m in models]
         if self._client is None:
-            return [self.model]
+            return [self.model, *kimi]
         try:
             resp = self._client.list()
             models = getattr(resp, "models", None)
@@ -172,9 +207,9 @@ class LLM:
                 name = getattr(m, "model", None) or (m.get("model") if isinstance(m, dict) else None)
                 if name:
                     names.append(name)
-            return names or [self.model]
+            return (names or [self.model]) + kimi
         except Exception:  # noqa: BLE001
-            return [self.model]
+            return [self.model, *kimi]
 
     def json(self, system: str, user: str, temperature: float = 0.1,
               agent: str = "unknown", max_tokens: int | None = None,

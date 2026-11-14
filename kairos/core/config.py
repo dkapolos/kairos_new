@@ -36,6 +36,28 @@ class Config:
     ollama_model: str = os.getenv("KAIROS_OLLAMA_MODEL", "qwen3.5:35b-a3b")
     ollama_host: str = os.getenv("KAIROS_OLLAMA_HOST", "http://localhost:11434")
     no_llm: bool = _bool(os.getenv("KAIROS_NO_LLM"), False)
+    # Hosted alternatives to Ollama (Kimi/Moonshot, Google Gemini). Both speak
+    # the OpenAI-compatible chat API; a provider is only offered in the model
+    # picker when its key is set, and its model names are routed to it instead
+    # of Ollama (see cloud_providers).
+    kimi_api_key: str = os.getenv("KAIROS_KIMI_API_KEY", "")
+    kimi_base_url: str = os.getenv("KAIROS_KIMI_BASE_URL", "https://api.moonshot.ai/v1")
+    kimi_models: tuple[str, ...] = tuple(
+        m.strip() for m in os.getenv("KAIROS_KIMI_MODELS", "kimi-k2-0905-preview,kimi-k2-turbo-preview").split(",")
+        if m.strip())
+    gemini_api_key: str = os.getenv("KAIROS_GEMINI_API_KEY", "")
+    gemini_base_url: str = os.getenv("KAIROS_GEMINI_BASE_URL",
+                                     "https://generativelanguage.googleapis.com/v1beta/openai")
+    gemini_models: tuple[str, ...] = tuple(
+        m.strip() for m in os.getenv("KAIROS_GEMINI_MODELS", "gemini-3.5-flash,gemini-3.5-flash-lite").split(",")
+        if m.strip())
+
+    @property
+    def cloud_providers(self) -> list[tuple[str, str, tuple[str, ...]]]:
+        """(api_key, base_url, models) for each hosted provider with a key set."""
+        return [p for p in ((self.kimi_api_key, self.kimi_base_url, self.kimi_models),
+                            (self.gemini_api_key, self.gemini_base_url, self.gemini_models))
+                if p[0]]
     # The default model is a REASONING model: left to its own default, it
     # emits a <think>...</think> block before every answer, even a one-line
     # JSON classification — llm.py's json() docstring documents 200s+ per
