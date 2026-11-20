@@ -24,6 +24,9 @@ class KairosState(TypedDict, total=False):
     sector: str                 # e.g. "M" (KIBS), or an EU KLEMS sub-sector band ("C10-C12")
     quarter: str                # e.g. "2022Q1"
     ceo_posture: dict[str, float]  # risk_appetite, time_horizon, stakeholder
+    home_country: str | None       # ISO3 of the user's existing operation (None = greenfield question)
+    question_mode: str | None      # "stay_vs_foreign" | "expand_abroad" (None when no home country)
+    option_evaluation: dict[str, Any]  # home_base.evaluate(): STAY vs EXPAND ranking, RCA sensitivity
     rca_nace_class: str | None  # optional FINER product-level SBS code than `sector` for
                                 # agent_xai's comparative-advantage read (router.extract_rca_hint)
 
@@ -60,6 +63,9 @@ class KairosState(TypedDict, total=False):
     game_theory: dict[str, Any]     # Agent 9 (static Nash)
     competitive_rl: dict[str, Any]  # Agent 9.5 (MADDPG)
     npv: dict[str, Any]             # Agent 10
+    risk_ranking: Any               # Agent 10: DataFrame, gate + CE_NPV rank (core/risk_scoring.py)
+    npv_check: dict[str, Any]       # Agent 10: cross-country NPV unit/scale consistency check
+    sensitivity: dict[str, Any]     # Agent 10: posture sweep, switchover point, robustness verdict
     xai: dict[str, Any]             # Agent 7.5/7.6
     comparative_advantage: dict[str, float] | None  # {country: RCA} for this sector, Agent 7.5/7.6
     business_demography: dict[str, dict] | None  # {country: {birth/death rate}}, Agent 7.5/7.6
@@ -72,10 +78,14 @@ class KairosState(TypedDict, total=False):
 
 
 def new_state(sector: str, quarter: str,
-              ceo_posture: dict[str, float] | None = None) -> KairosState:
+              ceo_posture: dict[str, float] | None = None,
+              home_country: str | None = None,
+              question_mode: str | None = None) -> KairosState:
     return KairosState(
         sector=sector,
         quarter=quarter,
+        home_country=home_country,
+        question_mode=question_mode,
         ceo_posture=ceo_posture or {"risk_appetite": 0.4, "time_horizon": 0.6,
                                     "stakeholder": 0.5},
         log=[],

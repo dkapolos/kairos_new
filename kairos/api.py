@@ -117,6 +117,10 @@ class AskRequest(BaseModel):
                                     "data); set an earlier one for a point-in-time backtest.")
     explain: bool = Field(True, description="Add an LLM natural-language explanation if available")
     live: bool = Field(True, description="Use live Eurostat/World Bank/GDELT data where relevant")
+    home_country: str | None = Field(None, description="ISO3 code or name of the country the user's "
+                                                        "business already operates in (e.g. 'GRC'). "
+                                                        "Enables the STAY & STRENGTHEN vs EXPAND comparison; "
+                                                        "when omitted it is read from the question.")
     model: str | None = Field(None, description="Ollama model to use for this request, e.g. "
                                                   "'qwen3.5:35b-a3b' (see GET /models for what's "
                                                   "pulled). Defaults to the server's configured model.")
@@ -209,6 +213,24 @@ def _validate_sector(req: AskRequest) -> None:
                    f"{list(NACE_SECTORS.keys())}")
 
 
+def _validate_home_country(req: AskRequest) -> None:
+    from .core.home_base import valid_country
+    if req.home_country is not None and valid_country(req.home_country) is None:
+        raise HTTPException(status_code=422,
+                            detail=f"unknown home_country '{req.home_country}'. Use an ISO3 code "
+                                   f"(e.g. GRC) or a country name from the 23-country panel.")
+
+
+def _option_evaluation_json(ev: dict | None) -> dict[str, Any] | None:
+    """home_base.evaluate() minus the DataFrame (the table is already in `table`)."""
+    if not ev:
+        return None
+    return {"home_country": ev["home_country"], "mode": ev["mode"], "bottom_line": ev["bottom_line"],
+            "head_to_head": ev["head_to_head"], "rca_weight": ev["rca_weight"],
+            "rca_sensitivity": ev["sensitivity"],
+            "missing_rca_scenarios": ev["missing_rca_scenarios"]}
+
+
 def _validate_model(req: AskRequest) -> None:
     if req.model is None:
         return  # server default — always valid
@@ -223,7 +245,7 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
     set_live(req.live)
     set_model_override(req.model)
     result = answer(req.question, sector=req.sector, quarter=req.quarter,
-                     on_progress=on_progress)
+                     on_progress=on_progress, home_country=req.home_country)
     if result.get("needs_clarification"):
         return {"skill_id": "clarify", "routed_to": result["rationale"],
                 "sector": None, "requested_sector": None,
@@ -284,6 +306,8 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
         "router_critic": result.get("router_critic"),
         "rerouted_from": result.get("rerouted_from"),
         "critic": (result.get("state") or {}).get("critic"),
+        "home_country": (result.get("home_base") or {}).get("home_country"),
+        "option_evaluation": _option_evaluation_json((result.get("state") or {}).get("option_evaluation")),
     }
 
 
@@ -588,6 +612,7 @@ def news_fetch(request: Request, req: NewsFetchRequest,
 def ask(request: Request, req: AskRequest, _auth: None = Depends(require_api_key)) -> dict[str, Any]:
     _validate_sector(req)
     _validate_model(req)
+    _validate_home_country(req)
     return _run_ask(req)
 
 
@@ -599,6 +624,7 @@ def ask_async(request: Request, req: AskRequest, _auth: None = Depends(require_a
     slow (e.g. the 'showcase' skill can take 25+ minutes)."""
     _validate_sector(req)  # fail fast, before creating a job for input that can never succeed
     _validate_model(req)
+    _validate_home_country(req)
     job_id = jobs.create_job()
 
     def _task() -> dict[str, Any]:

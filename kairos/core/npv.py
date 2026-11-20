@@ -75,17 +75,31 @@ def dcf_npv(revenue_base: float, growth: float, wacc: float,
 
 
 def npv_panel(panel, forecast: dict, nowcast: dict, supply_chain: dict,
-              real_options: dict, base_rate: float = 0.04) -> dict:
+              real_options: dict, base_rate: float = 0.04, horizon: int = 5,
+              normalize_currency: bool | None = None) -> dict:
+    """`normalize_currency` (default CFG.npv_normalize_currency): convert the
+    revenue base from national currency to EUR (core/fx.py) so NPVs are
+    comparable across countries. Every money field is then in EUR; the
+    un-normalized figure is kept as `expanded_npv_native` (+ `native_currency`,
+    `fx_per_eur`) so the unit-consistency check can show what the raw
+    comparison would have looked like. NPV is linear in the revenue base, so
+    native = EUR * fx_per_eur exactly."""
+    from .config import CFG
+    from .fx import currency, per_eur
+    if normalize_currency is None:
+        normalize_currency = CFG.npv_normalize_currency
     out = {}
     sc = supply_chain.get("by_country", {})
     for _, row in panel.iterrows():
         c = row["country"]
-        rev_base = float(row["VA_Q"]) / 1000.0          # scale to a project size
+        fx = per_eur(c)
+        rev_native = float(row["VA_Q"]) / 1000.0        # scale to a project size
+        rev_base = rev_native / fx if normalize_currency else rev_native
         growth = forecast.get(c, {}).get("adjusted_growth", 0.0)
         cp = float(nowcast.get("crisis_prob", {}).get(c, 0.0))
         scr = float(sc.get(c, {}).get("risk_score", 0.0))
         wacc = _wacc(base_rate, cp, scr)
-        d = dcf_npv(rev_base, growth, wacc)
+        d = dcf_npv(rev_base, growth, wacc, horizon=horizon)
         # expand_value is priced on a normalized underlying S0=1 (see
         # agent_real_options in strategy.py: S0 = 1 + forecast_growth*5, K=1.0)
         # — i.e. 1 unit of S0 IS "today's project value", which is exactly what
@@ -105,5 +119,9 @@ def npv_panel(panel, forecast: dict, nowcast: dict, supply_chain: dict,
             "pv_explicit": d["pv_explicit"],
             "pv_terminal": d["pv_terminal"],
             "payback_years": d["payback_years"],
+            "currency": "EUR" if normalize_currency else currency(c),   # unit of the money fields
+            "native_currency": currency(c),
+            "fx_per_eur": fx,
+            "expanded_npv_native": round(expanded * (fx if normalize_currency else 1.0), 2),
         }
     return out

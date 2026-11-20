@@ -146,6 +146,23 @@ def agent_npv(s: KairosState) -> KairosState:
                     s["nowcast"], s["supply_chain"], s["real_options"])
     s["npv"] = out
     _log(s, "[Agent 10] DCF NPV (risk-adjusted WACC + terminal value) computed")
+    # Risk-adjusted country scoring on top of the NPVs: unit check, hard gate,
+    # CE_NPV ranking, posture sensitivity (see core/risk_scoring.py). Guarded
+    # like other optional enrichments so a failure here leaves the plain NPV
+    # output (and every downstream consumer) working as before.
+    try:
+        from ..core import risk_scoring as R
+        res = R.analyze(s)
+        s["risk_ranking"] = res["ranking"]
+        s["npv_check"] = res["unit_check"]
+        s["sensitivity"] = R.sensitivity(s, res["posture"], static=res["static"])
+        top = res["ranking"].iloc[0]
+        _log(s, f"[Agent 10] CE_NPV ranking (lambda={res['lambda']}, {res['horizon_years']}y): "
+                f"#1 {top['country']}; gate excluded "
+                f"{int((~res['ranking']['passed']).sum())}/{len(res['ranking'])}; "
+                f"units {'OK' if res['unit_check']['comparable'] else 'NOT COMPARABLE'}")
+    except Exception as e:  # noqa: BLE001
+        _log(s, f"[Agent 10] risk-adjusted scoring skipped ({type(e).__name__}: {e})")
     return s
 
 
@@ -171,8 +188,11 @@ def agent_xai(s: KairosState) -> KairosState:
                                                      product_class=product_class)
     except Exception:  # noqa: BLE001
         rca, demography = None, None
+    rr = s.get("risk_ranking")
+    top_override = rr.iloc[0]["country"] if rr is not None and len(rr) else None
     ex = explain(s["panel"], s["nowcast"], s["supply_chain"],
-                 s["forecast"].get("detail", {}), s["npv"], comparative_advantage=rca)
+                 s["forecast"].get("detail", {}), s["npv"], comparative_advantage=rca,
+                 top_cell_override=top_override)
     s["comparative_advantage"] = rca
     s["business_demography"] = demography
     cf = ex.get("counterfactual")
@@ -282,6 +302,11 @@ def agent_output(s: KairosState) -> KairosState:
         "decision_cell": best,
         "competitive_stance": s["competitive_rl"]["recommended_competitive_stance"],
         "expanded_npv": s["npv"][best]["expanded_npv"],
+        "ce_npv": (float(s["risk_ranking"].set_index("country").loc[best, "ce_npv"])
+                   if s.get("risk_ranking") is not None else None),
+        # Agent 9.5 evaluates ONE simulated market for the sector/quarter — the
+        # stance is sector-level, not specific to this country.
+        "competitive_stance_scope": "sector-level (not country-specific)",
         "option_premium_pct": s["npv"][best]["option_premium_pct"],
         "crisis_prob": s["nowcast"]["crisis_prob"][best],
         "supply_chain_risk": s["supply_chain"]["risk_score"][best],
@@ -438,7 +463,10 @@ def agent_output(s: KairosState) -> KairosState:
                    "profile — the posture numbers are system defaults unless the user set "
                    "them; (2) no false urgency ('immediately', 'must'); frame as a "
                    "recommendation with reasoning, not an order; (3) note this is one "
-                   "focus cell — the per-country table covers alternatives; (4) use only "
+                   "focus cell — the per-country table covers alternatives; the "
+                   "competitive_stance is a SECTOR-level result (competitive_stance_scope), "
+                   "never present it as a verdict on this specific country, and ce_npv is "
+                   "the risk-adjusted value the country ranking is based on; (4) use only "
                    "the numbers given for any figures — recent headlines, if present, may "
                    "be mentioned only as unverified real-world color, never as a computed "
                    "fact or a source of a number; (5) if you reference a headline, tag the "
@@ -492,8 +520,9 @@ def _fallback_narrative(rec: dict) -> str:
         extra.append(f"Net FDI inflow for this sector ({f['year']}): "
                      f"${f['net_inflow_usd_m']}M{g} — flow direction only, not a "
                      f"greenfield-vs-M&A split.")
-    return (f"For sector cell {rec['decision_cell']}, KAIROS recommends a "
-            f"'{rec['competitive_stance']}' stance. Expanded NPV is "
+    return (f"For sector cell {rec['decision_cell']}, the sector-level competitive "
+            f"simulation (not specific to this country) points to a '{rec['competitive_stance']}' "
+            f"stance. Expanded NPV is "
             f"{rec['expanded_npv']} with a {rec['option_premium_pct']}% option premium "
             f"over the static case. Crisis probability is {rec['crisis_prob']} and "
             f"supply-chain risk {rec['supply_chain_risk']}/100. {rec['counterfactual']} "

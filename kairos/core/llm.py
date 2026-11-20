@@ -55,6 +55,15 @@ class LLM:
         if CFG.no_llm:
             console.print("[yellow]KAIROS_NO_LLM=1 → running without the LLM (rule-based mode).[/]")
             return
+        if CFG.cloud_only:
+            hosted = [m for _, _, models in CFG.cloud_providers for m in models]
+            if not hosted:
+                console.print("[yellow]KAIROS_CLOUD_ONLY=1 but no Kimi/Gemini key set → rule-based mode.[/]")
+                return
+            self.model = CFG.cloud_default_model if CFG.cloud_default_model in hosted else hosted[0]
+            self.available = True
+            console.print(f"[green]Cloud-only[/] · default model = [bold]{self.model}[/]")
+            return
         try:
             import ollama
             self._client = ollama.Client(host=CFG.ollama_host)
@@ -142,9 +151,10 @@ class LLM:
 
     def chat(self, system: str, user: str, temperature: float = 0.2, agent: str = "unknown",
              max_tokens: int | None = None, think: bool | str | None = None) -> str:
-        cloud = None if CFG.no_llm else self._cloud_for(get_model_override() or "")
+        cloud_model = get_model_override() or (self.model if CFG.cloud_only else "")
+        cloud = None if CFG.no_llm else self._cloud_for(cloud_model)
         if cloud:
-            return self._chat_cloud(system, user, temperature, get_model_override(),
+            return self._chat_cloud(system, user, temperature, cloud_model,
                                     max_tokens, *cloud)
         if not self.available:
             # `available` used to latch False permanently on the first failed
@@ -195,6 +205,8 @@ class LLM:
         unreachable or the client's response shape is unrecognized (never
         raises — matches this module's never-crash-on-a-down-Ollama design)."""
         kimi = [m for _, _, models in CFG.cloud_providers for m in models]
+        if CFG.cloud_only:
+            return kimi
         if self._client is None:
             return [self.model, *kimi]
         try:

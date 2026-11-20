@@ -47,10 +47,12 @@ def _zscore(s: pd.Series) -> pd.Series:
 # can overturn an NPV gap of up to ~1 SD — enough to flip close calls (which
 # is the actual problem: NPV alone always favours the same large economy)
 # without letting RCA override a genuinely lopsided NPV difference on its own.
-RCA_RANKING_WEIGHT = 0.5
+from .config import CFG as _CFG
+RCA_RANKING_WEIGHT = _CFG.rca_weight
 
 
-def explain(panel, nowcast, supply_chain, forecast, npv, comparative_advantage=None) -> dict:
+def explain(panel, nowcast, supply_chain, forecast, npv, comparative_advantage=None,
+            top_cell_override=None) -> dict:
     """`comparative_advantage`: optional {country: RCA} from
     comparative_advantage.rca_by_country() for this state's sector. Blended
     into WHICH cell is picked as top_cell (a z-scored, weighted sum with
@@ -96,7 +98,10 @@ def explain(panel, nowcast, supply_chain, forecast, npv, comparative_advantage=N
         if rca.notna().sum() >= 2:  # need >=2 real values for a meaningful z-score
             ranking_score = ranking_score + RCA_RANKING_WEIGHT * _zscore(rca.fillna(rca.mean()))
             rca_used = True
-    top_cell = ranking_score.idxmax()
+    # top_cell_override: the CE_NPV-ranked, gate-passing #1 from Agent 10
+    # (core/risk_scoring.py) — the focus cell must be the same cell the ranking
+    # table recommends, not a second, NPV-only pick.
+    top_cell = top_cell_override if top_cell_override in df.index else ranking_score.idxmax()
     xi = df.loc[top_cell, FEATURES].to_numpy().reshape(1, -1)
 
     # --- attribution: SHAP if installed, else permutation importance ---

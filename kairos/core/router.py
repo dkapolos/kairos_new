@@ -741,7 +741,7 @@ def _clarification_text(question: str) -> str:
 
 
 def answer(question: str, sector: str | None = None, quarter: str = current_quarter(),
-           on_progress=None) -> dict:
+           on_progress=None, home_country: str | None = None) -> dict:
     """Full router pass: choose skill, run it, return result + transparency.
 
     `sector=None` means the caller didn't pick one: the sector must then come
@@ -782,6 +782,26 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
     if sector is None:
         sector = "M"  # sector-agnostic / "which sector?" questions: panel default
     extra = {}
+    # Home-base awareness (core/home_base.py): a user who already runs a business
+    # is not choosing among greenfield sites. "Where should I take my business?"
+    # from such a user is a scale-up/relocation question even if the router sent
+    # it to the generic recommendation.
+    import re
+    from . import home_base
+    hb = home_base.detect(question, home_country)
+    if (hb["existing_business"] and skill.id == "full_recommendation"
+            and re.search(r"\b(where|which (country|countries|market|markets))\b|που\b|ποια (χωρα|αγορα)", home_base._norm(question))):
+        skill = SKILL_BY_ID["startup_scaleup"]
+        decision = {**decision, "skill_id": skill.id,
+                    "rationale": "Existing business + 'where' question -> scale-up / relocation analysis."}
+    if skill.id == "startup_scaleup" and hb["existing_business"] and hb["home_country"] is None:
+        return {"question": question, "skill_id": "clarify",
+                "skill_title": "Clarification needed",
+                "rationale": "The question implies an existing business but names no home country.",
+                "needs_clarification": True,
+                "clarification": home_base.clarification_text(question),
+                "router_critic": router_critic, "rerouted_from": rerouted_from}
+    extra["home_base"] = hb
     # A sector/sub-sector/product named directly in the question overrides
     # the caller-supplied `sector` (e.g. a UI dropdown default) — otherwise
     # "I make furniture, where should I produce it?" would silently analyze
@@ -1072,7 +1092,10 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
         state = agent_setup(new_state(sector, quarter))
     elif skill.id == "full_recommendation":
         from .state import new_state
-        init_state = new_state(sector, quarter)
+        # home_country is threaded through for transparency; the CE_NPV ranking itself
+        # still treats every country as greenfield (answer.py says so when it is set).
+        init_state = new_state(sector, quarter, home_country=hb["home_country"],
+                               question_mode=hb["mode"] if hb["home_country"] else None)
         if rca_hint:
             init_state["rca_nace_class"] = rca_hint
         state = run_skill(skill.id, sector, quarter, state=init_state)
@@ -1103,10 +1126,12 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
                                  "query": question}
             except Exception:  # noqa: BLE001
                 pass
-    elif skill.id == "startup_scaleup" and rca_hint:
+    elif skill.id == "startup_scaleup":
         from .state import new_state
-        init_state = new_state(sector, quarter)
-        init_state["rca_nace_class"] = rca_hint
+        init_state = new_state(sector, quarter, home_country=hb["home_country"],
+                               question_mode=hb["mode"] if hb["home_country"] else None)
+        if rca_hint:
+            init_state["rca_nace_class"] = rca_hint
         state = run_skill(skill.id, sector, quarter, state=init_state)
     else:
         state = run_skill(skill.id, sector, quarter)
