@@ -643,6 +643,11 @@ def _summarize(result: dict) -> dict:
                              "rca_by_country": {r.country: (None if pd.isna(r.rca) else float(r.rca))
                                                 for r in df.itertuples()}}
         lines = [sverdict["headline"], ev["bottom_line"]]
+        rs = s.get("rca_status")
+        if rs:
+            out["rca_status"] = rs
+            if rs["state"] != "ok":
+                lines.append(rs["message"])          # failed / degraded / undefined-by-design: never silent
         if origin_rule is not None:
             from .news_aggregator import COUNTRY_NAMES
             lines.append(OG.explain(origin_rule, ranked, ev["ranked_without_origin"], home, COUNTRY_NAMES))
@@ -850,8 +855,11 @@ def _summarize(result: dict) -> dict:
             except Exception:  # noqa: BLE001
                 pass
         else:
-            lines.append("RCA is n/a (unavailable) for this sector, so it is not shown and "
-                         "does not enter the ranking.")
+            rs = s.get("rca_status")
+            if rs:
+                out["rca_status"] = rs
+            lines.append((rs["message"] + " " if rs and rs["state"] != "ok" else "")
+                         + "RCA is n/a (unavailable) for this run, so it is not shown and does not enter the ranking.")
         qa_notes: list[str] = []
         if rec.get("narrative"):
             # The focus-cell deep-dive is LLM-written upstream (Agent 11): hold it to the same
@@ -941,6 +949,9 @@ _EXPLAIN_SYSTEM = (
 )
 
 
+LAST_NARRATIVE_MODEL: str | None = None   # model that wrote the most recent narrative (reported in the API's qa block)
+
+
 def explain(question: str, result: dict, summary: dict, feedback: list[str] | None = None) -> str:
     """LLM-written explanation of a chat answer. Empty string if no LLM.
     `feedback`: violations from a previous attempt (see explain_validated)."""
@@ -1014,11 +1025,45 @@ def explain(question: str, result: dict, summary: dict, feedback: list[str] | No
     if feedback:
         user += ("\n\nYour previous answer was REJECTED by automatic checks. Rewrite it fixing ALL "
                  "of these, keeping everything else correct:\n- " + "\n- ".join(feedback))
+    from .greek_glossary import STYLE_PROMPT, apply_glossary
+    system = _EXPLAIN_SYSTEM + ("\n\nGREEK STYLE GUIDE: " + STYLE_PROMPT if lang_name == "Greek" else "")
+    from .model_context import get_model_override, set_model_override
+    prev = get_model_override()
+    strong = narrative_model(lang_name == "Greek")
+    global LAST_NARRATIVE_MODEL
+    LAST_NARRATIVE_MODEL = strong or prev or llm.model
     try:
-        text = llm.chat(_EXPLAIN_SYSTEM, user, temperature=0.3, agent="chat_explain")
-        return (text or "").strip()
+        if strong:
+            set_model_override(strong)          # the strongest available model writes the non-English narrative
+        text = llm.chat(system, user, temperature=0.3, agent="chat_explain")
+        text = (text or "").strip()
+        return apply_glossary(text) if lang_name == "Greek" else text
     except Exception:  # noqa: BLE001
         return ""
+    finally:
+        set_model_override(prev)
+
+
+def narrative_model(non_english: bool) -> str | None:
+    """Model for a non-English narrative: KAIROS_NARRATIVE_MODEL if available, else — when the model in effect is a
+    'lite' one — the strongest hosted non-lite model (a flash/pro). None = keep the model in effect."""
+    if not non_english:
+        return None
+    from .config import CFG
+    from .llm import get_llm
+    from .model_context import get_model_override
+    llm = get_llm()
+    try:
+        avail = llm.list_models()
+    except Exception:  # noqa: BLE001
+        return None
+    if CFG.narrative_model and CFG.narrative_model in avail:
+        return CFG.narrative_model
+    current = get_model_override() or llm.model
+    if "lite" not in (current or "").lower():
+        return None
+    stronger = [m for m in avail if "lite" not in m.lower() and ("flash" in m.lower() or "pro" in m.lower())]
+    return stronger[0] if stronger else None
 
 
 def validate_narrative(question: str, text: str, summary: dict) -> list[str]:
@@ -1027,8 +1072,11 @@ def validate_narrative(question: str, text: str, summary: dict) -> list[str]:
     from . import text_qa as QA
     from . import verdict as VD
     from .nace import check_nace_facts
-    out = (QA.check_scripts(text, QA.question_language(question)) + QA.check_sentences(text)
-           + QA.check_prompt_leak(text) + check_nace_facts(text))
+    from .greek_glossary import check_glossary
+    lang = QA.question_language(question)
+    out = (QA.check_scripts(text, lang) + QA.check_sentences(text)
+           + QA.check_prompt_leak(text) + check_nace_facts(text)
+           + (check_glossary(text) if lang == "el" else []))
     ctx = summary.get("qa_context")
     if ctx:
         out += VD.check_verdict_consistency(text, ctx["verdict"])
@@ -1053,7 +1101,8 @@ def explain_validated(question: str, result: dict, summary: dict,
             return "", {"passed": True, "attempts": attempt, "violations": [], "withheld": False}
         violations = validate_narrative(question, text, summary)
         if not violations:
-            return text, {"passed": True, "attempts": attempt, "violations": [], "withheld": False}
+            return text, {"passed": True, "attempts": attempt, "violations": [], "withheld": False,
+                          "narrative_model": LAST_NARRATIVE_MODEL}
         feedback = violations
     return "", {"passed": False, "attempts": max_attempts, "violations": violations, "withheld": True}
 
@@ -1093,7 +1142,9 @@ def translate_deterministic_text(question: str, text: str) -> str:
             user=f"User's question (for language only): {question}\n\n"
                  f"Text to translate:\n{text}{extra}",
             temperature=0.0, agent="skill_translate", think=False)
-        return repair_scripts((out or "").strip(), lang)[0]
+        from .greek_glossary import apply_glossary
+        cleaned = repair_scripts((out or "").strip(), lang)[0]
+        return apply_glossary(cleaned) if lang == "el" else cleaned
     try:
         out = once()
         bad = check_scripts(out, lang) if out else []

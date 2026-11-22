@@ -451,8 +451,15 @@ _SUBSECTOR_WORDS = {
 _PRODUCT_NACE_CLASS = {
     "yogurt": "C1051", "yoghurt": "C1051", "γιαούρτι": "C1051", "γιαουρτι": "C1051",
     "cheese": "C1051", "τυρί": "C1051", "τυρι": "C1051",
-    "parmesan": "C1051", "παρμεζάνα": "C1051", "παρμεζανα": "C1051",
+    "parmesan": "C1051", "παρμεζάνα": "C1051", "παρμεζανα": "C1051", "parmigiano": "C1051",
+    "feta": "C1051", "φέτα": "C1051", "φετα": "C1051", "mozzarella": "C1051",
+    "milk": "C1051", "γάλα": "C1051", "γαλα": "C1051",
     "dairy": "C1051", "γαλακτοκομικ": "C1051",
+    # distilled spirits / oils & fats / bakery (each verified to have 19-22 of 23 countries of SBS data)
+    "ouzo": "C1101", "ούζο": "C1101", "ουζο": "C1101", "tsipouro": "C1101", "spirits": "C1101", "vodka": "C1101", "whisky": "C1101",
+    "olive oil": "C1041", "ελαιόλαδο": "C1041", "ελαιολαδο": "C1041",
+    "bread": "C1071", "bakery": "C1071", "ψωμί": "C1071", "ψωμι": "C1071", "αρτοποιεί": "C1071", "αρτοποιει": "C1071",
+    "jamon": "C1013", "champagne": "C1102",
     "meat": "C1013", "κρέας": "C1013", "κρεας": "C1013",
     "cold cuts": "C1013", "αλλαντικά": "C1013", "αλλαντικα": "C1013",
     "cured meat": "C1013", "charcuterie": "C1013", "salami": "C1013", "prosciutto": "C1013",
@@ -743,7 +750,7 @@ def _clarification_text(question: str) -> str:
 def answer(question: str, sector: str | None = None, quarter: str = current_quarter(),
            on_progress=None, home_country: str | None = None,
            skill_id: str | None = None, sector_locked: bool = False,
-           no_home: bool = False) -> dict:
+           no_home: bool = False, product_text: str | None = None) -> dict:
     """Full router pass: choose skill, run it, return result + transparency.
 
     `sector=None` means the caller didn't pick one: the sector must then come
@@ -833,7 +840,9 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
     secs_named = extract_sectors(question)
     if secs_named and not sector_locked:
         sector = secs_named[0]
-    rca_hint = extract_rca_hint(question)
+    # the product-level RCA class comes from the question, or — when the product was only named in the user's
+    # answer to a clarifying question ("feta") — from that answer, so the RCA does not depend on the wording
+    rca_hint = extract_rca_hint(question) or (extract_rca_hint(product_text) if product_text else None)
     if skill.id == "resilience":
         secs = extract_sectors(question)
         sec = secs[0] if secs else sector

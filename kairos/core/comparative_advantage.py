@@ -54,10 +54,27 @@ counterfactual):
     convention as nowcasting.py and cross_country.py's news_sentiment).
 """
 from __future__ import annotations
+import datetime as _dt
+import json
+import logging
+import re
+import time
+
 import numpy as np
 import pandas as pd
 
 from .live_cache import cached_fetch
+
+log = logging.getLogger("kairos.rca")
+# Last fetch error per source, filled by the fetchers below. They still return None (their many callers rely
+# on that), but a failure is no longer silent: it is logged here and surfaced by rca_panel().
+FETCH_ERRORS: dict[str, str] = {}
+
+
+def _note_failure(source: str, detail: str, exc: Exception | None) -> None:
+    msg = f"{source} {detail}: " + (f"{type(exc).__name__}: {str(exc)[:120]}" if exc else "empty result")
+    FETCH_ERRORS[source] = msg
+    log.warning("RCA fetch problem — %s", msg)
 from ..data.loader import _EUROSTAT2_TO_ISO3
 
 # Reverse of loader.py's geo->ISO3 map. dict insertion order keeps the FIRST
@@ -84,6 +101,19 @@ _SBS_TABLE_BY_SECTION = {
 }
 
 
+_BAND = re.compile(r"^([A-Z])(\d{2})-([A-Z])(\d{2})$")
+
+
+def _band_codes(nace_class: str) -> list[str] | None:
+    """'C10-C12' -> ['C10','C11','C12'], 'J62-J63' -> ['J62','J63'] (same section, <= 10 divisions).
+    SBS has no range codes but does publish each 2-digit division, so a band's value added is the SUM of its
+    divisions. Anything else hyphenated (D-E, M-N, O-Q, R-S) has no division decomposition -> None."""
+    m = _BAND.match(nace_class or "")
+    if m and m.group(1) == m.group(3) and 0 < int(m.group(4)) - int(m.group(2)) <= 10:
+        return [f"{m.group(1)}{i:02d}" for i in range(int(m.group(2)), int(m.group(4)) + 1)]
+    return None
+
+
 def _sbs_table_for(nace_class: str) -> str | None:
     # A hyphenated EU KLEMS sub-sector BAND ("C10-C12", "J62-J63"...) is not
     # a real Eurostat SBS nace_r2 codelist value — SBS wants a section letter
@@ -96,7 +126,7 @@ def _sbs_table_for(nace_class: str) -> str | None:
     # (router.py's _SUBSECTOR_WORDS), so this guard must live here, not just
     # at the caller.
     if "-" in nace_class:
-        return None
+        return _SBS_TABLE_BY_SECTION.get(nace_class[0].upper()) if _band_codes(nace_class) else None
     return _SBS_TABLE_BY_SECTION.get(nace_class[0].upper())
 
 
@@ -104,8 +134,8 @@ def _to_geo(countries: list[str]) -> list[str]:
     return [_ISO3_TO_GEO.get(c.upper(), c.upper()[:2]) for c in countries]
 
 
-def _latest_by_geo(df: pd.DataFrame | None,
-                   as_of_year: int | None = None) -> dict[str, tuple[float, str]]:
+def _latest_by_geo(df: pd.DataFrame | None, as_of_year: int | None = None,
+                   n_codes: int = 1) -> dict[str, tuple[float, str]]:
     """{geo: (value, year)} using each row's most recent non-null year AT OR
     BEFORE `as_of_year` (default: no cut, truly latest) — the point-in-time
     read a caller reconstructing a past quarter needs, instead of always
@@ -117,6 +147,13 @@ def _latest_by_geo(df: pd.DataFrame | None,
         return {}
     years = [y for y in _YEARS if as_of_year is None or int(y) <= as_of_year]
     out = {}
+    if n_codes > 1:       # a band: sum its divisions, in the latest year where every division is published
+        for g, sub in df.groupby(geo_col):
+            for y in reversed(years):
+                if y in df.columns and len(sub) >= n_codes and sub[y].notna().all():
+                    out[str(g)] = (float(sub[y].astype(float).sum()), y)
+                    break
+        return out
     for _, row in df.iterrows():
         for y in reversed(years):
             if y not in df.columns:
@@ -134,11 +171,15 @@ def _fetch_sbs(countries: tuple[str, ...], nace: str, table: str) -> pd.DataFram
     try:
         df = eurostat.get_data_df(
             table,
-            filter_pars={"geo": list(countries), "nace_r2": [nace], "indic_sb": ["V12150"]},
+            filter_pars={"geo": list(countries), "nace_r2": nace.split(","), "indic_sb": ["V12150"]},
         )
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        _note_failure("sbs_sector", f"{table}/{nace}", e)
         return None
-    return df if df is not None and not df.empty else None
+    if df is None or df.empty:
+        _note_failure("sbs_sector", f"{table}/{nace}", None)
+        return None
+    return df
 
 
 @cached_fetch(ttl_seconds=6 * 3600)
@@ -150,9 +191,13 @@ def _fetch_sbs_total_economy(countries: tuple[str, ...]) -> pd.DataFrame | None:
             filter_pars={"geo": list(countries), "nace_r2": [_TOTAL_ECONOMY_NACE],
                          "indic_sb": ["V12150"]},
         )
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        _note_failure("sbs_total", "sbs_na_sca_r2", e)
         return None
-    return df if df is not None and not df.empty else None
+    if df is None or df.empty:
+        _note_failure("sbs_total", "sbs_na_sca_r2", None)
+        return None
+    return df
 
 
 @cached_fetch(ttl_seconds=6 * 3600)
@@ -191,7 +236,9 @@ def sector_specialization(countries: list[str], nace_class: str,
     group = nace_group or nace_class[0]
     table = _sbs_table_for(nace_class)
 
-    sector_va = _latest_by_geo(_fetch_sbs(geos, nace_class, table), as_of_year) if table else {}
+    codes = _band_codes(nace_class)
+    sector_va = (_latest_by_geo(_fetch_sbs(geos, ",".join(codes) if codes else nace_class, table), as_of_year,
+                                len(codes) if codes else 1) if table else {})
     total_va = _latest_by_geo(_fetch_sbs_total_economy(geos), as_of_year)
     demog = _fetch_business_demography(geos, group)
     demog_years = [y for y in _YEARS if as_of_year is None or int(y) <= as_of_year]
@@ -281,6 +328,93 @@ def rca_by_country(sector: str, countries: list[str],
     out = sector_specialization(countries, nace_class=product_class or sector,
                                 nace_group=sector, as_of_year=as_of_year)
     return {c: v["rca"] for c, v in out["by_country"].items() if v.get("rca") is not None}
+
+
+# --------------------------------------------------------------------------
+# RCA panel with loud failures, retry, last-good cache and a coverage sanity check
+# --------------------------------------------------------------------------
+def _cache_path(key: str):
+    from .config import CFG
+    return CFG.out_dir / "rca_cache" / (re.sub(r"[^A-Za-z0-9_.-]", "_", key) + ".json")
+
+
+def _load_rca_cache(key: str) -> dict | None:
+    try:
+        return json.loads(_cache_path(key).read_text())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _save_rca_cache(key: str, rca: dict, total: int) -> None:
+    try:
+        p = _cache_path(key)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"rca": rca, "coverage": len(rca), "total": total,
+                                 "saved": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}))
+    except Exception:  # noqa: BLE001
+        log.warning("could not write the RCA last-good cache", exc_info=True)
+
+
+def rca_panel(sector: str, countries: list[str], product_class: str | None = None,
+              as_of_year: int | None = None, attempts: int = 3, sleep=time.sleep) -> tuple[dict, dict]:
+    """(rca {country: value}, status) — what agent_xai uses instead of a bare try/except.
+
+    status = {state, coverage, total, attempts, source, message, errors, previous_coverage}
+      state "ok"                    live data, coverage as expected
+      state "unavailable_by_design" no Eurostat SBS table/decomposition exists for this code (NOT an error)
+      state "degraded"              live fetch gave nothing/much less than a previous run -> cached values used
+      state "failed"                live fetch gave nothing and there is no cache -> allocation-only, flagged
+    A live 0/N after a previous run had coverage is a DATA-PIPELINE ERROR, never a quiet "allocation only"."""
+    total = len(countries)
+    code = product_class or sector
+    key = f"{sector}__{product_class or '-'}"
+    st = {"state": "ok", "coverage": 0, "total": total, "attempts": 0, "source": "live", "errors": [],
+          "previous_coverage": None, "message": "", "nace": code}
+    if _sbs_table_for(code) is None:
+        st.update(state="unavailable_by_design",
+                  message=f"RCA is undefined for {code}: Eurostat SBS has no table or division breakdown for it "
+                          f"(a property of the classification, not a fetch error).")
+        return {}, st
+    prev = _load_rca_cache(key)
+    st["previous_coverage"] = prev["coverage"] if prev else None
+    rca: dict = {}
+    for i in range(1, attempts + 1):
+        FETCH_ERRORS.clear()
+        try:
+            rca = rca_by_country(sector, countries, as_of_year, product_class)
+        except Exception as e:  # noqa: BLE001
+            FETCH_ERRORS["exception"] = f"{type(e).__name__}: {str(e)[:120]}"
+            rca = {}
+        st["attempts"] = i
+        if rca:
+            break
+        st["errors"] = list(FETCH_ERRORS.values()) or ["empty result"]
+        log.warning("RCA %s attempt %d/%d returned no data (%s)%s", code, i, attempts, "; ".join(st["errors"]),
+                    " — retrying" if i < attempts else "")
+        if i < attempts:
+            sleep(1.5 * i)
+    cov = len(rca)
+    st["coverage"] = cov
+    if cov:
+        _save_rca_cache(key, rca, total)
+        st["message"] = f"RCA data: {cov}/{total} countries (live, {st['attempts']} attempt{'s' if st['attempts'] > 1 else ''})."
+        if prev and prev["coverage"] >= 4 and cov < prev["coverage"] / 2:
+            st.update(state="degraded",
+                      message=f"WARNING: RCA coverage fell to {cov}/{total} from {prev['coverage']}/{total} in the "
+                              f"previous run ({prev['saved']}) — possible partial Eurostat failure.")
+        return rca, st
+    err = "; ".join(st["errors"]) or "empty result"
+    if prev and prev["coverage"] > 0:
+        st.update(state="degraded", source="cache", coverage=prev["coverage"],
+                  message=f"DATA-PIPELINE ERROR: RCA coverage fell from {prev['coverage']}/{total} (previous run, "
+                          f"{prev['saved']}) to 0/{total} live after {st['attempts']} attempts ({err}). Using the cached "
+                          f"values from {prev['saved']} — treat this analysis as degraded.")
+        return prev["rca"], st
+    st.update(state="failed",
+              message=f"WARNING: RCA fetch failed after {st['attempts']} attempts ({err}) and no earlier values are "
+                      f"cached — RCA is missing for this run (allocation only). This is a data-fetch problem, not a "
+                      f"property of the sector.")
+    return {}, st
 
 
 def business_demography_by_country(sector: str, countries: list[str],

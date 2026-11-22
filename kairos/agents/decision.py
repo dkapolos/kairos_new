@@ -183,10 +183,19 @@ def agent_xai(s: KairosState) -> KairosState:
         # EU KLEMS panel's own band granularity without changing which
         # panel/forecast/NPV numbers are computed.
         product_class = s.get("rca_nace_class")
-        rca = rca_by_country(s["sector"], countries, product_class=product_class)
+        from ..core.comparative_advantage import rca_panel
+        rca, rca_status = rca_panel(s["sector"], countries, product_class=product_class)
+        s["rca_status"] = rca_status
+        _log(s, f"[Agent 7.5] {rca_status['state'].upper()}: {rca_status['message']}")
         demography = business_demography_by_country(s["sector"], countries,
                                                      product_class=product_class)
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        # never silent: the failure is logged and surfaced in the answer via state["rca_status"]
+        s["rca_status"] = {"state": "failed", "coverage": 0, "total": len(s["panel"]), "attempts": 0,
+                           "source": "none", "errors": [f"{type(e).__name__}: {str(e)[:120]}"], "previous_coverage": None,
+                           "message": f"WARNING: RCA computation failed ({type(e).__name__}: {str(e)[:120]}); RCA is "
+                                      f"missing for this run (allocation only) — a data problem, not a property of the sector."}
+        _log(s, f"[Agent 7.5] RCA FAILED: {s['rca_status']['message']}")
         rca, demography = None, None
     rr = s.get("risk_ranking")
     top_override = rr.iloc[0]["country"] if rr is not None and len(rr) else None

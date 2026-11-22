@@ -62,9 +62,25 @@ _HOME_PREFIX = re.compile(
     # Greek: one genitive word may sit between noun and preposition ("εταιρεια γιαουρτιου στην")
     r"|(?:εταιρεια|εταιρια|επιχειρηση|μοναδα|εργοστασιο)\s+(?:μου\s+)?\S+\s+(?:στην|στη|στο|σε)\s*$")
 
+# production / residence phrased as a verb ("I produce yogurt in Greece", "παράγω γιαούρτι στην Ελλάδα"),
+# not as "my company in X". A modal right before the verb ("where should I produce in", "να παράγω")
+# makes it a QUESTION about a location, not a statement of where the business is.
+_RESIDENCE_VERB = re.compile(
+    r"\b(?:i|we)\s+(?:currently\s+|already\s+)?(?:produce|make|manufacture|sell|operate|run|work|am|are|live)\b"
+    r"|\b(?:παραγω|παραγουμε|δραστηριοποιουμαι|δραστηριοποιουμαστε|βρισκομαι|βρισκομαστε|ειμαι|ειμαστε)\b")
+_MODAL_BEFORE = re.compile(r"(should|can|could|would|shall|do|will|where|which|how|to|if|when|what|να|μπορω|πρεπει)\s*$")
+_HOME_VERB_PREFIX = re.compile(
+    r"(?:produce|make|manufacture|sell|operate|run|work|am|are|live|based|located|"
+    r"παραγω|παραγουμε|δραστηριοποιουμαι|δραστηριοποιουμαστε|βρισκομαι|βρισκομαστε|ειμαι|ειμαστε|εδρευω|εδρευουμε)"
+    r"\b[^.;?!]{0,40}?\b(?:in|at|from|στην|στη|στο|σε|απο)\s*$")
+_IS_IN_PREFIX = re.compile(
+    r"(?:company|business|firm|startup|factory|plant|dairy|brand|shop|farm|"
+    r"εταιρεια|εταιρια|επιχειρηση|εργοστασιο|μοναδα)\s+(?:μου\s+)?(?:is|are|was|ειναι|βρισκεται)\s+"
+    r"(?:based\s+|located\s+|headquartered\s+)?(?:in|at|στην|στη|στο|σε)?\s*$")
+
 _EXPAND_CUES = ("expand", "expansion", "abroad", "export", "new market", "additional market",
                 "another market", "second market", "keep my base", "keep our base",
-                "while keeping", "in addition", "επεκταση", "επεκτειν", "εξωτερικο",
+                "while keeping", "in addition", "επεκταση", "επεκτειν", "επεκταθ", "εξωτερικο",
                 "εξαγω", "νεα αγορα", "νεες αγορες", "επιπλεον", "κρατωντας")
 
 
@@ -87,12 +103,18 @@ def detect(question: str, home_country: str | None = None) -> dict:
     """{home_country, existing_business, mode, home_source}.
     An explicit `home_country` argument always wins over the wording."""
     q = _norm(question)
-    business = bool(_BUSINESS.search(q))
+    # a first-person production/residence statement also marks an existing business ("I produce yogurt in
+    # Greece"), unless a modal turns it into a question ("where should I produce ...")
+    verb_stmt = any(not _MODAL_BEFORE.search(q[max(0, m.start() - 14):m.start()])
+                    for m in _RESIDENCE_VERB.finditer(q))
+    business = bool(_BUSINESS.search(q)) or verb_stmt
     home, source = valid_country(home_country), "argument" if home_country else None
     if home is None and business:
         for w, iso in _country_words().items():
             for m in re.finditer(re.escape(w), q):
-                if _HOME_PREFIX.search(q[max(0, m.start() - 40):m.start()]):
+                pre = q[max(0, m.start() - 60):m.start()]
+                if (_HOME_PREFIX.search(pre[-40:]) or _IS_IN_PREFIX.search(pre) or
+                        (verb_stmt and _HOME_VERB_PREFIX.search(pre))):
                     home, source = iso, "question"
                     break
             if home:

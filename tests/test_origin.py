@@ -102,3 +102,34 @@ def test_with_a_german_home_base_the_default_premium_does_not_force_greece_and_t
     assert ev["ranked"].iloc[0]["country"] == "DEU"                    # the layer adjusts, it does not decide
     txt = OG.explain(ev["origin"], ev["ranked"], ev["ranked_without_origin"], "DEU", NAMES)
     assert "Even after the origin premium Greece ranks #" in txt and "behind Germany by" in txt
+
+
+# ---- "RCA of n/a" template bug (feta run) ------------------------------------------------------------
+def _ranked_with_rca_na():
+    df = _panel()
+    df.loc[df["country"] == "GRC", "rca"] = float("nan")          # the origin country has no RCA data
+    df.loc[df["country"] == "GRC", "rl_allocation"] = 0.35         # ...but a strong allocation score
+    ev = HB.evaluate(df, None, "stay_vs_foreign", origin=OG.detect("feta"))
+    return ev
+
+
+def test_rationale_never_cites_an_rca_that_is_n_a():
+    ev = _ranked_with_rca_na()
+    assert ev["ranked"].iloc[0]["country"] == "GRC"                  # still wins on premium + allocation
+    txt = OG.explain(ev["origin"], ev["ranked"], ev["ranked_without_origin"], None, NAMES)
+    assert "RCA of" not in txt
+    assert "ranks first for feta because of the origin premium" in txt
+
+
+def test_rationale_with_a_numeric_rca_still_names_it():
+    ev = HB.evaluate(_panel(), None, "stay_vs_foreign", origin=OG.detect("feta"))
+    txt = OG.explain(ev["origin"], ev["ranked"], ev["ranked_without_origin"], None, NAMES)
+    assert "its RCA of 2.65" in txt
+
+
+def test_home_credit_is_named_only_when_the_origin_country_is_home():
+    ev = HB.evaluate(_panel(), "GRC", "stay_vs_foreign", origin=OG.detect("feta"))
+    txt = OG.explain(ev["origin"], ev["ranked"], ev["ranked_without_origin"], "GRC", NAMES)
+    assert "the home-base credit" in txt
+    ev2 = _ranked_with_rca_na()
+    assert "home-base credit" not in OG.explain(ev2["origin"], ev2["ranked"], ev2["ranked_without_origin"], None, NAMES)

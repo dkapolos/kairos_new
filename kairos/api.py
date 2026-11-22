@@ -267,7 +267,7 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
                 "sector": None, "requested_sector": None,
                 "needs_clarification": True, "slot": result.get("slot"),
                 "model": req.model or get_llm().model,
-                "text": text, "table": None, "chart": None, "session": sess,
+                "text": text, "table": None, "chart": None, "session": sess, "slots": sess.get("slot_log"),
                 "router_critic": result.get("router_critic"),
                 "rerouted_from": result.get("rerouted_from"), "critic": None}
     out = _compose_answer(req, result, sess["original_question"] or req.question)
@@ -281,6 +281,7 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
     if notes:
         out["text"] = "\n\n".join([*notes, out["text"]])
     out["session"] = sess
+    out["slots"] = (result.get("conversation") or {}).get("slot_log") or sess.get("slot_log")   # decision log per slot
     return out
 
 
@@ -344,6 +345,7 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
         "table_units": summary.get("units"),
         "chart": _chart_to_json(summary.get("chart")),
         "verdict": _verdict_json(summary.get("verdict")),
+        "rca_status": summary.get("rca_status"),
         "qa": {**(qa or {}), "notes": summary.get("qa_notes") or [], "chart_lines_stripped": leaked}
               if (qa or summary.get("qa_notes") or leaked) else None,
         "router_critic": result.get("router_critic"),

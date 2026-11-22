@@ -135,7 +135,7 @@ def explain(rule: OriginRule, ranked: pd.DataFrame, without: pd.DataFrame | None
             f"producing {rule.product} anywhere else (the origin claim is lost and labelling may be restricted), "
             f"and the RCA weight x{rule.rca_boost:g} because for origin-tied products specialisation is causal.")
     macro = (f"{nm(o)}: allocation+RCA score {row['base_score']:+.2f} SD, origin premium {row['origin_adj']:+.2f} SD, "
-             f"entry cost -{row['entry_cost']:.2f} SD, home credit {row['home_credit']:+.2f} SD = net {row['net_score']:+.2f} SD "
+             f"entry cost {-row['entry_cost'] if row['entry_cost'] else 0.0:+.2f} SD, home credit {row['home_credit']:+.2f} SD = net {row['net_score']:+.2f} SD "
              f"(RCA {rca}).")
     if without is not None:
         w = without[without["rank"].notna()].reset_index(drop=True)
@@ -145,9 +145,21 @@ def explain(rule: OriginRule, ranked: pd.DataFrame, without: pd.DataFrame | None
         cf = ""
     if rank == 1:
         second = shown.iloc[1]
-        why = (f"{nm(o)} ranks first for {rule.product} because of the origin premium (branding + labelling protection) "
-               f"and its RCA of {rca}, which outweigh its macro/entry-cost penalty; margin over #{2} {nm(second['country'])}: "
-               f"{row['net_score'] - second['net_score']:.2f} SD.{cf}")
+        # name ONLY the factors that actually contributed: an RCA that is n/a is never cited as a reason
+        rv = row.get("rca")
+        factors = ["the origin premium (branding + labelling protection)"]
+        if rv is not None and rv == rv:
+            factors.append(f"its RCA of {float(rv):.2f}")
+        elif row["base_score"] > 0:
+            factors.append(f"its allocation score ({row['base_score']:+.2f} SD)")
+        if row["home_credit"] > 0:
+            factors.append("the home-base credit")
+        because = factors[0] if len(factors) == 1 else ", ".join(factors[:-1]) + " and " + factors[-1]
+        outweigh = (" which outweigh its macro/entry-cost penalty" if row["entry_cost"] > 0 else "")
+        if outweigh and len(factors) == 1:
+            outweigh = " which outweighs its macro/entry-cost penalty"
+        why = (f"{nm(o)} ranks first for {rule.product} because of {because},{outweigh}; margin over #2 "
+               f"{nm(second['country'])}: {row['net_score'] - second['net_score']:.2f} SD.{cf}").replace(",;", ";")
     else:
         why = (f"Even after the origin premium {nm(o)} ranks #{rank} for {rule.product}, behind {nm(top['country'])} by "
                f"{top['net_score'] - row['net_score']:.2f} SD (premium +{row['origin_adj']:.2f} SD, RCA {rca}); the layer "

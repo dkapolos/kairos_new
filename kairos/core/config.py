@@ -124,6 +124,9 @@ class Config:
     entry_cost_overrides: str = os.getenv("KAIROS_ENTRY_COST_OVERRIDES", "")
     # Product-origin premium (core/origin.py): JSON {"yogurt": {"premium_sd": 0.2, "abroad_discount_sd": 0.1, "rca_boost": 1.5}}
     origin_overrides: str = os.getenv("KAIROS_ORIGIN_OVERRIDES", "")
+    # Model used to WRITE non-English narratives (the lite model produced calqued Greek). Empty = the strongest
+    # hosted model available (a non-"lite" flash/pro), else the model in effect.
+    narrative_model: str = os.getenv("KAIROS_NARRATIVE_MODEL", "")
     rca_weight: float = float(os.getenv("KAIROS_RCA_WEIGHT", "0.5"))
     # Grid for the RCA-weight sensitivity sweep (the switchover scan uses a finer 0..1.5 range).
     rca_weight_grid: tuple[float, ...] = tuple(

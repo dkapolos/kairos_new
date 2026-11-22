@@ -43,3 +43,6 @@ public.env
 
 # Node
 node_modules/
+
+# runtime cache of the last good RCA panel (core/comparative_advantage.py)
+outputs/rca_cache/

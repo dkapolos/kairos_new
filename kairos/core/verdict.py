@@ -306,7 +306,10 @@ _RCA_CLAIM = re.compile(
     re.I)
 _RCA_WORD = r"(?:RCA|comparative advantage|συγκριτικ\w+ πλεονεκτ\w+)"
 _RCA_NUM = re.compile(_RCA_WORD + r"[^0-9\n.]{0,70}?(\d+[.,]\d+)", re.I)   # RCA values are decimals
-_RCA_NOT_A_VALUE = re.compile(r"weight|panel mean|\bmean\b|average|sensitiv|βάρος|βαρος|μέση|μεση", re.I)
+_RCA_NA_AS_REASON = re.compile(r"(because|due to|thanks to|driven by|outweigh|owing to|λόγω|εξαιτίας)[^.]*\b(RCA|comparative advantage)\b"
+                               r"[^.]{0,30}\bn/a", re.I)
+_RCA_NOT_A_VALUE = re.compile(r"weight|panel mean|\bmean\b|average|sensitiv|βάρος|βαρος|μέση|μεση|"
+                              r"\bscore\b|blend|attractiveness|βαθμολογ|\bSD\b", re.I)
 _RCA_NOT_USED = re.compile(r"no longer|not (used|enter|move|actively|tip|shift|influence)|does not|did not|doesn't|"
                            r"didn't|context only|for context|background context|purely (as|for)|merely|"
                            r"δεν (επηρεάζει|χρησιμοποιείται|εισέρχεται|επηρέασε|συνέβαλε)|χωρίς να (εισέρχεται|επηρεάζ)", re.I)
@@ -319,6 +322,8 @@ def check_rca_consistency(text: str, table_rca: dict[str, float | None],
     out: list[str] = []
     have = {c: v for c, v in (table_rca or {}).items() if v is not None and v == v}
     for s in _SENT_SPLIT.split(text or ""):
+        if _RCA_NA_AS_REASON.search(s):
+            out.append(f"cites an RCA that is n/a as a reason for the ranking: “{s.strip()[:140]}”")
         if _RCA_CLAIM.search(s) and not _RCA_NOT_USED.search(s):
             if not rca_in_ranking:
                 out.append("narrative claims RCA influenced the ranking, but RCA does not enter the "
@@ -327,7 +332,7 @@ def check_rca_consistency(text: str, table_rca: dict[str, float | None],
                 out.append("narrative claims RCA influenced the ranking, but the table has no RCA "
                            f"values (n/a): “{s.strip()[:140]}”")
         for m in _RCA_NUM.finditer(s):
-            if _RCA_NOT_A_VALUE.search(m.group(0)):
+            if _RCA_NOT_A_VALUE.search(m.group(0)) or re.match(r"\s*(SD|τυπικ)", s[m.end():m.end() + 14]):
                 continue            # "RCA weight 0.3", "treated as panel mean 1.01": parameters/imputations, not a country's RCA
             v = float(m.group(1).replace(",", "."))
             if not any(abs(v - x) < 0.006 for x in have.values()):

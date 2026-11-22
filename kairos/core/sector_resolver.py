@@ -88,6 +88,12 @@ _FILLER = re.compile(r"\b(the|a|an|it s|its|it is|my|our|i m|i am|we are|in|is|o
                      r"στο|στον|στην|η|ο|το|ειναι|μου)\b")
 
 
+def _word_in(phrase: str, normalized: str) -> bool:
+    """Whole-word match; a Greek phrase also matches its inflections ("γιαουρτι" in "γιαουρτιου")."""
+    tail = r"\w{0,3}" if re.search(r"[^\x00-\x7f]", phrase) else ""
+    return bool(re.search(rf"(?<!\w){re.escape(phrase)}{tail}(?!\w)", normalized))
+
+
 def resolve_sector(message: str) -> dict | None:
     """-> {"section", "sector", "kind", "phrase", "what", "fuzzy"} or None."""
     raw = (message or "").strip()
@@ -120,7 +126,7 @@ def resolve_sector(message: str) -> dict | None:
                 return _hit(code, None, "label", raw, SECTIONS[code], False)
     # 4. synonym (whole words, longest phrase first). A leading "sector X" was handled above.
     for ph in _PHRASES:
-        if re.search(rf"(?<!\w){re.escape(ph)}(?!\w)", n):
+        if _word_in(ph, n):
             sec, sub, what = _SYN[ph]
             return _hit(sec, sub, "synonym", ph, what, True)
     # 5. near-miss label
@@ -140,14 +146,19 @@ def product_hint(text: str) -> dict | None:
     original question without applying it."""
     n = _norm(text)
     for ph in _PHRASES:
-        if re.search(rf"(?<!\w){re.escape(ph)}(?!\w)", n):
+        if _word_in(ph, n):
             sec, sub, what = _SYN[ph]
             return _hit(sec, sub, "synonym", ph, what, True)
     return None
 
 
-def confirm_line(hit: dict, home_label: str | None = None) -> str:
+def confirm_line(hit: dict, home_label: str | None = None, el: bool = False) -> str:
     """The ONE-line confirmation for a fuzzy match; the analysis proceeds by default."""
+    if el:
+        what = (f" ({hit['what']}, {hit['sector']})" if hit["sector"] != hit["section"] else f" ({hit['what']})")
+        home = f" με έδρα {home_label}" if home_label else ""
+        return (f"Για «{hit['phrase']}» ο σχετικός τομέας είναι {describe(hit['section'])}{what}. Τρέχω την ανάλυση για τον "
+                f"τομέα {hit['section']}{home} — γράψε «αλλαγή» αν εννοούσες κάτι άλλο.")
     base = (f"For {hit['phrase']} the relevant sector is {describe(hit['section'])}"
             + (f" ({hit['what']}, {hit['sector']})" if hit["sector"] != hit["section"] else f" ({hit['what']})") + ". ")
     home = f" with home base {home_label}" if home_label else ""

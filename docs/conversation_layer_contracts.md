@@ -71,3 +71,34 @@ states why the origin country wins, or, if it still loses, by how many SD and wh
 * Sector words come from a hand-built synonym map (EN + EL); an unseen word falls through to the defaults rule, not a guess.
 * The non-answer detector is lexical; it catches the observed failures (variable codes, “insufficient data”), not every dead end.
 * Product origin applies to the registered products only; magnitudes are assumptions, not estimates.
+
+
+## Addendum: unified slot rule, Greek quality, RCA data path
+
+**Slot rule (core/conversation.py).** For every slot: (a) EXTRACT from the current message (free text: "I produce yogurt in
+Greece", "…στην Ελλάδα" inside a longer sentence — `home_base.detect` now also reads production/residence verbs and "is in",
+and ignores modal questions like "where should I produce in Greece?"); (b) else REUSE from the session **with a disclosure**
+("Keeping your home base Greece from earlier in our conversation — say 'change' if that's wrong"), only when the question
+needs that slot; (c) else ASK one plain question. A product word the router cannot read ("feta") is applied with the
+one-line confirmation instead of blocking. "change" reopens the assumed slot (or asks which, if two). Every filled slot is in
+the decision log: `session.slot_log` → API field `slots` = `[{slot, value, source: extracted|session|asked|default, detail}]`.
+
+**Greek narrative.** `answer.explain` writes non-English narratives with the strongest hosted non-lite model
+(`KAIROS_NARRATIVE_MODEL`, else a flash/pro) under a Greek style guide; `core/greek_glossary.py` rewrites the fixed terms
+(%, premium, πλεονέκτημα έδρας, RCA long form on first mention) and `check_glossary` (+ `GARBLED_CASES`) fails a narrative that
+still contains an observed garbled phrase. The model used is reported in `qa.narrative_model`.
+
+**RCA data path (core/comparative_advantage.py) — corrected.** *Measured cause of the 21/23 ↔ 0/23 flip:* the RCA product
+class came only from the **wording** of the question (`router.extract_rca_hint`: only yogurt/dairy/cheese/meat/wine/beer/
+furniture). Same sector, old code, live data: question names yogurt → class `C1051` → **21/23**; question says "food" →
+no class → the band `C10-C12` → treated as "undefined" (`if "-" in nace_class: return None`) → **0/23**, with no error at
+all. A band is now the sum of its divisions (C10+C11+C12 → 20/23), the product table also covers feta, milk, ouzo, olive
+oil, bread, jamon, champagne (each verified live: 16–23/23), and a product named only in the user's answer to the sector
+question ("feta") now selects the class too (`answer(product_text=…)`).
+*Not* the cause, as far as measured: transient Eurostat failures — 6/6 consecutive live calls of the exact query succeeded.
+An earlier version of this note blamed silent fetch errors; that was an unproven guess. The retry (3×), the loud
+`rca_status` message, the last-good cache under `outputs/rca_cache/` and the "coverage fell to 0" DATA-PIPELINE ERROR check
+are defensive hardening for failures that *can* happen, not the fix for this flip. On Cloud Run the cache is instance-local.
+
+**Rationale template.** `origin.explain` cites only factors that contributed (RCA only when numeric, home-base credit only
+for the home country); a narrative that gives an n/a RCA as a reason fails `check_rca_consistency`.

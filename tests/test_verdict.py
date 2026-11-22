@@ -250,3 +250,17 @@ def test_rca_weight_and_imputed_panel_mean_are_not_mistaken_for_a_country_rca():
          "Greece has an RCA of 2.65.")
     assert V.check_rca_consistency(t, {"GRC": 2.65, "DNK": None}, rca_in_ranking=True) == []
     assert V.check_rca_consistency("Greece has an RCA of 2.7.", {"GRC": 2.65}, rca_in_ranking=True)
+
+
+def test_an_rca_that_is_n_a_is_never_accepted_as_a_reason():
+    bad = ("Greece ranks first for feta because of the origin premium and its RCA of n/a (no Eurostat SBS data), "
+           "which outweigh its macro/entry-cost penalty.")
+    assert V.check_rca_consistency(bad, {"GRC": None}, rca_in_ranking=True)
+    ok = "DNK has an RCA of n/a as there is no Eurostat SBS data, so it is treated as the panel mean."
+    assert V.check_rca_consistency(ok, {"DNK": None}, rca_in_ranking=True) == []
+
+
+def test_blend_score_and_sd_figures_next_to_the_word_rca_are_not_rca_values():
+    t = ("Greece scores an allocation+RCA score of +3.72 SD, with an RCA of 2.65; Denmark has no RCA data and "
+         "the attractiveness blend is +3.26 SD.")
+    assert V.check_rca_consistency(t, {"GRC": 2.65, "DNK": None}, rca_in_ranking=True) == []

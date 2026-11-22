@@ -24,9 +24,9 @@ class StubAnswer:
         self.calls = []
 
     def __call__(self, question, sector=None, quarter="", on_progress=None, home_country=None,
-                 skill_id=None, sector_locked=False, no_home=False):
+                 skill_id=None, sector_locked=False, no_home=False, product_text=None):
         self.calls.append({"question": question, "sector": sector, "home_country": home_country,
-                           "skill_id": skill_id, "sector_locked": sector_locked})
+                           "skill_id": skill_id, "sector_locked": sector_locked, "product_text": product_text})
         if home_country is None and not no_home:
             return {"needs_clarification": True, "slot": "home_country", "intended_skill": "startup_scaleup",
                     "skill_id": "clarify", "clarification": "Which country does your business already operate in?"}
@@ -219,3 +219,128 @@ def test_script_check_flags_the_session_failure_and_foreign_codepoints():
     assert Q.check_scripts("Οι συγκritικές αναλύσεις", "el")
     assert Q.check_scripts("ποישهθεί", "el")
     assert Q.repair_scripts("ποישهθεί", "el")[0] == "ποישهθεί"       # foreign scripts are never "repaired"
+
+
+# ======================================================================================================
+# Regression note — unified slot rule (extract -> reuse with disclosure -> ask) and its decision log
+# ======================================================================================================
+def _src(res_or_sess, slot):
+    log = (res_or_sess.get("conversation") or {}).get("slot_log") if "conversation" in res_or_sess else res_or_sess["slot_log"]
+    return next((e for e in log if e["slot"] == slot), None)
+
+
+def test_case_a_home_stated_in_the_first_message_is_extracted_and_never_asked():
+    for msg in ["I have a yogurt company in Greece, which country should I produce in?",
+                "I produce yogurt in Greece, where else should I produce?",
+                "My yogurt factory is in Greece. Which country is best?",
+                "Έχω μια εταιρεία γιαουρτιού, σε ποια χώρα να παράγω; Είμαι στην Ελλάδα."]:
+        stub = StubAnswer()
+        r, sess = _turn(msg, None, stub)
+        assert not r.get("needs_clarification"), msg                      # no "which country is your business in?"
+        assert stub.calls[-1]["home_country"] == "GRC"
+        e = _src(r, "home_country")
+        assert e["source"] == "extracted" and e["value"] == "GRC"
+
+
+def test_a_question_about_a_location_is_not_read_as_a_statement_of_home():
+    stub = StubAnswer()
+    r, sess = _turn("where should I produce yogurt in Greece?", None, stub)
+    assert stub.calls[-1]["home_country"] is None                          # modal question -> nothing extracted
+    assert _src(sess, "home_country") is None
+
+
+def test_case_b_home_from_an_earlier_question_is_reused_only_with_disclosure():
+    stub = StubAnswer()
+    _, sess = _turn("I have a yogurt company in Greece, which country should I produce in?", None, stub)
+    r, sess = _turn("I have a yogurt company, which country should I produce in?", sess, stub)    # home not restated
+    assert stub.calls[-1]["home_country"] == "GRC"
+    assert any("Keeping your home base Greece from earlier in our conversation — say 'change' if that's wrong." == n
+               for n in r["conversation_notes"])
+    assert _src(r, "home_country")["source"] == "session"
+    assert not any("already operates" in n for n in r["conversation_notes"])    # never asserted as fact
+
+
+def test_reuse_is_offered_only_when_the_question_needs_a_home_base():
+    stub = StubAnswer()
+    _, sess = _turn("I have a yogurt company in Greece, which country should I produce in?", None, stub)
+    r, sess = _turn("Where should I invest in IT services?", sess, stub)
+    assert stub.calls[-1]["home_country"] is None and not r.get("conversation_notes")
+
+
+def test_change_after_a_reused_home_reopens_only_the_home_slot_and_reruns_the_question():
+    stub = StubAnswer()
+    _, sess = _turn("I have a yogurt company in Greece, which country should I produce in?", None, stub)
+    _, sess = _turn("I have a yogurt company, which country should I produce in?", sess, stub)
+    r, sess = _turn("change", sess, stub)           # TWO assumptions are live (home base + sector from "yogurt")
+    assert r["needs_clarification"] and r["slot"] == "change_which"
+    r, sess = _turn("home", sess, stub)
+    assert r["needs_clarification"] and r["slot"] == "home_country"
+    r, sess = _turn("Germany", sess, stub)
+    assert stub.calls[-1]["home_country"] == "DEU" and not r.get("needs_clarification")
+    assert _src(r, "home_country")["source"] == "asked"
+
+
+def test_asked_and_default_sources_are_logged():
+    stub, sess = StubAnswer(), None
+    _, sess = _turn(YOGURT, sess, stub)
+    _, sess = _turn("my business is in Germany", sess, stub)
+    r, sess = _turn("food", sess, stub)
+    assert _src(r, "home_country")["source"] == "asked" and _src(r, "sector")["source"] == "asked"
+    stub, sess = StubAnswer(), None
+    _, sess = _turn(YOGURT, sess, stub)
+    _, sess = _turn("my business is in Germany", sess, stub)
+    for _ in range(3):
+        r, sess = _turn("qwertyuiop", sess, stub)
+        if not r.get("needs_clarification"):
+            break
+    assert _src(r, "sector")["source"] == "default"
+
+
+def test_product_word_in_a_runnable_question_is_confirmed_in_one_line_and_logged_as_extracted():
+    class SectorStub(StubAnswer):
+        pass
+    stub = SectorStub()
+    r, sess = _turn("I have a yogurt company in Greece, which country should I produce in?", None, stub)
+    e = _src(r, "sector")
+    assert e["source"] == "extracted" and "yogurt" in e["detail"]
+    assert any("For yogurt the relevant sector is C" in n and "say 'change'" in n for n in r["conversation_notes"])
+
+
+class RouterBlindStub(StubAnswer):
+    """The real router asks for the sector when it cannot read a product word it does not know ('feta')."""
+
+    def __call__(self, question, sector=None, quarter="", on_progress=None, home_country=None,
+                 skill_id=None, sector_locked=False, no_home=False, product_text=None):
+        if sector is None:
+            self.calls.append({"question": question, "sector": sector, "home_country": home_country,
+                               "skill_id": skill_id, "sector_locked": sector_locked})
+            return {"needs_clarification": True, "slot": "sector", "intended_skill": "startup_scaleup",
+                    "skill_id": "clarify", "clarification": "Which sector should I analyse?"}
+        return super().__call__(question, sector, quarter, on_progress, home_country, skill_id, sector_locked, no_home, product_text)
+
+
+def test_case_c_a_product_word_the_router_cannot_read_is_applied_and_confirmed_not_asked():
+    stub = RouterBlindStub()
+    r, sess = _turn("I have a feta company in Greece, which country should I produce in?", None, stub)
+    assert not r.get("needs_clarification")
+    assert stub.calls[-1]["sector"] == "C10-C12" and stub.calls[-1]["home_country"] == "GRC"
+    assert any("For feta the relevant sector is C" in n and "say 'change'" in n for n in r["conversation_notes"])
+    assert _src(r, "sector")["source"] == "extracted"
+
+
+def test_a_product_word_hint_is_applied_after_the_home_slot_is_answered_when_no_clarification_was_about_the_sector():
+    stub = RouterBlindStub()
+    r, sess = _turn("I have a feta company, which country should I produce in?", None, stub)
+    assert not r.get("needs_clarification") or r["slot"] == "home_country"
+
+
+def test_case_d_greek_inflected_product_word_and_greek_confirmation_line():
+    from kairos.core import sector_resolver as RS
+    hit = RS.product_hint("Έχω μια εταιρεία γιαουρτιού στην Ελλάδα")
+    assert hit and hit["section"] == "C" and hit["sector"] == "C10-C12"
+    line = RS.confirm_line(hit, "Ελλάδα", el=True)
+    assert "Τρέχω την ανάλυση για τον τομέα C με έδρα Ελλάδα" in line and "«αλλαγή»" in line
+    stub = StubAnswer()
+    r, sess = _turn("Έχω μια εταιρεία γιαουρτιού στην Ελλάδα, σε ποια χώρα να παράγω;", None, stub)
+    assert stub.calls[-1]["home_country"] == "GRC" and _src(r, "home_country")["source"] == "extracted"
+    assert any("αλλαγή" in n for n in r["conversation_notes"])

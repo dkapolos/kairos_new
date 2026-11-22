@@ -33,6 +33,14 @@ class Session:
     last_fuzzy: dict | None = None             # last fuzzy sector match (for "change")
     turns: int = 0
     answered_clarifications: int = 0
+    # slot manager: values kept from an earlier question of the same conversation (offered, never assumed silently)
+    carried_home: str | None = None
+    carried_sector: str | None = None
+    carried_section: str | None = None
+    product_text: str = ""                           # product word from the user's sector answer (RCA product class)
+    hint_confirm: bool = False                          # a product word was applied; confirm it in ONE line when the analysis runs
+    last_assumptions: list = field(default_factory=list)   # slots whose value was reused/guessed this turn ("change" reopens them)
+    slot_log: list = field(default_factory=list)           # [{slot, value, source, detail}] — decision log of this question
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
