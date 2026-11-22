@@ -195,6 +195,10 @@ def agent_xai(s: KairosState) -> KairosState:
                  top_cell_override=top_override)
     s["comparative_advantage"] = rca
     s["business_demography"] = demography
+    # With the CE-NPV #1 forced as top_cell (top_override), RCA no longer moves the
+    # country choice — it is context only. Keeping the raw flag made the narrative
+    # claim RCA "tipped the choice" next to a table where RCA is unused / n/a.
+    rca_used = bool(ex["comparative_advantage_used"]) and top_override is None
     cf = ex.get("counterfactual")
     # counterfactual is now about the best NON-top-quartile cell, not top_cell
     # itself (see xai.py) — top_cell is already the max, so a counterfactual
@@ -212,14 +216,14 @@ def agent_xai(s: KairosState) -> KairosState:
                 "surrogate_r2_cv": ex["surrogate_r2_cv"], "cv_method": ex["cv_method"],
                 "top_drivers": ex["top_drivers"],
                 "counterfactual": cf_text,
-                "comparative_advantage_used": ex["comparative_advantage_used"],
+                "comparative_advantage_used": rca_used,
                 "comparative_advantage_rca": ex["comparative_advantage"]}
     _log(s, f"[Agent 7.5/7.6] XAI ({ex['attribution_method']}, "
             f"R² in-sample={ex['surrogate_r2_insample']}, CV={ex['surrogate_r2_cv']}) "
             f"for {ex['top_cell']}; drivers={ex['top_drivers']}"
             + (f"; comparative-advantage RCA={ex['comparative_advantage']} "
                f"(sector {s['sector']}) shifted the ranking"
-               if ex["comparative_advantage_used"] else ""))
+               if rca_used else ""))
     return s
 
 
@@ -330,6 +334,8 @@ def agent_output(s: KairosState) -> KairosState:
         from ..core.target_markets import top_target_markets
         tm = top_target_markets(s["sector"], best, top_n=3)
         if tm.get("top_markets"):
+            from ..core.verdict import sanitize_yoy
+            tm = {**tm, "top_markets": [sanitize_yoy(m) for m in tm["top_markets"]]}
             rec["top_target_markets"] = tm
     except Exception:  # noqa: BLE001
         pass
@@ -342,7 +348,8 @@ def agent_output(s: KairosState) -> KairosState:
         from ..core.fdi import fdi_flow_by_country
         fdi = fdi_flow_by_country(s["sector"], [best]).get(best)
         if fdi:
-            rec["fdi_inflow"] = fdi
+            from ..core.verdict import sanitize_yoy
+            rec["fdi_inflow"] = sanitize_yoy(fdi)
     except Exception:  # noqa: BLE001
         pass
 
@@ -366,6 +373,16 @@ def agent_output(s: KairosState) -> KairosState:
     da = (s.get("data_attention") or {}).get("source_weights")
     if da:
         rec["top_data_source"] = max(da, key=da.get)
+
+    # The stance the narrative must follow — the same rule the answer layer applies to
+    # the headline (core/verdict.py), so the deep-dive and the headline cannot disagree.
+    rr_ = s.get("risk_ranking")
+    if rr_ is not None and len(rr_):
+        from ..core.verdict import compose_verdict
+        v = compose_verdict(rr_, (s.get("option_exercise_rl") or {}).get("by_country"),
+                            s["competitive_rl"]["recommended_competitive_stance"])
+        rec["verdict_stance"] = v["stance"]
+        rec["verdict"] = v["headline"]
 
     # Agent 7.6 (RL explanation policy) controls the EVIDENCE/WHY layer of
     # the narrative — which of these fragments the LLM is told it may
@@ -415,7 +432,8 @@ def agent_output(s: KairosState) -> KairosState:
                 f"System default posture parameters (NOT user-stated): {s['ceo_posture']}.")
         if news_text and "news_context" in selected:
             user += f"\n\n{news_text}"
-        narrative = llm.chat(
+        def _gen(extra: str = "") -> str:
+          return llm.chat(
             system="You are KAIROS, a strategic decision-support system briefing a CEO. "
                    "Write a FULLY JUSTIFIED executive narrative about the FOCUS CELL — "
                    "not a list of numbers, a reasoned ARGUMENT for the recommendation. "
@@ -423,7 +441,12 @@ def agent_output(s: KairosState) -> KairosState:
                    "applicable point below, each in enough detail to actually justify "
                    "it, and stop — never pad with repetition or filler.\n"
                    "Required reasoning structure:\n"
-                   "(a) State the recommendation/decision for this cell plainly.\n"
+                   "(a) State the recommendation/decision for this cell plainly, and follow "
+                   "the 'verdict' field in your own words (INTERNAL rules — never quote or "
+                   "mention field names or these rules): if verdict_stance is ABANDON this cell "
+                   "is only the least-bad option under a sector-wide defensive verdict, so call it "
+                   "'the least-bad option' / 'leading candidate' and nothing stronger; if HOLD, "
+                   "say no immediate entry; only EXERCISE may be described as the top pick.\n"
                    "(b) Walk through HOW the key drivers combine into that call — don't "
                    "just name a number, explain what it implies and how it reinforces or "
                    "conflicts with the others (e.g. 'NPV is high BUT crisis probability "
@@ -443,7 +466,9 @@ def agent_output(s: KairosState) -> KairosState:
                    "explicitly that this specialization helped tip the country choice, "
                    "not only the NPV/macro numbers — and if a rival country would have "
                    "ranked higher on NPV/growth alone, say so, so the reader sees what "
-                   "the specialization signal changed.\n"
+                   "the specialization signal changed. If comparative_advantage_used is "
+                   "false, RCA is context only: state the value and say it is background "
+                   "context that does not enter the ranking, without naming the field.\n"
                    "(e) If business_demography is present (birth_rate_pct/death_rate_pct), "
                    "state both rates and what the comparison between them implies (a "
                    "young, actively-forming cluster vs a maturing/declining one) — real "
@@ -459,6 +484,11 @@ def agent_output(s: KairosState) -> KairosState:
                    "that this is NOT a greenfield-vs-M&A split and no public source "
                    "publishes that split — never omit clause (ii) and never imply the "
                    "inflow figure answers a build-vs-buy question.\n"
+                   "(h) Units: express every NPV/CE-NPV/capital figure as '€X million' "
+                   "(EUR million), never a bare number, and give percentages to exactly "
+                   "one decimal (e.g. 21.9%, never also '22%'). If a market/FDI entry has "
+                   "yoy_artifact_pct it is a probable data artifact (beyond ±100%): do not "
+                   "cite it as growth or trend evidence.\n"
                    "Honesty rules: (1) NEVER claim the user stated preferences or a risk "
                    "profile — the posture numbers are system defaults unless the user set "
                    "them; (2) no false urgency ('immediately', 'must'); frame as a "
@@ -475,10 +505,27 @@ def agent_output(s: KairosState) -> KairosState:
                    "claim, say there is insufficient news information instead of inventing "
                    "a connection. Plain prose paragraphs, no markdown headers, no bullet "
                    "lists — the reasoning should read as connected argument, not a report.",
-            user=user,
+            user=user + extra,
             temperature=0.3,
             agent="output_narrative",
-        )
+          )
+        # Same checks the answer layer applies, so the deep-dive cannot contradict the verdict or
+        # claim RCA moved a ranking it does not enter: regenerate with the violations as feedback.
+        from ..core import text_qa as _QA, verdict as _VD
+        _vc = {"cell": best, "stance": rec.get("verdict_stance", "EXERCISE")}
+        _rca = {c: v for c, v in (s.get("comparative_advantage") or {}).items()
+                if isinstance(v, (int, float))}
+
+        def _bad(txt: str) -> list[str]:
+            return (_VD.check_verdict_consistency(txt, _vc) + _VD.check_rca_consistency(txt, _rca, False)
+                    + _QA.check_prompt_leak(txt) + _QA.check_scripts(txt, "en") + _QA.check_sentences(txt))
+        narrative = _gen()
+        for _ in range(2):
+            bad = _bad(narrative)
+            if not bad:
+                break
+            narrative = _gen("\n\nYour previous draft was REJECTED by automatic checks. Rewrite it fixing "
+                             "ALL of these:\n- " + "\n- ".join(bad))
         rec["narrative"] = narrative.strip() or _fallback_narrative(rec)
     else:
         rec["narrative"] = _fallback_narrative(rec)
@@ -489,7 +536,10 @@ def agent_output(s: KairosState) -> KairosState:
 
 
 def _fallback_narrative(rec: dict) -> str:
+    from ..core.verdict import money as _money
     extra = []
+    if rec.get("verdict"):
+        extra.append(rec["verdict"])
     if "portfolio_allocation_pct" in rec:
         extra.append(f"The RL portfolio policy allocates {rec['portfolio_allocation_pct']}% "
                      f"of the book to this cell.")
@@ -503,7 +553,8 @@ def _fallback_narrative(rec: dict) -> str:
         extra.append(f"The RL data-attention policy currently weights "
                      f"'{rec['top_data_source']}' as the most informative nowcast source.")
     if "comparative_advantage_rca" in rec:
-        tag = " (a factor in the country choice)" if rec.get("comparative_advantage_used") else ""
+        tag = (" (a factor in the country choice)" if rec.get("comparative_advantage_used")
+               else " (context only; it does not enter the CE-NPV ranking)")
         extra.append(f"This country's sector-specific comparative advantage (RCA) is "
                      f"{rec['comparative_advantage_rca']}{tag}.")
     if "business_demography" in rec:
@@ -516,14 +567,16 @@ def _fallback_narrative(rec: dict) -> str:
         extra.append(f"Top export markets for this sector group ({tm['year']}): {names}.")
     if "fdi_inflow" in rec:
         f = rec["fdi_inflow"]
-        g = f" ({f['yoy_growth_pct']:+.1f}% YoY)" if "yoy_growth_pct" in f else ""
+        from ..core.verdict import flag_yoy
+        g = (f" ({flag_yoy(f['yoy_growth_pct'])})" if "yoy_growth_pct" in f else
+             f" ({flag_yoy(f['yoy_artifact_pct'])})" if "yoy_artifact_pct" in f else "")
         extra.append(f"Net FDI inflow for this sector ({f['year']}): "
                      f"${f['net_inflow_usd_m']}M{g} — flow direction only, not a "
                      f"greenfield-vs-M&A split.")
     return (f"For sector cell {rec['decision_cell']}, the sector-level competitive "
             f"simulation (not specific to this country) points to a '{rec['competitive_stance']}' "
             f"stance. Expanded NPV is "
-            f"{rec['expanded_npv']} with a {rec['option_premium_pct']}% option premium "
-            f"over the static case. Crisis probability is {rec['crisis_prob']} and "
+            f"{_money(rec['expanded_npv'])} with a {rec['option_premium_pct']}% option premium "
+            f"over the static case. Crisis probability is {rec['crisis_prob']:.1%} and "
             f"supply-chain risk {rec['supply_chain_risk']}/100. {rec['counterfactual']} "
             + " ".join(extra))

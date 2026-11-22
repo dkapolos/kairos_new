@@ -119,6 +119,9 @@ def npv_panel(panel, forecast: dict, nowcast: dict, supply_chain: dict,
             "pv_explicit": d["pv_explicit"],
             "pv_terminal": d["pv_terminal"],
             "payback_years": d["payback_years"],
+            # Upfront capital the DCF/payback assume: one year of the project's
+            # revenue base (see payback_period), in the same money unit as the NPV.
+            "invested_capital": round(rev_base, 2),
             "currency": "EUR" if normalize_currency else currency(c),   # unit of the money fields
             "native_currency": currency(c),
             "fx_per_eur": fx,

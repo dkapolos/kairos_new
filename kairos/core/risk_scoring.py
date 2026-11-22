@@ -92,6 +92,7 @@ def build_inputs(s: dict, npv: dict | None = None, static: dict | None = None) -
         r = res.get(c)
         rows.append({
             "country": c, "npv": float(n["expanded_npv"]), "payback_years": n.get("payback_years"),
+            "capital": float(n["invested_capital"]) if n.get("invested_capital") else np.nan,
             "exp_growth": g, "crisis_prob": float(cprob.get(c, 0.0)),
             "VaR5": g - Z95 * sg, "sc_risk": float(sc.get(c, 0.0)),
             "resilience": float(r) if r is not None and r == r else np.nan,
@@ -121,6 +122,11 @@ def score(df: pd.DataFrame, posture: dict, nash: float = 0.0) -> pd.DataFrame:
     for col in ("pen_var", "pen_sc", "pen_nash"):
         d[col] = d[col] * k
     d["ce_npv"] = d["npv"] * (1.0 - d["crisis_prob"]) - d["pen_var"] - d["pen_sc"] - d["pen_nash"]
+    # Efficiency view: CE-NPV per unit of invested capital (euro of buy-in). Absolute
+    # CE-NPV scales with sector size by construction; this does not.
+    if "capital" in d:
+        cap = d["capital"].where(d["capital"] > 0)
+        d["ce_npv_per_eur"] = d["ce_npv"] / cap
     return d
 
 
@@ -132,7 +138,7 @@ def gate(df: pd.DataFrame) -> pd.DataFrame:
     for r in d.itertuples():
         why = []
         if r.crisis_prob > CFG.gate_crisis_prob_max:
-            why.append(f"crisis prob {r.crisis_prob:.0%} > {CFG.gate_crisis_prob_max:.0%}")
+            why.append(f"crisis prob {r.crisis_prob:.1%} > {CFG.gate_crisis_prob_max:.0%}")
         if r.resilience == r.resilience and r.resilience < CFG.gate_resilience_min:
             why.append(f"resilience {r.resilience:.0f} < {CFG.gate_resilience_min:.0f}")
         if r.VaR5 < CFG.gate_var5_min:
@@ -159,6 +165,12 @@ def rank(df: pd.DataFrame, posture: dict, nash: float = 0.0) -> pd.DataFrame:
     d["_k"] = (~d["passed"]).astype(int) if not all_failed else 0
     d = d.sort_values(["_k", "ce_npv"], ascending=[True, False]).drop(columns="_k")
     d["rank"] = np.where(d["passed"] | all_failed, np.arange(1, len(d) + 1), np.nan)
+    if "ce_npv_per_eur" in d:
+        # same population as `rank` (gate survivors, or everyone if none passed)
+        eligible = d["passed"] | all_failed
+        d["rank_per_eur"] = (d["ce_npv_per_eur"].where(eligible)
+                             .rank(ascending=False, method="first", na_option="bottom")
+                             .where(eligible & d["ce_npv_per_eur"].notna()))
     d.attrs["all_failed"] = all_failed
     return d.reset_index(drop=True)
 
@@ -208,8 +220,9 @@ def check_npv_units(npv: dict, panel: pd.DataFrame, factor: float | None = None)
     if raw_out and normalized and not used_out:
         fixed = ", ".join(f"{o['country']} ({npv[o['country']]['native_currency']}, "
                           f"VA/worker {o['x_median']:.0f}x median in native units; "
-                          f"NPV {npv[o['country']]['expanded_npv_native']:,.1f} -> "
-                          f"{npv[o['country']]['expanded_npv']:,.1f} EUR)" for o in raw_out)
+                          f"NPV {npv[o['country']]['expanded_npv_native']:,.1f} "
+                          f"{npv[o['country']]['native_currency']} million -> "
+                          f"{npv[o['country']]['expanded_npv']:,.1f} EUR million)" for o in raw_out)
         warnings.append(f"Currency mismatch caught and normalized to EUR: {fixed}.")
     elif used_out:
         bad = ", ".join(f"{o['country']} ({o['x_median']:.0f}x)" for o in used_out)
