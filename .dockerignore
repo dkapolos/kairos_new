@@ -11,3 +11,4 @@ outputs/pilot_kit
 docs
 tests
 *.command
+kairos/data/*.tsv

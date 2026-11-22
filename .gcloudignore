@@ -1,0 +1,16 @@
+.git
+.venv
+.env
+**/__pycache__
+frontend
+kairos.egg-info
+kairos/data/*.tsv
+outputs/twin
+outputs/fdi_cache
+outputs/news
+outputs/pilot_kit
+docs
+tests
+deploy
+.github
+*.command

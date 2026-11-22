@@ -9,9 +9,9 @@ primary_region = 'ord'
 [build]
 [env]
   KAIROS_CLOUD_ONLY = '1'
-  KAIROS_CLOUD_DEFAULT_MODEL = 'gemini-3.5-flash'
+  KAIROS_CLOUD_DEFAULT_MODEL = 'gemini-3.5-flash-lite'
   KAIROS_DATA_DIR = 'kairos/data'
-  KAIROS_OUT_DIR = '/data/outputs'
+  KAIROS_OUT_DIR = '/app/outputs'
 
 [[mounts]]
   source = 'kairos_state'
