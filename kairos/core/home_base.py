@@ -145,11 +145,13 @@ def rca_label(rca: float | None, imputed: float | None = None) -> str:
 
 
 def score_options(df: pd.DataFrame, home: str | None, mode: str,
-                  rca_weight: float | None = None) -> pd.DataFrame:
+                  rca_weight: float | None = None, origin=None) -> pd.DataFrame:
     """`df` needs columns country, rl_allocation, rca (NaN = unavailable).
     Returns every country with base/entry/net score, its option class, rank and
     RCA status. In expand_abroad mode the home country is shown but unranked."""
     w = CFG.rca_weight if rca_weight is None else rca_weight
+    if origin is not None:               # origin-tied product: specialisation is causal -> counts for more
+        w = w * origin.rca_boost
     d = df.copy().reset_index(drop=True)
     rca = pd.to_numeric(d["rca"], errors="coerce")
     have = rca.notna().sum()
@@ -166,11 +168,16 @@ def score_options(df: pd.DataFrame, home: str | None, mode: str,
     ec = d["country"].map(lambda c: 0.0 if (c == home or home is None) else entry_cost(c)["total"])
     d["entry_cost"] = ec
     d["home_credit"] = np.where(d["country"] == home, CFG.home_credit, 0.0)
-    d["net_score"] = d["base_score"] - d["entry_cost"] + d["home_credit"]
+    if origin is not None:
+        from .origin import adjustments
+        d["origin_adj"] = adjustments(d["country"], origin)
+    else:
+        d["origin_adj"] = 0.0
+    d["net_score"] = d["base_score"] - d["entry_cost"] + d["home_credit"] + d["origin_adj"]
     d = d.sort_values("net_score", ascending=False).reset_index(drop=True)
     ranked_mask = (d["country"] != home) if mode == "expand_abroad" else pd.Series(True, index=d.index)
     d["rank"] = np.where(ranked_mask, np.cumsum(ranked_mask), np.nan)
-    d.attrs.update(rca_used=bool(rca_used), rca_weight=w, mean_rca=mean_rca)
+    d.attrs.update(rca_used=bool(rca_used), rca_weight=w, mean_rca=mean_rca, origin=origin)
     return d
 
 
@@ -182,20 +189,21 @@ def head_to_head(ranked: pd.DataFrame, home: str | None) -> dict | None:
     f = ranked[ranked["country"] != home].iloc[0]
     margin = float(h["net_score"] - f["net_score"])          # >0: STAY wins
     # entry cost at which the best foreign market would just tie STAY
-    breakeven = float(f["base_score"] - (h["base_score"] + h["home_credit"]))
+    breakeven = float((f["base_score"] + f["origin_adj"]) - (h["base_score"] + h["home_credit"] + h["origin_adj"]))
     return {"home": home, "best_foreign": f["country"], "stay_net": round(float(h["net_score"]), 3),
             "foreign_net": round(float(f["net_score"]), 3), "margin": round(margin, 3),
             "winner": STAY if margin > 0 else FOREIGN,
             "stay_base": round(float(h["base_score"]), 3), "foreign_base": round(float(f["base_score"]), 3),
             "foreign_entry_cost": round(float(f["entry_cost"]), 3), "home_credit": round(float(h["home_credit"]), 3),
+            "stay_origin": round(float(h["origin_adj"]), 3), "foreign_origin": round(float(f["origin_adj"]), 3),
             "breakeven_entry_cost": round(breakeven, 3)}
 
 
 def rca_sensitivity(df: pd.DataFrame, home: str | None, mode: str,
-                    grid: tuple[float, ...] | None = None) -> dict:
+                    grid: tuple[float, ...] | None = None, origin=None) -> dict:
     """Re-rank at each RCA weight; find where the #1 option changes."""
     grid = tuple(grid or CFG.rca_weight_grid)
-    top = lambda w: score_options(df, home, mode, w)   # noqa: E731
+    top = lambda w: score_options(df, home, mode, w, origin)   # noqa: E731
     per_w = {}
     for w in grid:
         r = top(w)
@@ -232,7 +240,7 @@ def rca_sensitivity(df: pd.DataFrame, home: str | None, mode: str,
 
 
 def missing_rca_scenarios(df: pd.DataFrame, home: str | None, mode: str, ranked: pd.DataFrame,
-                          assumed: tuple[float, ...] = (0.5, 1.0, 1.5), top_n: int = 3) -> dict:
+                          assumed: tuple[float, ...] = (0.5, 1.0, 1.5), top_n: int = 3, origin=None) -> dict:
     """For each top-ranked country with NO RCA data: who is #1 if its RCA were
     below / at / above 1? Shows whether the unknown value could change the call."""
     shown = ranked[ranked["rank"].notna()].head(top_n)
@@ -242,7 +250,7 @@ def missing_rca_scenarios(df: pd.DataFrame, home: str | None, mode: str, ranked:
         for a in assumed:
             d2 = df.copy()
             d2.loc[d2["country"] == c, "rca"] = a
-            r = score_options(d2, home, mode)
+            r = score_options(d2, home, mode, None, origin)
             res[f"{a:g}"] = r[r["rank"] == 1].iloc[0]["country"]
         out[c] = res
     return out
@@ -267,14 +275,17 @@ def bottom_line(h: dict | None, sens: dict, ranked: pd.DataFrame, missing: dict)
     return f"Bottom line: {call}, stable across the RCA-weight range and missing-RCA assumptions."
 
 
-def evaluate(df: pd.DataFrame, home: str | None, mode: str) -> dict:
-    """Everything the startup_scaleup answer needs, in one call."""
+def evaluate(df: pd.DataFrame, home: str | None, mode: str, origin=None) -> dict:
+    """Everything the startup_scaleup answer needs, in one call. `origin`: an origin.OriginRule when the
+    question names an origin-tied product (core/origin.py)."""
     mode = mode if home else "stay_vs_foreign"
-    ranked = score_options(df, home, mode)
+    ranked = score_options(df, home, mode, None, origin)
+    without = score_options(df, home, mode) if origin is not None else None     # counterfactual: no premium
     h2h = head_to_head(ranked, home) if mode == "stay_vs_foreign" else None
-    sens = rca_sensitivity(df, home, mode)
-    missing = missing_rca_scenarios(df, home, mode, ranked)
+    sens = rca_sensitivity(df, home, mode, origin=origin)
+    missing = missing_rca_scenarios(df, home, mode, ranked, origin=origin)
     return {"home_country": home, "mode": mode if home else None, "ranked": ranked,
+            "origin": origin, "ranked_without_origin": without,
             "head_to_head": h2h, "sensitivity": sens, "missing_rca_scenarios": missing,
             "bottom_line": bottom_line(h2h, sens, ranked, missing),
             "rca_used": ranked.attrs["rca_used"], "rca_weight": ranked.attrs["rca_weight"]}
@@ -284,10 +295,13 @@ def explain_head_to_head(h: dict) -> str:
     """The explicit recommendation logic, as text."""
     stay_w = h["winner"] == STAY
     foreign_w = not stay_w
+    so, fo = h.get("stay_origin", 0.0), h.get("foreign_origin", 0.0)
     core = (f"Head-to-head: STAY & STRENGTHEN in {h['home']} scores {h['stay_net']:+.2f} "
-            f"(attractiveness {h['stay_base']:+.2f} + home credit {h['home_credit']:+.2f}, no entry cost) "
+            f"(attractiveness {h['stay_base']:+.2f} + home credit {h['home_credit']:+.2f}"
+            + (f" {so:+.2f} origin" if so else "") + ", no entry cost) "
             f"vs best foreign option {h['best_foreign']} {h['foreign_net']:+.2f} "
-            f"(attractiveness {h['foreign_base']:+.2f} - entry cost {h['foreign_entry_cost']:.2f}). ")
+            f"(attractiveness {h['foreign_base']:+.2f} - entry cost {h['foreign_entry_cost']:.2f}"
+            + (f" {fo:+.2f} origin" if fo else "") + "). ")
     if stay_w:
         return core + (f"STAY wins by {h['margin']:.2f} SD: {h['best_foreign']}'s market advantage does not "
                        f"outweigh the cost of entering it from scratch. {h['best_foreign']} would only "

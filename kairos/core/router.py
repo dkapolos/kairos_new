@@ -741,15 +741,34 @@ def _clarification_text(question: str) -> str:
 
 
 def answer(question: str, sector: str | None = None, quarter: str = current_quarter(),
-           on_progress=None, home_country: str | None = None) -> dict:
+           on_progress=None, home_country: str | None = None,
+           skill_id: str | None = None, sector_locked: bool = False,
+           no_home: bool = False) -> dict:
     """Full router pass: choose skill, run it, return result + transparency.
 
     `sector=None` means the caller didn't pick one: the sector must then come
     from the question text, otherwise a `{"needs_clarification": True, ...}`
     result is returned instead of guessing a default."""
-    decision = route(question)
-    skill = SKILL_BY_ID[decision["skill_id"]]
-    router_critic = critique_skill_choice(question, decision, skill.title, skill.description)
+    # Conversation continuity (core/conversation.py): while a clarification flow is active the
+    # orchestrator passes the skill chosen for the ORIGINAL question, so the router is bypassed —
+    # a slot answer ("food", "Sector I") can never be re-routed to a different skill.
+    # `sector_locked`: the sector was supplied as an explicit slot answer and wins over any
+    # sector/product word the original question happens to contain.
+    # every branch below reads extract_sectors(question); with a locked slot answer none of them
+    # may override it from words in the original question
+    _global_extract = globals()["extract_sectors"]
+    extract_sectors = (lambda q: []) if sector_locked else _global_extract   # noqa: F841
+    forced = skill_id if skill_id in SKILL_BY_ID else None
+    if forced:
+        decision = {"skill_id": forced, "source": "session",
+                    "rationale": "Continuing the active conversation flow (router bypassed)."}
+        skill = SKILL_BY_ID[forced]
+        router_critic = {"verdict": "not_evaluated",
+                         "reasoning": "router bypassed: clarification flow in progress"}
+    else:
+        decision = route(question)
+        skill = SKILL_BY_ID[decision["skill_id"]]
+        router_critic = critique_skill_choice(question, decision, skill.title, skill.description)
     # The critic above was previously pure transparency metadata — surfaced
     # to the caller but never acted on, so a question the critic itself
     # correctly flagged as mismatched (e.g. a build-vs-buy question routed to
@@ -759,7 +778,7 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
     # a genuinely ambiguous question can't flip-flop between two rejected
     # skills — this makes at most one extra LLM round-trip, never a loop.
     rerouted_from = None
-    if router_critic.get("verdict") == "questionable":
+    if not forced and router_critic.get("verdict") == "questionable":
         retry_decision = route(question, exclude=frozenset({decision["skill_id"]}))
         if retry_decision["skill_id"] != decision["skill_id"]:
             retry_skill = SKILL_BY_ID[retry_decision["skill_id"]]
@@ -776,7 +795,7 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
         return {"question": question, "skill_id": "clarify",
                 "skill_title": "Clarification needed",
                 "rationale": "No sector named in the question.",
-                "needs_clarification": True,
+                "needs_clarification": True, "slot": "sector", "intended_skill": skill.id,
                 "clarification": _clarification_text(question),
                 "router_critic": router_critic, "rerouted_from": rerouted_from}
     if sector is None:
@@ -789,6 +808,8 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
     import re
     from . import home_base
     hb = home_base.detect(question, home_country)
+    if no_home:      # the user could not name a home country: compare every market as greenfield
+        hb = {**hb, "existing_business": False, "home_country": None}
     if (hb["existing_business"] and skill.id == "full_recommendation"
             and re.search(r"\b(where|which (country|countries|market|markets))\b|που\b|ποια (χωρα|αγορα)", home_base._norm(question))):
         skill = SKILL_BY_ID["startup_scaleup"]
@@ -798,7 +819,7 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
         return {"question": question, "skill_id": "clarify",
                 "skill_title": "Clarification needed",
                 "rationale": "The question implies an existing business but names no home country.",
-                "needs_clarification": True,
+                "needs_clarification": True, "slot": "home_country", "intended_skill": skill.id,
                 "clarification": home_base.clarification_text(question),
                 "router_critic": router_critic, "rerouted_from": rerouted_from}
     extra["home_base"] = hb
@@ -810,7 +831,7 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
     # extract_sectors() call for this reason; this makes it apply uniformly
     # (including the plain "else: run_skill(...)" skills that didn't).
     secs_named = extract_sectors(question)
-    if secs_named:
+    if secs_named and not sector_locked:
         sector = secs_named[0]
     rca_hint = extract_rca_hint(question)
     if skill.id == "resilience":

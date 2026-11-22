@@ -162,7 +162,7 @@ function SignalMark({ size = 26 }) {
   );
 }
 
-function DataTable({ table }) {
+function DataTable({ table, units }) {
   if (!table || !table.columns) return null;
   const fmt = (v) =>
     typeof v === "number"
@@ -172,7 +172,11 @@ function DataTable({ table }) {
     <div className="kx-tablewrap">
       <table className="kx-table">
         <thead>
-          <tr>{table.columns.map((c, i) => <th key={i}>{c}</th>)}</tr>
+          <tr>{table.columns.map((c, i) => (
+            <th key={i} title={units?.[c] || undefined}>
+              {c}{units?.[c] ? <small className="kx-unit"> ({units[c]})</small> : null}
+            </th>
+          ))}</tr>
         </thead>
         <tbody>
           {table.rows.slice(0, 24).map((row, ri) => (
@@ -187,13 +191,19 @@ function DataTable({ table }) {
   );
 }
 
-function ChartView({ chart }) {
+function ChartView({ chart, unit }) {
   if (!chart || !chart.data || !chart.data.length) return null;
   const { x, y, data } = chart;
   const vals = data.map((d) => d[y]).filter((v) => typeof v === "number");
   const max = Math.max(...vals, 0), min = Math.min(...vals, 0);
+  // Recharts draws its axis ticks (0 / 150 / 300 / 467.91 / DEU / NLD ...) as SVG <text>.
+  // Those are part of the picture, not of the answer: role="img" + aria-label gives screen
+  // readers one description instead of the raw ticks, and .kx-chart's user-select:none keeps
+  // them out of copy/paste and out of any text extraction of the message.
+  const label = `${y}${unit ? ` (${unit})` : ""} by ${x}: ` +
+    data.slice(0, 5).map((d) => `${d[x]} ${typeof d[y] === "number" ? d[y] : "n/a"}`).join(", ");
   return (
-    <div className="kx-chart">
+    <div className="kx-chart" role="img" aria-label={label}>
       <ResponsiveContainer width="100%" height={Math.min(40 + data.length * 22, 360)}>
         <BarChart data={data} layout="vertical" margin={{ top: 4, right: 18, bottom: 4, left: 8 }}>
           <CartesianGrid horizontal={false} stroke={PALETTE.line} />
@@ -213,6 +223,7 @@ function ChartView({ chart }) {
           </Bar>
         </BarChart>
       </ResponsiveContainer>
+      <div className="kx-chartcap">{y}{unit ? ` · ${unit}` : ""} by {x}</div>
     </div>
   );
 }
@@ -239,9 +250,15 @@ function Message({ m }) {
             {m.routerCritic.reasoning ? ` — ${m.routerCritic.reasoning}` : ""}
           </div>
         )}
+        {!isUser && m.verdict?.stance && (
+          <div className={`kx-verdict kx-verdict-${m.verdict.stance}`}>
+            stance · {m.verdict.stance}
+            {m.verdict.defensive ? ` · least-bad: ${m.verdict.least_bad}` : ` · ${m.verdict.cell}`}
+          </div>
+        )}
         {m.text && <div className="kx-text">{m.text}</div>}
-        {m.chart && <ChartView chart={m.chart} />}
-        {m.table && <DataTable table={m.table} />}
+        {m.chart && <ChartView chart={m.chart} unit={m.units?.[m.chart.y]} />}
+        {m.table && <DataTable table={m.table} units={m.units} />}
         {m.error && <div className="kx-error">{m.error}</div>}
       </div>
     </div>
@@ -266,6 +283,9 @@ export default function App() {
   // question (the backend resolves it from the text).
   const [view, go] = useHashRoute();
   const [messages, setMessages] = useState([]);
+  // Conversation state: the engine returns `session` with every answer; echoing it back means a reply to a
+  // clarifying question ("Germany", "food") is merged into the original question instead of re-routed.
+  const [session, setSession] = useState(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
@@ -317,7 +337,8 @@ export default function App() {
         // backend treats a missing/null model as "use the server default"
         // (AskRequest.model: str | None = None) but "" would fail
         // _validate_model as an unrecognized model name.
-        body: JSON.stringify({ question: q, quarter, live, ...(model ? { model } : {}) }),
+        body: JSON.stringify({ question: q, quarter, live, ...(model ? { model } : {}),
+          ...(session ? { session } : {}) }),
       });
       if (!res.ok) {
         // The engine DID respond (e.g. a 422 validation error, or a 500) —
@@ -334,8 +355,10 @@ export default function App() {
       }
       const { job_id } = await res.json();
       const d = await pollJob(job_id);
+      setSession(d.session || null);
       setMessages((m) => [...m, {
         role: "bot", text: d.text, table: d.table, chart: d.chart,
+        units: d.table_units, verdict: d.verdict,
         routed_to: d.routed_to, error: d.error, routerCritic: d.router_critic,
         model: d.model, rerouted_from: d.rerouted_from,
       }]);
@@ -350,7 +373,7 @@ export default function App() {
       setBusy(false);
       setProgress(null);
     }
-  }, [input, busy, quarter, live, model, pollJob]);
+  }, [input, busy, quarter, live, model, pollJob, session]);
 
   const onKey = (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
@@ -633,6 +656,14 @@ const CSS = `
 .kx-table tr:hover td { background: #ffffff05; }
 .kx-tablenote { padding: 7px 11px; font-size: 11px; color: ${PALETTE.soft}; font-family: var(--mono); }
 .kx-chart { margin-top: 12px; }
+.kx-chart, .kx-chart * { user-select: none; -webkit-user-select: none; }
+.kx-chartcap { font-size: 11px; color: ${PALETTE.soft}; font-family: var(--mono); padding: 2px 0 0 8px; }
+.kx-unit { opacity: .7; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.kx-verdict { display: inline-block; margin: 0 0 8px; padding: 3px 9px; border-radius: 999px; font-size: 11px;
+  font-family: var(--mono); text-transform: uppercase; letter-spacing: .06em;
+  border: 1px solid ${PALETTE.line}; color: ${PALETTE.text}; }
+.kx-verdict-EXERCISE { border-color: ${PALETTE.teal}; color: ${PALETTE.teal}; }
+.kx-verdict-HOLD, .kx-verdict-ABANDON { border-color: ${PALETTE.warn}; color: ${PALETTE.warn}; }
 
 .kx-thinking { display: inline-flex; gap: 5px; align-items: center; }
 .kx-thinking span {

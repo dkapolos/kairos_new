@@ -63,7 +63,8 @@ from slowapi.util import get_remote_address
 
 from .core import jobs
 from .core.router import answer
-from .core.answer import summarize, explain, translate_deterministic_text
+from .core.answer import summarize, explain_validated, translate_deterministic_text
+from .core.text_qa import strip_chart_residue
 from .core.live_context import set_live
 from .core.llm import get_llm
 from .core.model_context import set_model_override
@@ -121,6 +122,10 @@ class AskRequest(BaseModel):
                                                         "business already operates in (e.g. 'GRC'). "
                                                         "Enables the STAY & STRENGTHEN vs EXPAND comparison; "
                                                         "when omitted it is read from the question.")
+    session: dict | None = Field(None, description="Conversation state returned by the previous /ask response "
+                                                    "(`session`); echo it back unchanged so a clarifying question's "
+                                                    "answer is merged into the original question instead of being "
+                                                    "routed as a new one. Omit to start a new conversation.")
     model: str | None = Field(None, description="Ollama model to use for this request, e.g. "
                                                   "'qwen3.5:35b-a3b' (see GET /models for what's "
                                                   "pulled). Defaults to the server's configured model.")
@@ -152,6 +157,13 @@ def _df_to_json(df: pd.DataFrame | None) -> dict[str, Any] | None:
         return None
     rows = [[_clean_float(v) for v in rec] for rec in df.astype(object).values.tolist()]
     return {"columns": [str(c) for c in df.columns], "rows": rows}
+
+
+def _verdict_json(v: dict | None) -> dict[str, Any] | None:
+    """compose_verdict() minus nothing sensitive — all values are plain scalars/strings."""
+    if not v:
+        return None
+    return {k: _clean_float(x) for k, x in v.items()}
 
 
 def _chart_to_json(chart: Any) -> dict[str, Any] | None:
@@ -242,18 +254,37 @@ def _validate_model(req: AskRequest) -> None:
 
 
 def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
+    """One conversational turn: slot filling + router continuity live in core/conversation.py."""
+    from .core.conversation import converse, is_non_answer, rescue
     set_live(req.live)
     set_model_override(req.model)
-    result = answer(req.question, sector=req.sector, quarter=req.quarter,
-                     on_progress=on_progress, home_country=req.home_country)
+    result, sess = converse(req.question, req.session, quarter=req.quarter, on_progress=on_progress,
+                            sector=req.sector, home_country=req.home_country)
+    notes = result.get("conversation_notes") or []
     if result.get("needs_clarification"):
+        text = "\n\n".join([*notes, result["clarification"]])
         return {"skill_id": "clarify", "routed_to": result["rationale"],
                 "sector": None, "requested_sector": None,
-                "needs_clarification": True,
+                "needs_clarification": True, "slot": result.get("slot"),
                 "model": req.model or get_llm().model,
-                "text": result["clarification"], "table": None, "chart": None,
+                "text": text, "table": None, "chart": None, "session": sess,
                 "router_critic": result.get("router_critic"),
                 "rerouted_from": result.get("rerouted_from"), "critic": None}
+    out = _compose_answer(req, result, sess["original_question"] or req.question)
+    # No non-answers for business users: a turn that ends in variable codes / "insufficient data" after the
+    # user already answered clarification questions is replaced by an apology + the best available answer.
+    if is_non_answer(out["text"]) and sess.get("answered_clarifications", 0) >= 1:
+        alt = rescue(sess, req.quarter, on_progress=on_progress)
+        if alt is not None:
+            out = _compose_answer(req, alt, sess["original_question"] or req.question)
+            notes = alt.get("conversation_notes") or []
+    if notes:
+        out["text"] = "\n\n".join([*notes, out["text"]])
+    out["session"] = sess
+    return out
+
+
+def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, Any]:
     summary = summarize(result)
     text = summary.get("text", "") or ""
     # List-style skills skip the explain() narrative pass (their text is
@@ -265,18 +296,26 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
     # question's language" rule explain() itself follows.
     _NO_EXPLAIN_SKILLS = ("showcase", "data_sources", "source_diagnostic",
                          "rl_evaluation", "news", "leading_diagnostic")
+    qa: dict[str, Any] | None = None
     if req.explain and result.get("skill_id") not in _NO_EXPLAIN_SKILLS:
         try:
-            extra = explain(req.question, result, summary)
+            # explain + post-generation QA (verdict/RCA/number consistency, script, truncation);
+            # regenerates on violations and withholds the narrative if it still fails.
+            extra, qa = explain_validated(question, result, summary)
             if extra:
                 text = text + "\n\n" + extra if text else extra
+            elif qa.get("withheld"):
+                text += ("\n\nNarrative explanation withheld: it failed the automatic consistency "
+                         "checks (verdict, RCA, numbers, text). The structured analysis above is "
+                         "unaffected.")
         except Exception:  # noqa: BLE001
             pass
     elif req.explain and result.get("skill_id") in _NO_EXPLAIN_SKILLS:
         try:
-            text = translate_deterministic_text(req.question, text)
+            text = translate_deterministic_text(question, text)
         except Exception:  # noqa: BLE001
             pass
+    text, leaked = strip_chart_residue(text)     # defence in depth: axis ticks never belong in text
     routed = result.get("rationale") or result.get("skill_id", "")
     # Several skills resolve the ACTUAL sector to analyze from the question
     # text (extract_sectors()) rather than using req.sector verbatim — e.g.
@@ -302,7 +341,11 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
         "model": req.model or get_llm().model,
         "text": text,
         "table": _df_to_json(summary.get("table")),
+        "table_units": summary.get("units"),
         "chart": _chart_to_json(summary.get("chart")),
+        "verdict": _verdict_json(summary.get("verdict")),
+        "qa": {**(qa or {}), "notes": summary.get("qa_notes") or [], "chart_lines_stripped": leaked}
+              if (qa or summary.get("qa_notes") or leaked) else None,
         "router_critic": result.get("router_critic"),
         "rerouted_from": result.get("rerouted_from"),
         "critic": (result.get("state") or {}).get("critic"),

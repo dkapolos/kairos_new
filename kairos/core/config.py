@@ -122,6 +122,8 @@ class Config:
     home_credit: float = float(os.getenv("KAIROS_HOME_CREDIT", "0.40"))                         # existing assets, local knowledge, installed base
     # JSON {"DNK": {"regulatory": 0.05}} overrides single components for one country.
     entry_cost_overrides: str = os.getenv("KAIROS_ENTRY_COST_OVERRIDES", "")
+    # Product-origin premium (core/origin.py): JSON {"yogurt": {"premium_sd": 0.2, "abroad_discount_sd": 0.1, "rca_boost": 1.5}}
+    origin_overrides: str = os.getenv("KAIROS_ORIGIN_OVERRIDES", "")
     rca_weight: float = float(os.getenv("KAIROS_RCA_WEIGHT", "0.5"))
     # Grid for the RCA-weight sensitivity sweep (the switchover scan uses a finer 0..1.5 range).
     rca_weight_grid: tuple[float, ...] = tuple(

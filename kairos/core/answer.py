@@ -70,6 +70,8 @@ def _summarize(result: dict) -> dict:
                 f"{sm.get('blocks_ok')}/{sm.get('blocks_run')} capabilities executed. "
                 f"Key findings:")
         out["text"] = head + "\n\n" + "\n".join(f"• {x}" for x in findings)
+        if sh.get("verdict"):
+            out["verdict"] = sh["verdict"]
         rows = [{"capability": k, "status": "ok" if v.get("ok") else "skipped"}
                 for k, v in sh.get("blocks", {}).items()]
         out["table"] = pd.DataFrame(rows)
@@ -609,7 +611,11 @@ def _summarize(result: dict) -> dict:
         from . import home_base as HB
         home = s.get("home_country")
         mode = s.get("question_mode") or "stay_vs_foreign"
-        ev = HB.evaluate(df, home, mode)
+        # Product-origin premium (core/origin.py): a question naming yogurt/feta/ouzo/... adjusts the
+        # scoring (origin country +premium, elsewhere -discount, RCA weight up) and is explained below.
+        from . import origin as OG
+        origin_rule = OG.detect(result.get("question") or "")
+        ev = HB.evaluate(df, home, mode, origin=origin_rule)
         s["option_evaluation"] = ev
         ranked, sens, h2h = ev["ranked"], ev["sensitivity"], ev["head_to_head"]
         shown = ranked[ranked["rank"].notna()]
@@ -625,7 +631,21 @@ def _summarize(result: dict) -> dict:
         timing = ("**EXPAND now**" if macro_cp < 0.35 and avg_expand > 0.15 else
                   "**WAIT** — strengthen the position before committing capital")
         stance = rl.get("recommended_competitive_stance", "n/a")
-        lines = [ev["bottom_line"]]
+        from . import verdict as VD
+        top_row = shown.iloc[0]
+        oer = ((s.get("option_exercise_rl") or {}).get("by_country") or {}).get(top_row["country"]) or {}
+        sverdict = VD.compose_scaleup_verdict(
+            {"country": top_row["country"], "option": top_row["option"], "net_score": top_row["net_score"]},
+            home, timing.startswith("**WAIT"), stance if stance != "n/a" else None, oer.get("action"),
+            f"macro crisis probability {VD.pct(macro_cp)}, real-options expand value {avg_expand:.2f}")
+        out["verdict"] = sverdict
+        out["qa_context"] = {"table": None, "verdict": sverdict, "rca_in_ranking": bool(ev["rca_used"]),
+                             "rca_by_country": {r.country: (None if pd.isna(r.rca) else float(r.rca))
+                                                for r in df.itertuples()}}
+        lines = [sverdict["headline"], ev["bottom_line"]]
+        if origin_rule is not None:
+            from .news_aggregator import COUNTRY_NAMES
+            lines.append(OG.explain(origin_rule, ranked, ev["ranked_without_origin"], home, COUNTRY_NAMES))
         if home and mode == "expand_abroad":
             lines.append(f"Your question reads as EXPANDING ABROAD while keeping your {home} base, so only "
                          f"foreign markets are ranked (each net of entry cost; {home} is shown for reference, "
@@ -681,7 +701,7 @@ def _summarize(result: dict) -> dict:
                      "not a business plan.")
         out["text"] = "  ".join(lines)
         df = ranked.drop(columns=["supply_chain_risk", "expand_value", "home_credit"]).round(
-            {"base_score": 3, "net_score": 3, "entry_cost": 3, "rl_allocation": 4,
+            {"base_score": 3, "net_score": 3, "entry_cost": 3, "origin_adj": 3, "rl_allocation": 4,
              "growth": 4, "crisis_prob": 3})
         out["table"] = df
         out["chart"] = ("net_score", df[["country", "net_score"]])
@@ -728,42 +748,83 @@ def _summarize(result: dict) -> dict:
         # Ranking = gate (hard exclusion) + CE_NPV (core/risk_scoring.py), computed
         # by Agent 10; recomputed here only if a partial run skipped it.
         from . import risk_scoring as R
+        from . import verdict as VD
+        from . import text_qa as QA
         rr = s.get("risk_ranking")
         if rr is None:
             rr = R.analyze(s)["ranking"]
         chk = s.get("npv_check") or R.check_npv_units(s["npv"], s["panel"])
         sens = s.get("sensitivity")
-        df = rr.drop(columns=["npv", "pen_var", "pen_sc", "pen_nash", "sc_risk"]).assign(
-            expanded_npv=rr["npv"])
-        df = df[["rank", "country", "light", "ce_npv", "expanded_npv", "exp_growth", "crisis_prob",
-                 "VaR5", "resilience", "payback_years", "rca", "gate_reasons"]].round(
-            {"ce_npv": 2, "expanded_npv": 2, "exp_growth": 4, "crisis_prob": 3, "VaR5": 4})
-        out["table"] = df
-        out["chart"] = ("ce_npv", df[["country", "ce_npv"]])
+        # ONE stance, consistent with the ranking AND the policy layer (core/verdict.py).
+        verdict = VD.compose_verdict(
+            rr, (s.get("option_exercise_rl") or {}).get("by_country"),
+            (s.get("competitive_rl") or {}).get("recommended_competitive_stance"))
+        base = rr.drop(columns=["npv", "pen_var", "pen_sc", "pen_nash", "sc_risk"],
+                       errors="ignore").assign(expanded_npv=rr["npv"])
+        # Agent 10 builds this ranking BEFORE Agent 7.5 computes RCA, so its `rca` column is
+        # empty by pipeline order; read it from the xai-time dict so the table shows the same
+        # RCA the narrative cites (n/a only when it is truly unavailable).
+        _ca = s.get("comparative_advantage") or {}
+        base["rca"] = base["country"].map(lambda c: _ca.get(c))
+        for col in ("capital", "ce_npv_per_eur", "rank_per_eur"):
+            if col not in base:
+                base[col] = np.nan
+        base = base.rename(columns={"capital": "invested_capital"})
+        df = base[["rank", "country", "light", "ce_npv", "rank_per_eur", "ce_npv_per_eur",
+                   "expanded_npv", "invested_capital", "exp_growth", "crisis_prob", "VaR5",
+                   "resilience", "payback_years", "rca", "gate_reasons"]].round(
+            {"ce_npv": 2, "ce_npv_per_eur": 4, "expanded_npv": 2, "invested_capital": 2,
+             "exp_growth": 3, "crisis_prob": 3, "VaR5": 3})       # 3 decimals == x.y% exactly
         passed = df[df["light"].isin(["GREEN", "YELLOW"])]
         excluded = df[~df["light"].isin(["GREEN", "YELLOW"])]
+        rca_by_country = {r.country: (None if pd.isna(r.rca) else float(r.rca)) for r in df.itertuples()}
+        # every missing cell carries its reason inline (fill_missing / "excluded (gate)")
+        tbl = df.copy()
+        excl_mask = tbl["rank"].isna()
+        for _c in ("rank", "rank_per_eur"):
+            tbl[_c] = pd.Series([int(v) if v == v and v is not None else v for v in tbl[_c]],
+                                index=tbl.index, dtype=object)
+            tbl[_c] = tbl[_c].where(~excl_mask, "excluded (gate)")
+        tbl = VD.fill_missing(tbl)
+        out["table"] = tbl
+        out["chart"] = ("ce_npv", df[["country", "ce_npv"]])
+        out["verdict"] = verdict
+        out["qa_context"] = {"table": df, "verdict": verdict, "rca_by_country": rca_by_country,
+                             "rca_in_ranking": False}
+        out["units"] = {"ce_npv": VD.NPV_UNIT, "expanded_npv": VD.NPV_UNIT,
+                        "invested_capital": VD.NPV_UNIT, "ce_npv_per_eur": "EUR per EUR invested",
+                        "exp_growth": "fraction/yr", "crisis_prob": "fraction", "VaR5": "fraction/yr",
+                        "payback_years": "years"}
+
         def cellline(r):
-            pbtxt = (f", payback ~{r.payback_years:.1f}y" if r.payback_years is not None
-                     and r.payback_years == r.payback_years else ", payback beyond 20y")
+            pbtxt = (f", payback ~{r.payback_years:.1f} years" if r.payback_years is not None
+                     and r.payback_years == r.payback_years
+                     else f", payback {VD.missing_reason('payback_years')}")
             res = f", resilience {r.resilience:.0f}/100" if r.resilience == r.resilience else ""
-            rcatxt = f", RCA {r.rca:.2f}" if pd.notna(r.rca) else ""
-            return (f"{r.country}: CE-NPV {r.ce_npv:,.1f} (NPV {r.expanded_npv:,.1f}), crisis prob "
-                    f"{r.crisis_prob:.0%}, 5% VaR {r.VaR5:+.1%}{res}{pbtxt}{rcatxt}")
-        lines = []
+            rcatxt = f", RCA {r.rca:.2f}" if pd.notna(r.rca) else ", RCA n/a (unavailable)"
+            return (f"{r.country}: CE-NPV {VD.money(r.ce_npv)} (NPV {VD.money(r.expanded_npv)}), "
+                    f"crisis prob {VD.pct(r.crisis_prob)}, expected growth {VD.pct(r.exp_growth, signed=True)}, "
+                    f"5% VaR {VD.pct(r.VaR5, signed=True)}{res}{pbtxt}{rcatxt}")
+        lines = [verdict["headline"]]
+        lines.append(VD.views_summary(rr, defensive=verdict["defensive"]))
         if s.get("home_country"):
             lines.append(f"Home base {s['home_country']} noted, but this CE-NPV ranking scores every country "
                          f"as a greenfield site (no entry cost or home credit); the STAY & STRENGTHEN vs "
                          f"EXPAND comparison is run for scale-up/relocation questions.")
         if rr.attrs.get("all_failed"):
             lines.append("WARNING: no country passed the risk gate; ranking below is of failing cells.")
-        lines.append("Ranking by risk-adjusted value (certainty-equivalent NPV, "
+        label = ("Conditional ranking (relevant only if capital must be deployed anyway)"
+                 if verdict["defensive"] else "Ranking")
+        lines.append(f"{label} by risk-adjusted value (certainty-equivalent NPV, "
                      f"posture risk_appetite={(sens or {}).get('default_posture', R.DEFAULT_POSTURE)['risk_appetite']}) "
                      "among countries passing the gate: " +
                      " | ".join(cellline(r) for r in passed.head(3).itertuples()))
         if not excluded.empty:
             lines.append("Excluded by the risk gate (not ranked): " + " | ".join(
-                f"{r.country} [{r.light}] {r.gate_reasons} (NPV {r.expanded_npv:,.1f})"
+                f"{r.country} [{r.light}] {r.gate_reasons} (NPV {VD.money(r.expanded_npv)})"
                 for r in excluded.head(5).itertuples()))
+        lines.append(f"All NPV, CE-NPV and invested-capital figures are in {VD.NPV_UNIT} "
+                     f"(value added converted to EUR); percentages are shown to one decimal everywhere.")
         for w in chk.get("warnings", []):
             lines.append(("UNIT CHECK: " if not chk.get("comparable") else "Unit check: ") + w)
         if chk.get("npv_outliers") and chk.get("comparable"):
@@ -776,7 +837,7 @@ def _summarize(result: dict) -> dict:
                          + sens["verdict"] + (" Switchover: " + f"#1 flips {sw['from']} -> {sw['to']} at "
                          f"risk_appetite {sw['risk_appetite']:.2f}." if sw else ""))
         if df["rca"].notna().sum() >= 2:
-            lines.append("RCA is shown for context but no longer moves the ranking.")
+            lines.append("RCA is shown for context but does not enter the CE-NPV ranking.")
             try:
                 from .target_markets import top_target_markets
                 best_c = (passed if not passed.empty else df).iloc[0]["country"]
@@ -788,11 +849,27 @@ def _summarize(result: dict) -> dict:
                                  f"not this exact sector).")
             except Exception:  # noqa: BLE001
                 pass
+        else:
+            lines.append("RCA is n/a (unavailable) for this sector, so it is not shown and "
+                         "does not enter the ranking.")
+        qa_notes: list[str] = []
         if rec.get("narrative"):
-            lines.append("Focus-cell deep-dive: " + rec["narrative"].strip())
-        lines.append("CE-NPV = NPV x (1 - crisis prob) - bounded penalties for 5% growth-VaR "
-                     "(weighted by risk appetite), supply-chain risk and Nash payoff; the "
-                     "traffic light is only a gate (crisis prob, resilience, VaR floor).")
+            # The focus-cell deep-dive is LLM-written upstream (Agent 11): hold it to the same
+            # verdict / RCA / text checks as the final narrative, withhold it if it fails.
+            dd = rec["narrative"].strip()
+            bad = (VD.check_verdict_consistency(dd, verdict)
+                   + VD.check_rca_consistency(dd, rca_by_country, rca_in_ranking=False)
+                   + QA.check_scripts(dd, "en") + QA.check_numbers(dd, df) + QA.check_prompt_leak(dd))
+            if bad:
+                qa_notes.append("focus-cell deep-dive withheld: " + "; ".join(bad[:3]))
+                lines.append("Focus-cell deep-dive withheld: it failed the automatic consistency "
+                             "checks against the verdict and the table.")
+            else:
+                lines.append("Focus-cell deep-dive: " + dd)
+        out["qa_notes"] = qa_notes
+        lines.append(f"CE-NPV = NPV x (1 - crisis prob) - bounded penalties for 5% growth-VaR "
+                     f"(weighted by risk appetite), supply-chain risk and Nash payoff, in {VD.NPV_UNIT}; "
+                     "the traffic light is only a gate (crisis prob, resilience, VaR floor).")
         lines.append("— Decision-support analysis, not investment advice; model "
                      "outputs with quantified uncertainty.")
         out["text"] = "  ".join(lines) or "Full cycle complete."
@@ -840,12 +917,33 @@ _EXPLAIN_SYSTEM = (
     "(e.g. [n2] or [l2]) immediately after it, exactly as given in the "
     "headlines list. If the news context does not support a specific claim "
     "you are tempted to make, state that there is insufficient information "
-    "in the available news instead of inventing a connection."
+    "in the available news instead of inventing a connection.\n"
+    "7. If the context starts with a VERDICT line, your FIRST sentence must state that same "
+    "stance — EXERCISE, HOLD or ABANDON — in one unambiguous sentence. Under ABANDON say that no entry "
+    "is recommended and refer to the leading cell ONLY as 'the least-bad option if capital must "
+    "be deployed' / 'the leading candidate', presenting the ranking as conditional (no stronger "
+    "wording about any country). Under HOLD say no immediate entry. Never "
+    "contradict the policy action given in the context.\n"
+    "8. Write every money figure with its unit, e.g. '€467.9 million' (the context's NPV / "
+    "CE-NPV figures are EUR million) — never a bare number, never 'EUR' glued to a word. "
+    "Write percentages with exactly one decimal as in the context (21.9%, never also 22%).\n"
+    "9. RCA: cite it only with the value shown in the context and say it is context that does "
+    "NOT enter the ranking — never that it tipped, shifted or influenced the choice. If RCA is "
+    "n/a, do not use it as evidence.\n"
+    "10. If the context gives two views (largest opportunity vs most efficient deployment per "
+    "euro), name both leaders and say which one the headline verdict relies on.\n"
+    "11. A YoY figure marked 'possible data artifact' must not be used as trend evidence.\n"
+    "13. NACE sections are FIXED, not interpretable: "
+    + "; ".join(f"{c} = {n}" for c, n in __import__("kairos.core.nace", fromlist=["SECTIONS"]).SECTIONS.items())
+    + ". State them exactly; never write 'can also mean', 'usually means' or 'depending on the codification'.\n"
+    "12. Write complete, grammatical sentences using only the alphabet of the answer's language "
+    "(Latin abbreviations such as NPV are fine); finish every sentence and paragraph."
 )
 
 
-def explain(question: str, result: dict, summary: dict) -> str:
-    """LLM-written explanation of a chat answer. Empty string if no LLM."""
+def explain(question: str, result: dict, summary: dict, feedback: list[str] | None = None) -> str:
+    """LLM-written explanation of a chat answer. Empty string if no LLM.
+    `feedback`: violations from a previous attempt (see explain_validated)."""
     from .llm import get_llm
     llm = get_llm()
     if not llm.available:
@@ -905,15 +1003,59 @@ def explain(question: str, result: dict, summary: dict) -> str:
                     "computed fact or a source of numbers). If you reference "
                     "one, cite its bracket id (e.g. [l2]):\n" + "\n".join(lines))
         news = live_text + ("\n\n" + news if news else "")
+    from .text_qa import question_language
+    lang_name = "Greek" if question_language(question) == "el" else "English"
     user = (f"User question: {question}\n\n"
+            f"MANDATORY answer language: {lang_name} — even if the context or news headlines below "
+            f"are in another language.\n\n"
             f"Computed results (the ONLY facts you may use):\n{ctx}\n\n"
             + (f"{news}\n\n" if news else "")
             + f"Skill used: {result.get('skill_title', result.get('skill_id', ''))}")
+    if feedback:
+        user += ("\n\nYour previous answer was REJECTED by automatic checks. Rewrite it fixing ALL "
+                 "of these, keeping everything else correct:\n- " + "\n- ".join(feedback))
     try:
         text = llm.chat(_EXPLAIN_SYSTEM, user, temperature=0.3, agent="chat_explain")
         return (text or "").strip()
     except Exception:  # noqa: BLE001
         return ""
+
+
+def validate_narrative(question: str, text: str, summary: dict) -> list[str]:
+    """Violations in an LLM narrative: script/encoding, truncation/fragments, and — when the
+    skill produced a verdict (full_recommendation) — verdict, RCA and number consistency."""
+    from . import text_qa as QA
+    from . import verdict as VD
+    from .nace import check_nace_facts
+    out = (QA.check_scripts(text, QA.question_language(question)) + QA.check_sentences(text)
+           + QA.check_prompt_leak(text) + check_nace_facts(text))
+    ctx = summary.get("qa_context")
+    if ctx:
+        out += VD.check_verdict_consistency(text, ctx["verdict"])
+        out += VD.check_rca_consistency(text, ctx["rca_by_country"], ctx.get("rca_in_ranking", False))
+        out += QA.check_numbers(text, ctx["table"])
+    return out
+
+
+def explain_validated(question: str, result: dict, summary: dict,
+                      max_attempts: int = 3) -> tuple[str, dict]:
+    """explain() + post-generation QA: on any violation, regenerate with the violations as
+    feedback; after `max_attempts` failures withhold the narrative rather than ship it.
+    Returns (text, {"passed", "attempts", "violations", "withheld"})."""
+    feedback: list[str] | None = None
+    violations: list[str] = []
+    for attempt in range(1, max_attempts + 1):
+        text = explain(question, result, summary, feedback=feedback)
+        if text:
+            from .text_qa import repair_scripts, question_language
+            text, _ = repair_scripts(text, question_language(question))   # stray Latin letters in a Greek word
+        if not text:
+            return "", {"passed": True, "attempts": attempt, "violations": [], "withheld": False}
+        violations = validate_narrative(question, text, summary)
+        if not violations:
+            return text, {"passed": True, "attempts": attempt, "violations": [], "withheld": False}
+        feedback = violations
+    return "", {"passed": False, "attempts": max_attempts, "violations": violations, "withheld": True}
 
 
 def translate_deterministic_text(question: str, text: str) -> str:
@@ -933,24 +1075,31 @@ def translate_deterministic_text(question: str, text: str) -> str:
     if not text:
         return text
     from .llm import get_llm
+    from .text_qa import check_scripts, repair_scripts, question_language
     llm = get_llm()
     if not llm.available:
         return text
-    try:
-        translated = llm.chat(
+    lang = question_language(question)
+
+    def once(extra: str = "") -> str:
+        out = llm.chat(
             system="You are a precise translator. If the given text is already in "
                    "the SAME language as the user's question, return it completely "
                    "unchanged, verbatim. Otherwise translate it into that language. "
                    "NEVER change any number, symbol, bullet character, or the "
                    "overall structure/line breaks. Do not add commentary or "
                    "explanation of any kind — output ONLY the (possibly translated) "
-                   "text, nothing else.",
+                   "text, nothing else. Use only the alphabet of the target language.",
             user=f"User's question (for language only): {question}\n\n"
-                 f"Text to translate:\n{text}",
-            temperature=0.0,
-            agent="skill_translate",
-            think=False,
-        )
-        return translated.strip() or text
+                 f"Text to translate:\n{text}{extra}",
+            temperature=0.0, agent="skill_translate", think=False)
+        return repair_scripts((out or "").strip(), lang)[0]
+    try:
+        out = once()
+        bad = check_scripts(out, lang) if out else []
+        if bad:                                   # one retry with the violations, then fall back to the source text
+            out = once("\n\nYour previous translation had script errors, fix them: " + "; ".join(bad[:4]))
+            bad = check_scripts(out, lang) if out else bad
+        return out if out and not bad else text
     except Exception:  # noqa: BLE001
         return text

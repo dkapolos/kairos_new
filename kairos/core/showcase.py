@@ -48,7 +48,13 @@ def run_showcase(sector: str = "M", quarter: str = current_quarter(), live: bool
     from .cross_sector import cross_sector_analysis
     _cs_secs = sorted({sector, "M", "J", "K", "C"})
     _safe("cross_sector", lambda: {"cross_sector": cross_sector_analysis(_cs_secs, target=sector)})
-    _safe("valuation", lambda: _trim(run_skill("valuation_npv", sector, quarter)))
+    _vs: dict = {}      # raw valuation state, kept to compose the verdict (core/verdict.py)
+
+    def _valuation():
+        st = run_skill("valuation_npv", sector, quarter)
+        _vs["state"] = st
+        return _trim(st)
+    _safe("valuation", _valuation)
     _safe("competition", lambda: _trim(run_skill("competition", sector, quarter)))
     from .advanced_econ import robustness_suite
     _safe("robustness", lambda: {"robustness": robustness_suite(sector)})
@@ -75,7 +81,22 @@ def run_showcase(sector: str = "M", quarter: str = current_quarter(), live: bool
     from .var_analysis import analyze_variables
     _safe("variable_analysis", lambda: analyze_variables(["VA_Q", "I_RD"], sector))
 
-    out["key_findings"] = _key_findings(out["blocks"])
+    # ONE stance for the whole showcase, same rule as the executive answer (ranking + policy layer),
+    # so the headline can never read "highest NPV: DEU" next to a policy that says abandon.
+    try:
+        from .verdict import compose_verdict
+        st = _vs.get("state") or {}
+        rr = st.get("risk_ranking")
+        if rr is not None and len(rr):
+            if not st.get("option_exercise_rl"):
+                from ..agents.strategy import agent_option_exercise_rl
+                st = agent_option_exercise_rl(st)
+            comp = ((out["blocks"].get("competition", {}).get("result") or {}).get("competitive_rl") or {})
+            out["verdict"] = compose_verdict(rr, (st.get("option_exercise_rl") or {}).get("by_country"),
+                                             comp.get("recommended_competitive_stance"))
+    except Exception:  # noqa: BLE001
+        pass
+    out["key_findings"] = _key_findings(out["blocks"], out.get("verdict"))
     ok = sum(1 for b in out["blocks"].values() if b["ok"])
     out["summary"] = {"blocks_run": len(out["blocks"]), "blocks_ok": ok,
                       "blocks_failed": len(out["blocks"]) - ok}
@@ -100,10 +121,14 @@ def _trim(state: dict) -> dict:
     return keep or {"note": "ran"}
 
 
-def _key_findings(blocks: dict) -> list[str]:
+def _key_findings(blocks: dict, verdict: dict | None = None) -> list[str]:
     """One headline line per capability, pulled from its result — so the chat
-    answer SHOWS numbers, not just 'it ran'."""
+    answer SHOWS numbers, not just 'it ran'. The verdict line (when computable) comes first;
+    every money figure carries its unit (EUR million)."""
+    from .verdict import money
     f = []
+    if verdict:
+        f.append(verdict["headline"])
     def g(name):
         b = blocks.get(name, {})
         return b.get("result") if b.get("ok") else None
@@ -150,11 +175,13 @@ def _key_findings(blocks: dict) -> list[str]:
     if isinstance(r, dict) and r.get("npv"):
         npv = r["npv"]
         best = max(npv, key=lambda c: npv[c].get("expanded_npv", 0) if isinstance(npv[c], dict) else 0)
-        f.append(f"Valuation: highest expanded NPV {best} "
-                 f"({npv[best].get('expanded_npv','—')}).")
+        ev = npv[best].get("expanded_npv")
+        f.append(f"Valuation: highest expanded NPV {best} ({money(ev) if isinstance(ev, (int, float)) else '—'}); "
+                 f"absolute NPV scales with sector size, so this is the largest opportunity, not necessarily "
+                 f"the best-risk-adjusted one.")
     r = g("competition")
     if isinstance(r, dict) and r.get("competitive_rl"):
-        f.append(f"Competition (RL): recommended stance "
+        f.append(f"Competition (RL, sector-level pricing/output posture): "
                  f"'{r['competitive_rl'].get('recommended_competitive_stance','—')}'.")
     r = g("resilience_annual")
     if isinstance(r, dict):
