@@ -38,3 +38,5 @@ use the editor.
 - Inject engine credentials only inside the server proxy from encrypted project secrets and ignore browser-supplied keys, so the application can authorize use without disclosing credentials.
 - Only accept Cloud persistence writes from the verified engine ingestion callback; snapshot reads keep the original public economic-data boundary.
 - Gate economic persistence reads on explicit publication status, default database inserts to private, and propagate trusted ingestion visibility to snapshots; unpublished records must never reach public readers.
+- In server code use only fetch options the published Workers runtime supports (`redirect` is "follow" or "manual", never "error"); unsupported options throw only after publishing, so the preview hides the failure.
+- Keep Kairos redesign work presentational: restyle through the global design tokens and markup in `src/components/kairos/`, leaving requests, polling, session and routing logic untouched, so analysis behaviour stays identical.

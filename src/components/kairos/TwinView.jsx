@@ -39,7 +39,7 @@ function signed(v, d = 3) {
 /** Big single-number readout. */
 function Stat({ label, value, note, tone }) {
   return (
-    <div className="tw-stat">
+    <div className={`tw-stat${tone === PALETTE.warn ? " warn" : tone === PALETTE.teal ? " ok" : ""}`}>
       <div className="tw-stat-label">{label}</div>
       <div className="tw-stat-value" style={tone ? { color: tone } : undefined}>{value}</div>
       {note && <div className="tw-stat-note">{note}</div>}
@@ -76,14 +76,14 @@ function CellPanel({ cells, yearsAhead }) {
           <BarChart data={chartData} layout="vertical"
             margin={{ top: 4, right: 18, bottom: 4, left: 8 }}>
             <CartesianGrid horizontal={false} stroke={PALETTE.line} />
-            <XAxis type="number" domain={[0, 1]} tick={{ fill: PALETTE.soft, fontSize: 11 }}
+            <XAxis type="number" domain={[0, 1]} tick={{ fill: PALETTE.soft, fontSize: 12 }}
               stroke={PALETTE.line} />
             <YAxis type="category" dataKey="country" width={54}
-              tick={{ fill: PALETTE.soft, fontSize: 11 }} stroke={PALETTE.line} />
+              tick={{ fill: PALETTE.soft, fontSize: 12 }} stroke={PALETTE.line} />
             <Tooltip cursor={{ fill: PALETTE.wash }}
               contentStyle={{ background: PALETTE.surface, border: `1px solid ${PALETTE.line}`,
-                borderRadius: 8, color: PALETTE.text, fontSize: 12 }}
-              labelStyle={{ color: PALETTE.soft }} />
+                borderRadius: 8, color: PALETTE.text, fontSize: 13 }}
+              labelStyle={{ color: PALETTE.soft }} itemStyle={{ color: PALETTE.text }} />
             <Bar dataKey="crisis_prob" radius={[0, 3, 3, 0]}>
               {chartData.map((d, i) => (
                 <Cell key={i} fill={d.crisis_prob > 0.55 ? PALETTE.warn : PALETTE.teal} />
@@ -92,7 +92,7 @@ function CellPanel({ cells, yearsAhead }) {
           </BarChart>
         </ResponsiveContainer>
       </div>
-      <div className="kx-tablewrap">
+      <div tabIndex={0} className="kx-tablewrap">
         <table className="kx-table">
           <thead>
             <tr>
@@ -171,7 +171,7 @@ function HistoryPanel({ sector, vintages, onError }) {
 
   return (
     <>
-      <div className="kx-tablewrap">
+      <div tabIndex={0} className="kx-tablewrap">
         <table className="kx-table">
           <thead>
             <tr>
@@ -230,7 +230,7 @@ function HistoryPanel({ sector, vintages, onError }) {
             const hiddenCount = allPresent.length - diff.top_movers.length;
             return (
               <>
-                <div className="kx-tablewrap">
+                <div tabIndex={0} className="kx-tablewrap">
                   <table className="kx-table">
                     <thead>
                       <tr>
@@ -407,6 +407,7 @@ function SimulatePanel({ sector, quarter, countryList, onError }) {
         <div className="tw-chips">
           {countryList.map((c) => (
             <Button variant="kairos" key={c}
+              aria-pressed={scope.includes(c)}
               className={`tw-chip ${scope.includes(c) ? "on" : ""}`}
               onClick={() => toggleCountry(c)}>{c}</Button>
           ))}
@@ -433,7 +434,7 @@ function SimulatePanel({ sector, quarter, countryList, onError }) {
               ))}.
             </p>
           )}
-          <div className="kx-tablewrap">
+          <div tabIndex={0} className="kx-tablewrap">
             <table className="kx-table">
               <thead>
                 <tr>
@@ -573,14 +574,14 @@ function BatchSimulatePanel({ sector, quarter, onError }) {
                 margin={{ top: 4, right: 18, bottom: 4, left: 8 }}>
                 <CartesianGrid horizontal={false} stroke={PALETTE.line} />
                 <XAxis type="number" domain={[0, 1]}
-                  tick={{ fill: PALETTE.soft, fontSize: 11 }} stroke={PALETTE.line} />
+                  tick={{ fill: PALETTE.soft, fontSize: 12 }} stroke={PALETTE.line} />
                 <YAxis type="category" dataKey="country" width={54}
-                  tick={{ fill: PALETTE.soft, fontSize: 11 }} stroke={PALETTE.line} />
+                  tick={{ fill: PALETTE.soft, fontSize: 12 }} stroke={PALETTE.line} />
                 <Tooltip cursor={{ fill: PALETTE.wash }}
                   contentStyle={{ background: PALETTE.surface,
                     border: `1px solid ${PALETTE.line}`, borderRadius: 8,
-                    color: PALETTE.text, fontSize: 12 }}
-                  labelStyle={{ color: PALETTE.soft }}
+                    color: PALETTE.text, fontSize: 13 }}
+                  labelStyle={{ color: PALETTE.soft }} itemStyle={{ color: PALETTE.text }}
                   formatter={(v, k, p) => [`${num(p.payload.point)} (95% band shown)`,
                     "crisis prob (shocked)"]} />
                 <Bar dataKey="range" radius={[3, 3, 3, 3]}>
@@ -592,7 +593,7 @@ function BatchSimulatePanel({ sector, quarter, onError }) {
               </BarChart>
             </ResponsiveContainer>
           </div>
-          <div className="kx-tablewrap">
+          <div tabIndex={0} className="kx-tablewrap">
             <table className="kx-table">
               <thead>
                 <tr>
@@ -656,7 +657,7 @@ function AlertsPanel({ sector, onError }) {
     );
   }
   return (
-    <div className="kx-tablewrap">
+    <div tabIndex={0} className="kx-tablewrap">
       <table className="kx-table">
         <thead>
           <tr><th>When (UTC)</th><th>Quarter</th><th>Entered alert</th>
@@ -717,14 +718,14 @@ function PortfolioPanel({ quarter, onError }) {
             <BarChart data={chartData} layout="vertical"
               margin={{ top: 4, right: 18, bottom: 4, left: 8 }}>
               <CartesianGrid horizontal={false} stroke={PALETTE.line} />
-              <XAxis type="number" domain={[0, 1]} tick={{ fill: PALETTE.soft, fontSize: 11 }}
+              <XAxis type="number" domain={[0, 1]} tick={{ fill: PALETTE.soft, fontSize: 12 }}
                 stroke={PALETTE.line} />
               <YAxis type="category" dataKey="sector" width={40}
-                tick={{ fill: PALETTE.soft, fontSize: 11 }} stroke={PALETTE.line} />
+                tick={{ fill: PALETTE.soft, fontSize: 12 }} stroke={PALETTE.line} />
               <Tooltip cursor={{ fill: PALETTE.wash }}
                 contentStyle={{ background: PALETTE.surface, border: `1px solid ${PALETTE.line}`,
-                  borderRadius: 8, color: PALETTE.text, fontSize: 12 }}
-                labelStyle={{ color: PALETTE.soft }} />
+                  borderRadius: 8, color: PALETTE.text, fontSize: 13 }}
+                labelStyle={{ color: PALETTE.soft }} itemStyle={{ color: PALETTE.text }} />
               <Bar dataKey="crisis_prob" radius={[0, 3, 3, 0]}>
                 {chartData.map((d, i) => (
                   <Cell key={i} fill={d.crisis_prob > 0.55 ? PALETTE.warn : PALETTE.teal} />
@@ -735,7 +736,7 @@ function PortfolioPanel({ quarter, onError }) {
         </div>
       )}
       {data.cross_sector_alert_countries?.length > 0 && (
-        <div className="kx-tablewrap">
+        <div tabIndex={0} className="kx-tablewrap">
           <table className="kx-table">
             <thead><tr><th>Country</th><th># sectors on alert</th><th>Sectors</th></tr></thead>
             <tbody>
@@ -799,7 +800,7 @@ function CalibrationPanel({ sector, onError }) {
           note="0 = perfect, 0.25 = coin-flip" />}
       </div>
       {cp.usable && cp.reliability_curve?.length > 0 && (
-        <div className="kx-tablewrap" style={{ marginTop: 14 }}>
+        <div tabIndex={0} className="kx-tablewrap" style={{ marginTop: 14 }}>
           <table className="kx-table">
             <thead><tr><th>Predicted-prob bucket</th><th>Predicted mean</th>
               <th>Realized rate</th><th>n</th></tr></thead>
@@ -815,7 +816,7 @@ function CalibrationPanel({ sector, onError }) {
         </div>
       )}
       {g.by_country?.length > 0 && (
-        <div className="kx-tablewrap" style={{ marginTop: 14 }}>
+        <div tabIndex={0} className="kx-tablewrap" style={{ marginTop: 14 }}>
           <table className="kx-table">
             <thead><tr><th>Country</th><th>MAE</th><th>Bias</th><th>n</th></tr></thead>
             <tbody>
@@ -959,26 +960,30 @@ export default function TwinView({ sector, sectors = [], sectorsLive = true, onS
           </p>
         </div>
         <div className="tw-actions">
-          <select className="tw-select" value={sector} disabled={syncing}
-            aria-label="Sector" onChange={(e) => onSectorChange?.(e.target.value)}>
-            {sectors.map((s) => <option key={s.code} value={s.code}>{s.code} — {s.name}</option>)}
-          </select>
-          <Button variant="kairos" className="tw-btn primary" onClick={sync} disabled={syncing}>
+          <label className="tw-ctl">
+            <span>Sector</span>
+            <select className="tw-select" value={sector} disabled={syncing}
+              aria-label="Sector" onChange={(e) => onSectorChange?.(e.target.value)}>
+              {sectors.map((s) => <option key={s.code} value={s.code}>{s.code} — {s.name}</option>)}
+            </select>
+          </label>
+          <Button variant="kairos" className="tw-btn primary" onClick={sync} disabled={syncing}
+            aria-busy={syncing}>
             {syncing ? (live ? "Syncing live…" : "Syncing…") : "Sync now"}
           </Button>
-          {!sectorsLive && <small className="tw-hint">API not reached — offline sector list</small>}
+          {!sectorsLive && <small className="tw-hint" role="status">API not reached — offline sector list</small>}
         </div>
       </header>
 
       {syncing && live && (
-        <div className="tw-note">
+        <div className="tw-note busy" role="status">
           A live sync fetches every nowcast source (Eurostat, ECB, World Bank,
           GDELT, Google Trends…). This can take up to a minute.
         </div>
       )}
-      {error && <div className="tw-error">{error}</div>}
+      {error && <div className="tw-error" role="alert">{error}</div>}
 
-      {loading && !twin && <div className="tw-note">Reading stored state…</div>}
+      {loading && !twin && <div className="tw-note busy" role="status">Reading stored state…</div>}
 
       {missing && !loading && (
         <div className="tw-empty">
@@ -1012,21 +1017,33 @@ export default function TwinView({ sector, sectors = [], sectorsLive = true, onS
                 note={`${macro.n_months ?? "—"} months of signal`} />
             </div>
 
-            <div className="tw-prov">
-              <span className={prov.live ? "on" : ""}>
-                {prov.live ? "live sources" : "offline / synthetic"}
-              </span>
-              <span>{(macro.sources || []).join(" · ") || "—"}</span>
-              <span>code {prov.code_version}</span>
-              <span>hash {twin.snapshot_id}</span>
-            </div>
+            <dl className="tw-prov">
+              <div>
+                <dt>Data</dt>
+                <dd className={prov.live ? "on" : "off"}>
+                  {prov.live ? "live sources" : "offline / synthetic"}
+                </dd>
+              </div>
+              <div>
+                <dt>Sources</dt>
+                <dd>{(macro.sources || []).join(" · ") || "—"}</dd>
+              </div>
+              <div>
+                <dt>Code</dt>
+                <dd>{prov.code_version}</dd>
+              </div>
+              <div>
+                <dt>Hash</dt>
+                <dd>{twin.snapshot_id}</dd>
+              </div>
+            </dl>
             <p className="tw-fine">
               The hash covers the state only, not the sync time or code version —
               re-syncing an unchanged world reproduces it exactly, so an identical
               hash means nothing moved.
             </p>
             {prov.point_in_time === false && prov.point_in_time_note && (
-              <div className="tw-warn">⚠ {prov.point_in_time_note}</div>
+              <div className="tw-warn" role="note">⚠ {prov.point_in_time_note}</div>
             )}
           </Section>
 

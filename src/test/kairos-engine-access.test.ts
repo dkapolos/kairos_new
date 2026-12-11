@@ -29,3 +29,20 @@ describe("Kairos app-access analysis", () => {
     expect(remote).not.toHaveBeenCalled();
   });
 });
+describe("Kairos engine connection on the published runtime", () => {
+  it("only uses fetch redirect modes the published runtime supports", async () => {
+    const remote = vi.fn().mockResolvedValue(Response.json({ status: "ok" }));
+    vi.stubGlobal("fetch", remote);
+    const response = await proxyEngine(new Request("https://kairos.test/api/kairos/health"), "health");
+    expect(response.status).toBe(200);
+    const init = remote.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect(["follow", "manual"]).toContain(init?.redirect);
+  });
+  it("refuses to pass an engine redirect on to the visitor", async () => {
+    vi.stubEnv("KAIROS_API_KEY", "test-engine-key");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 302, headers: { Location: "https://other.test/" } })));
+    const response = await proxyEngine(new Request("https://kairos.test/api/kairos/health"), "health");
+    expect(response.status).toBe(502);
+    expect(response.headers.get("Location")).toBeNull();
+  });
+});

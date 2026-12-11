@@ -162,18 +162,21 @@ function DataTable({ table, units }) {
       ? Number.isInteger(v) ? v : v.toFixed(Math.abs(v) < 1 ? 3 : 2)
       : v === null || v === undefined ? "—" : String(v);
   return (
-    <div className="kx-tablewrap">
+    <div className="kx-tablewrap" tabIndex={0} role="group" aria-label="Result table">
       <table className="kx-table">
         <thead>
           <tr>{table.columns.map((c, i) => (
-            <th key={i} title={units?.[c] || undefined}>
+            <th key={i} scope="col" title={units?.[c] || undefined}
+              className={typeof table.rows[0]?.[i] === "number" ? "num" : undefined}>
               {c}{units?.[c] ? <small className="kx-unit"> ({units[c]})</small> : null}
             </th>
           ))}</tr>
         </thead>
         <tbody>
           {table.rows.slice(0, 24).map((row, ri) => (
-            <tr key={ri}>{row.map((v, ci) => <td key={ci}>{fmt(v)}</td>)}</tr>
+            <tr key={ri}>{row.map((v, ci) => (
+              <td key={ci} className={typeof v === "number" ? "num" : undefined}>{fmt(v)}</td>
+            ))}</tr>
           ))}
         </tbody>
       </table>
@@ -197,18 +200,19 @@ function ChartView({ chart, unit }) {
     data.slice(0, 5).map((d) => `${d[x]} ${typeof d[y] === "number" ? d[y] : "n/a"}`).join(", ");
   return (
     <div className="kx-chart" role="img" aria-label={label}>
-      <ResponsiveContainer width="100%" height={Math.min(40 + data.length * 22, 360)}>
-        <BarChart data={data} layout="vertical" margin={{ top: 4, right: 18, bottom: 4, left: 8 }}>
+      <ResponsiveContainer width="100%" height={Math.min(48 + data.length * 26, 400)}>
+        <BarChart data={data} layout="vertical" margin={{ top: 8, right: 24, bottom: 8, left: 4 }}>
           <CartesianGrid horizontal={false} stroke={PALETTE.line} />
-          <XAxis type="number" domain={[Math.min(min, 0), max]} tick={{ fill: PALETTE.soft, fontSize: 11 }}
+          <XAxis type="number" domain={[Math.min(min, 0), max]} tick={{ fill: PALETTE.soft, fontSize: 12 }}
+            tickFormatter={(v) => (typeof v === "number" ? String(Number(v.toPrecision(3))) : v)}
             stroke={PALETTE.line} />
-          <YAxis type="category" dataKey={x} width={64} tick={{ fill: PALETTE.soft, fontSize: 11 }}
+          <YAxis type="category" dataKey={x} width={72} tick={{ fill: PALETTE.soft, fontSize: 12 }}
             stroke={PALETTE.line} />
           <Tooltip
             cursor={{ fill: PALETTE.wash }}
             contentStyle={{ background: PALETTE.surface, border: `1px solid ${PALETTE.line}`,
-              borderRadius: 8, color: PALETTE.text, fontSize: 12 }}
-            labelStyle={{ color: PALETTE.soft }} />
+              borderRadius: 8, color: PALETTE.text, fontSize: 13 }}
+            labelStyle={{ color: PALETTE.soft }} itemStyle={{ color: PALETTE.text }} />
           <Bar dataKey={y} radius={[0, 3, 3, 0]}>
             {data.map((d, i) => (
               <Cell key={i} fill={d[y] < 0 ? PALETTE.warn : PALETTE.teal} />
@@ -221,26 +225,49 @@ function ChartView({ chart, unit }) {
   );
 }
 
+function Icon({ d, size = 16 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={d} />
+    </svg>
+  );
+}
+const ICONS = {
+  arrow: "M3 8h10M9 4l4 4-4 4",
+  chevron: "M6 4l4 4-4 4",
+  close: "M4 4l8 8M12 4l-8 8",
+  settings: "M2 5h7M12 5h2M2 11h2M7 11h7M10.5 3.5v3M5.5 9.5v3",
+};
+
 function Message({ m }) {
   const isUser = m.role === "user";
+  const review = m.routerCritic && m.routerCritic.verdict && m.routerCritic.verdict !== "not_evaluated"
+    ? m.routerCritic : null;
   return (
     <div className={`kx-msgrow ${isUser ? "user" : "bot"}`}>
       <div className="kx-msg">
-        {!isUser && m.routed_to && (
-          <div className="kx-badge">routed · {m.routed_to}</div>
-        )}
-        {!isUser && m.model && (
-          <div className="kx-badge">model · {m.model}</div>
+        {!isUser && (
+          <div className="kx-author">
+            <SignalMark size={18} />
+            <span>KAIROS</span>
+            {(m.routed_to || m.model) && (
+              <span className="kx-meta">
+                {m.routed_to && <span className="kx-badge">routed · {m.routed_to}</span>}
+                {m.model && <span className="kx-badge">model · {m.model}</span>}
+              </span>
+            )}
+          </div>
         )}
         {!isUser && m.rerouted_from && (
-          <div className="kx-badge kx-badge-warn">
+          <div className="kx-review kx-badge-warn">
             ↻ rerouted from '{m.rerouted_from.skill_title}' (automatic review: {m.rerouted_from.reasoning})
           </div>
         )}
-        {!isUser && m.routerCritic && m.routerCritic.verdict && m.routerCritic.verdict !== "not_evaluated" && (
-          <div className={`kx-badge ${m.routerCritic.verdict === "questionable" ? "kx-badge-warn" : ""}`}>
-            {m.routerCritic.verdict === "sound" ? "✓" : "⚠"} automatic review: {m.routerCritic.verdict}
-            {m.routerCritic.reasoning ? ` — ${m.routerCritic.reasoning}` : ""}
+        {review && (
+          <div className={`kx-review ${review.verdict === "questionable" ? "kx-badge-warn" : ""}`}>
+            {review.verdict === "sound" ? "✓" : "⚠"} automatic review: {review.verdict}
+            {review.reasoning ? ` — ${review.reasoning}` : ""}
           </div>
         )}
         {!isUser && m.verdict?.stance && (
@@ -252,7 +279,7 @@ function Message({ m }) {
         {m.text && <div className="kx-text">{m.text}</div>}
         {m.chart && <ChartView chart={m.chart} unit={m.units?.[m.chart.y]} />}
         {m.table && <DataTable table={m.table} units={m.units} />}
-        {m.error && <div className="kx-error">{m.error}</div>}
+        {m.error && <div className="kx-error" role="alert">{m.error}</div>}
       </div>
     </div>
   );
@@ -368,66 +395,116 @@ export default function App() {
     }
   }, [input, busy, quarter, live, model, pollJob, session]);
 
+  // Presentation only: on narrow screens the settings sidebar is a drawer.
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const sideRef = useRef(null);
+  const settingsBtnRef = useRef(null);
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    settingsBtnRef.current?.focus();
+  }, []);
+  useEffect(() => {
+    if (!settingsOpen) return undefined;
+    sideRef.current?.querySelector(".kx-side-close")?.focus();
+    const onEsc = (e) => { if (e.key === "Escape") closeSettings(); };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, [settingsOpen, closeSettings]);
+
+  const brand = (
+    <div className="kx-brand">
+      <SignalMark />
+      <div>
+        <div className="kx-wordmark">KAIROS</div>
+        <div className="kx-tagline">EU strategic foresight</div>
+      </div>
+    </div>
+  );
+
   const onKey = (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
   };
 
   return (
-    <div className="kx-root">
+    <div className={`kx-root${settingsOpen ? " settings-open" : ""}`}>
+      <div className="kx-backdrop" onClick={closeSettings} aria-hidden="true" />
 
-      {/* Sidebar */}
-      <aside className="kx-side">
-        <div className="kx-brand">
-          <SignalMark />
-          <div>
-            <div className="kx-wordmark">KAIROS</div>
-            <div className="kx-tagline">EU strategic foresight</div>
-          </div>
+      {/* Sidebar — a fixed column on desktop, a drawer on narrow screens */}
+      <aside className="kx-side" id="kx-settings" aria-label="Settings" ref={sideRef}>
+        <div className="kx-side-top">
+          {brand}
+          <Button variant="kairos" className="kx-iconbtn kx-side-close" onClick={closeSettings}
+            aria-label="Close settings">
+            <Icon d={ICONS.close} />
+          </Button>
         </div>
 
-        <label className="kx-field">
-          <span>Model</span>
-          <select value={model} disabled={busy || !models.length}
-            onChange={(e) => setModel(e.target.value)}>
-            <option value="">
-              {defaultModel ? `Default (${defaultModel})` : "Default"}
-            </option>
-            {models.filter((m) => m !== defaultModel).map((m) => (
-              <option key={m} value={m}>{m}</option>
-            ))}
-          </select>
-          {!modelsLive && (
-            <small style={{ color: PALETTE.warn }}>
-              Analysis engine not connected
+        <dl className="kx-status" aria-label="System status">
+          <div>
+            <dt>Engine</dt>
+            <dd className={modelsLive ? "ok" : "warn"} role="status">
+              <i className="kx-dot" aria-hidden="true" />
+              {modelsLive ? "Connected" : "Analysis engine not connected"}
+            </dd>
+          </div>
+          <div>
+            <dt>Model</dt>
+            <dd>{model || defaultModel || "—"}</dd>
+          </div>
+          <div>
+            <dt>Sectors</dt>
+            <dd>{sectorsLive ? `${sectors.length} available` : "Offline list"}</dd>
+          </div>
+        </dl>
+
+        <div className="kx-group">
+          <div className="kx-group-title">Settings</div>
+
+          <label className="kx-field">
+            <span>Model</span>
+            <select value={model} disabled={busy || !models.length}
+              onChange={(e) => setModel(e.target.value)}>
+              <option value="">
+                {defaultModel ? `Default (${defaultModel})` : "Default"}
+              </option>
+              {models.filter((m) => m !== defaultModel).map((m) => (
+                <option key={m} value={m}>{m}</option>
+              ))}
+            </select>
+          </label>
+
+          <label className="kx-toggle">
+            <span className="kx-toggle-text">
+              <span>Live data</span>
+              <small>Use live nowcast sources</small>
+            </span>
+            <input type="checkbox" role="switch" checked={live} disabled={busy}
+              onChange={(e) => setLive(e.target.checked)} />
+          </label>
+
+          <Button variant="kairos" className={`kx-advbtn${advanced ? " open" : ""}`}
+            aria-expanded={advanced} aria-controls="kx-advanced"
+            onClick={() => setAdvanced((a) => !a)}>
+            <Icon d={ICONS.chevron} />
+            <span>Advanced settings</span>
+          </Button>
+          {advanced && (
+            <label className="kx-field" id="kx-advanced">
+              <span>Reference quarter</span>
+              <input value={quarter} disabled={busy}
+                onChange={(e) => setQuarter(e.target.value)} placeholder={currentQuarter()} />
+              <small>Uses only data available up to this quarter — leave as the current
+                quarter for the latest nowcast, or set an earlier one (e.g. 2021Q2) to see
+                what the system would have said then.</small>
+            </label>
+          )}
+          {busy && (
+            <small className="kx-side-note" role="status">
+              Settings locked while an answer is in progress — changing quarter/live
+              mid-request could produce an answer that doesn't match what's shown here.
             </small>
           )}
-        </label>
-
-        <label className="kx-toggle">
-          <input type="checkbox" checked={live} disabled={busy}
-            onChange={(e) => setLive(e.target.checked)} />
-          <span>Live data</span>
-        </label>
-
-        <Button variant="kairos" className="kx-advbtn" onClick={() => setAdvanced((a) => !a)}>
-          {advanced ? "▾" : "▸"} Advanced
-        </Button>
-        {advanced && (
-          <label className="kx-field">
-            <span>Reference quarter</span>
-            <input value={quarter} disabled={busy}
-              onChange={(e) => setQuarter(e.target.value)} placeholder={currentQuarter()} />
-            <small>Uses only data available up to this quarter — leave as the current
-              quarter for the latest nowcast, or set an earlier one (e.g. 2021Q2) to see
-              what the system would have said then.</small>
-          </label>
-        )}
-        {busy && (
-          <small className="kx-side-note">
-            Settings locked while an answer is in progress — changing quarter/live
-            mid-request could produce an answer that doesn't match what's shown here.
-          </small>
-        )}
+        </div>
 
         <div className="kx-side-foot">
           Decision-support analysis,<br />not investment advice.
@@ -436,18 +513,31 @@ export default function App() {
 
       {/* Main */}
       <main className="kx-main">
-        {/* Lives here rather than in the sidebar so it survives the sidebar
-            being hidden below 760px — otherwise the twin is unreachable on a
-            narrow window. Navigation stays enabled while a question is in
-            flight: the request and its messages live in this component, so
-            coming back to Chat finds the answer waiting. */}
-        <nav className="kx-tabs">
+        <div className="kx-topbar">
+          {brand}
+          <Button variant="kairos" className="kx-iconbtn" ref={settingsBtnRef}
+            aria-expanded={settingsOpen} aria-controls="kx-settings"
+            onClick={() => setSettingsOpen(true)}>
+            <Icon d={ICONS.settings} />
+            <span>Settings</span>
+            {!modelsLive && <i className="kx-dot warn" aria-label="Analysis engine not connected" />}
+          </Button>
+        </div>
+
+        {/* Navigation stays enabled while a question is in flight: the request
+            and its messages live in this component, so coming back to Chat
+            finds the answer waiting. */}
+        <nav className="kx-tabs" aria-label="Views">
           <Button variant="kairos" className={view === "chat" ? "on" : ""}
+            aria-current={view === "chat" ? "page" : undefined}
             onClick={() => go("chat")}>Chat</Button>
           <Button variant="kairos" className={view === "twin" ? "on" : ""}
+            aria-current={view === "twin" ? "page" : undefined}
             onClick={() => go("twin")}>Digital twin</Button>
           {busy && view === "twin" && (
-            <span className="kx-tabs-note">answering in Chat…</span>
+            <span className="kx-tabs-note" role="status">
+              <i className="kx-dot pulse" aria-hidden="true" />answering in Chat…
+            </span>
           )}
         </nav>
 
@@ -459,36 +549,52 @@ export default function App() {
         <div className="kx-thread" ref={scrollRef}>
           {messages.length === 0 && (
             <div className="kx-welcome">
-              <SignalMark size={40} />
+              <div className="kx-eyebrow">EU strategic foresight</div>
               <h1>What should we analyse?</h1>
               <p>Ask about any EU sector or country — forecasts, crisis risk,
                 resilience, competition, valuation. Answers come with their numbers
                 and their uncertainty.</p>
+
+              <h2 className="kx-label">Start with a question</h2>
               <div className="kx-chips">
                 {STARTERS.map((s) => (
-                  <Button variant="kairos" key={s} className="kx-chip" onClick={() => send(s)}>{s}</Button>
+                  <Button variant="kairos" key={s} className="kx-chip" onClick={() => send(s)}>
+                    <span>{s}</span>
+                    <Icon d={ICONS.arrow} />
+                  </Button>
                 ))}
               </div>
 
+              <h2 className="kx-label">Or read the stored state</h2>
               <Button variant="kairos" className="kx-twincard" onClick={() => go("twin")}>
-                <span className="kx-twincard-label">Digital twin</span>
-                <span className="kx-twincard-text">
-                  The stored state of an EU sector's network — current readings, what
-                  changed since last time, and what-if scenarios.
+                <span className="kx-twincard-body">
+                  <span className="kx-twincard-label">Digital twin</span>
+                  <span className="kx-twincard-text">
+                    The stored state of an EU sector's network — current readings, what
+                    changed since last time, and what-if scenarios.
+                  </span>
                 </span>
-                <span className="kx-twincard-go">Open →</span>
+                <span className="kx-twincard-go">Open <Icon d={ICONS.arrow} /></span>
               </Button>
             </div>
           )}
           {messages.map((m, i) => <Message key={i} m={m} />)}
           {busy && (
             <div className="kx-msgrow bot">
-              <div className="kx-msg kx-thinking">
-                <span /> <span /> <span />
-                {progress && (
+              <div className="kx-msg kx-thinking" role="status">
+                <div className="kx-author"><SignalMark size={18} /><span>KAIROS</span></div>
+                <div className="kx-thinking-line">
+                  <span className="kx-dots" aria-hidden="true"><i /><i /><i /></span>
                   <span className="kx-progress-text">
-                    {progress.step} / {progress.total} · {progress.name}
+                    {progress
+                      ? `Step ${progress.step} / ${progress.total} · ${progress.name}`
+                      : "Analysing…"}
                   </span>
+                </div>
+                {progress && progress.total > 0 && (
+                  <div className="kx-progressbar" aria-hidden="true">
+                    <div style={{ width: `${Math.min(100, (progress.step / progress.total) * 100)}%` }} />
+                  </div>
                 )}
               </div>
             </div>
@@ -496,16 +602,23 @@ export default function App() {
         </div>
 
         <div className="kx-composer">
-          <textarea
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={onKey}
-            rows={1}
-            placeholder="Ask about a sector or country — name the sector in your question if you want one…  (English & Greek supported)"
-          />
-          <Button variant="kairos" className="kx-send" onClick={() => send()} disabled={busy || !input.trim()}>
-            Analyse
-          </Button>
+          <div className="kx-composer-box">
+            <textarea
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={onKey}
+              rows={1}
+              aria-label="Your question"
+              aria-describedby="kx-hint"
+              placeholder="Ask about a sector or country — name the sector in your question if you want one…  (English & Greek supported)"
+            />
+            <Button variant="kairos" className="kx-send" onClick={() => send()} disabled={busy || !input.trim()}>
+              Analyse
+            </Button>
+          </div>
+          <div className="kx-hint" id="kx-hint">
+            <kbd>Enter</kbd> to send · <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line
+          </div>
         </div>
         </>
         )}
@@ -513,4 +626,3 @@ export default function App() {
     </div>
   );
 }
-

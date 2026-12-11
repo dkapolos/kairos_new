@@ -71,9 +71,13 @@ export async function proxyEngine(request: Request, path: string): Promise<Respo
     const target = new URL(`${base.href.replace(/\/$/, "")}/${path}${url.search}`);
     const body = request.method === "GET" ? undefined : await request.text();
     if (body && body.length > 1000000) return Response.json({ detail: "Request is too large." }, { status: 413 });
-    const response = await fetch(target, { method: request.method, headers, ...(body !== undefined ? { body } : {}), signal: AbortSignal.timeout(120000), redirect: "error" });
+    const response = await fetch(target, { method: request.method, headers, ...(body !== undefined ? { body } : {}), signal: AbortSignal.timeout(120000), redirect: "manual" });
+    // The published runtime rejects redirect: "error", so refuse redirects by hand:
+    // the engine credential must never follow one to another host.
+    if (response.status >= 300 && response.status < 400) return Response.json({ detail: "The Kairos engine address redirected. No analysis result is available." }, { status: 502 });
     return new Response(response.body, { status: response.status, headers: { "Content-Type": response.headers.get("Content-Type") ?? "application/json", "Cache-Control": "no-store" } });
-  } catch {
+  } catch (error) {
+    console.error("Kairos engine request failed", path, error instanceof Error ? `${error.name}: ${error.message}` : "unknown error");
     return Response.json({ detail: "The Kairos engine could not be reached. No analysis result is available." }, { status: 502 });
   }
 }
