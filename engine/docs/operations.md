@@ -132,3 +132,17 @@ Promote: `gcloud run services update-traffic kairos-api --region europe-west1 --
 `kairos-api-00005-mm8` is the pre-upgrade production revision (image
 `…/kairos-api@sha256:5251d0f741267286afe8b006c1641fadbf2fca349c5361026c474713cd17a448`); it is
 kept. It does not use the buckets, so rolling back leaves state in the bucket untouched.
+
+## 9. State after the 2026-12-11 upgrade
+
+* Live revision: `kairos-api-00015-diy` (image `…/kairos-api@sha256:cee4524d10a723b0b690f54e0f8e81b329d75c670afbf698bacb639e834927f3`,
+  built and tested by Cloud Build as uid 10001: 286 tests). Rollback revision: `kairos-api-00005-mm8`.
+* **Key rotation is staged, not finished.** `KAIROS_API_KEY` is Secret Manager version 2 of `kairos-api-key`;
+  the old key is accepted as `KAIROS_API_KEY_PREVIOUS` (`kairos-api-key-previous`). Finish by updating the
+  Lovable server secret `KAIROS_API_KEY` and the Vercel `VITE_KAIROS_API_KEY` build variable (kairos-lemon-two),
+  redeploying them, then deploying a revision without `KAIROS_API_KEY_PREVIOUS` and disabling version 1.
+* The Lovable proxy only sends per-visitor rate-limit identity once the Lovable secret
+  `KAIROS_PROXY_SIGNING_KEY` is set to the value of Secret Manager `kairos-proxy-signing-key`.
+* The Lovable app reads Twin snapshots, history, alerts and news status from Lovable Cloud, not from the engine
+  (`src/lib/kairos/engine.server.ts`); engine-side persistence does not change that. Publishing engine state to
+  Lovable Cloud needs `lovable_bridge.install()` plus the ingest URL/secret, which are not configured.
