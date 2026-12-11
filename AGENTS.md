@@ -30,6 +30,7 @@ use the editor.
 <!-- LOVABLE:END -->
 
 ## Kairos architecture
+- Derive sitemap URLs from required route-level sitemap decisions, excluding APIs and non-page routes; omit lastmod without authoritative page timestamps so discovery stays accurate as routes change.
 - Keep the original React workspace mounted in the root layout and use TanStack content routes for Chat and Digital twin, so conversation state survives navigation.
 - Keep migrated interface styling and palette in the global semantic design system, so both source screens retain their shared theme.
 - Preserve the Python scientific engine under `engine/` as externally hosted source; Workers cannot execute Python, PyTorch, or local Ollama processes.

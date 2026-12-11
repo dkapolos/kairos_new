@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
 import { Route as TwinRouteImport } from './routes/twin'
 import { Route as ApiKairosSplatRouteImport } from './routes/api/kairos/$'
 import { Route as ApiPublicKairosIngestRouteImport } from './routes/api/public/kairos/ingest'
@@ -17,6 +18,11 @@ import { Route as ApiPublicKairosIngestRouteImport } from './routes/api/public/k
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SitemapDotxmlRoute = SitemapDotxmlRouteImport.update({
+  id: '/sitemap.xml',
+  path: '/sitemap.xml',
   getParentRoute: () => rootRouteImport,
 } as any)
 const TwinRoute = TwinRouteImport.update({
@@ -37,12 +43,14 @@ const ApiPublicKairosIngestRoute = ApiPublicKairosIngestRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/twin': typeof TwinRoute
   '/api/kairos/$': typeof ApiKairosSplatRoute
   '/api/public/kairos/ingest': typeof ApiPublicKairosIngestRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/twin': typeof TwinRoute
   '/api/kairos/$': typeof ApiKairosSplatRoute
   '/api/public/kairos/ingest': typeof ApiPublicKairosIngestRoute
@@ -50,20 +58,38 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/twin': typeof TwinRoute
   '/api/kairos/$': typeof ApiKairosSplatRoute
   '/api/public/kairos/ingest': typeof ApiPublicKairosIngestRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/twin' | '/api/kairos/$' | '/api/public/kairos/ingest'
+  fullPaths:
+    | '/'
+    | '/sitemap.xml'
+    | '/twin'
+    | '/api/kairos/$'
+    | '/api/public/kairos/ingest'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/twin' | '/api/kairos/$' | '/api/public/kairos/ingest'
-  id: '__root__' | '/' | '/twin' | '/api/kairos/$' | '/api/public/kairos/ingest'
+  to:
+    | '/'
+    | '/sitemap.xml'
+    | '/twin'
+    | '/api/kairos/$'
+    | '/api/public/kairos/ingest'
+  id:
+    | '__root__'
+    | '/'
+    | '/sitemap.xml'
+    | '/twin'
+    | '/api/kairos/$'
+    | '/api/public/kairos/ingest'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  SitemapDotxmlRoute: typeof SitemapDotxmlRoute
   TwinRoute: typeof TwinRoute
   ApiKairosSplatRoute: typeof ApiKairosSplatRoute
   ApiPublicKairosIngestRoute: typeof ApiPublicKairosIngestRoute
@@ -76,6 +102,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/sitemap.xml': {
+      id: '/sitemap.xml'
+      path: '/sitemap.xml'
+      fullPath: '/sitemap.xml'
+      preLoaderRoute: typeof SitemapDotxmlRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/twin': {
@@ -104,6 +137,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  SitemapDotxmlRoute: SitemapDotxmlRoute,
   TwinRoute: TwinRoute,
   ApiKairosSplatRoute: ApiKairosSplatRoute,
   ApiPublicKairosIngestRoute: ApiPublicKairosIngestRoute,

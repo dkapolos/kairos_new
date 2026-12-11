@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 // The home route ships no og:image, so serve-time hosting can inject the
 // project's social preview (explicit og:image or latest screenshot).
 export const Route = createFileRoute("/")({
+  staticData: { sitemap: true },
   head: () => ({ meta: [
     { title: "KAIROS — EU Strategic Foresight" },
     { name: "description", content: "Ask Kairos about EU sectors and countries, economic forecasts, crisis risk, resilience and strategic investment." },

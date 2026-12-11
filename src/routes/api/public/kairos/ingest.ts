@@ -12,6 +12,7 @@ async function matchesSecret(actual: string, expected: string) {
 }
 
 export const Route = createFileRoute("/api/public/kairos/ingest")({
+  staticData: { sitemap: false },
   server: { handlers: { POST: async ({ request }) => {
     const expected = process.env['KAIROS_INGEST_SECRET'];
     const actual = request.headers.get("Authorization")?.replace(/^Bearer /, "");

@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/twin")({
+  staticData: { sitemap: true },
   head: () => ({ meta: [
     { title: "Digital Twin — KAIROS" },
     { name: "description", content: "Inspect Kairos sector snapshots, country crisis probabilities, vintage comparisons and counterfactual Monte Carlo scenarios." },
