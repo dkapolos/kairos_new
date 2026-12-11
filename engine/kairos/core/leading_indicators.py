@@ -20,6 +20,7 @@ import io
 import numpy as np
 import pandas as pd
 
+from . import eurostat_io
 from .live_cache import cached_fetch
 
 
@@ -39,7 +40,7 @@ def fetch_eurostat_esi(geo: str = "EU27_2020") -> pd.Series | None:
             # otherwise stall this one fetcher for minutes. 20s matches the
             # explicit timeout every raw requests.get() call in this codebase
             # already uses (see nowcasting.py).
-            df = eurostat.get_data_df(code, timeout=20)
+            df = eurostat_io.get_data_df(eurostat, code)
             if df is None or df.empty:
                 continue
 
