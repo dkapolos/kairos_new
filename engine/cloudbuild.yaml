@@ -1,0 +1,39 @@
+# Build the image, run the complete test suite inside it as the non-root
+# runtime user, then publish it to Artifact Registry. Nothing is deployed here.
+#   gcloud builds submit engine --config engine/cloudbuild.yaml --region europe-west1 \
+#     --substitutions _TAG=<tag>
+substitutions:
+  _REPO: europe-west1-docker.pkg.dev/kairos-api-aa6ab8/cloud-run-source-deploy/kairos-api
+  _TAG: candidate
+  _PYTEST: pytest==9.2.0
+steps:
+- id: build
+  name: gcr.io/cloud-builders/docker
+  args: ['build', '-t', '${_REPO}:${_TAG}', '.']
+- id: tests-in-built-image
+  name: gcr.io/cloud-builders/docker
+  args:
+  - run
+  - --rm
+  - -w
+  - /app
+  - -e
+  - HOME=/tmp
+  - -e
+  - PYTHONPATH=/tmp/pt:/app
+  - -v
+  - /workspace/tests:/app/tests:ro
+  - --entrypoint
+  - sh
+  - '${_REPO}:${_TAG}'
+  - -c
+  - >-
+    id -u &&
+    pip install -q --target /tmp/pt -c constraints.txt ${_PYTEST} &&
+    python -m pytest /app/tests -q -p no:cacheprovider
+images:
+- '${_REPO}:${_TAG}'
+options:
+  machineType: E2_HIGHCPU_8
+  logging: CLOUD_LOGGING_ONLY
+timeout: 2400s

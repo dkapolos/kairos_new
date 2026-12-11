@@ -10,7 +10,6 @@ outputs/fdi_cache
 outputs/news
 outputs/pilot_kit
 docs
-tests
 deploy
 .github
 *.command
@@ -26,3 +25,5 @@ outputs
 # Public-mode credentials file: must never enter an image layer or build upload.
 public.env
 **/public.env
+setup.sh
+fly.toml
