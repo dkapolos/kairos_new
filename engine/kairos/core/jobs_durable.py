@@ -183,19 +183,21 @@ def public_view(rec: dict) -> dict[str, Any]:
             "created_at": rec.get("created_at")}
 
 
-def get(job_id: str) -> dict[str, Any] | None:
+def get(job_id: str, base_url: str | None = None) -> dict[str, Any] | None:
     rec, _ = _read(job_id)
     if rec is None:
         return None
     if rec["status"] not in TERMINAL:
-        rec = _recover_if_stalled(job_id) or rec
+        rec = _recover_if_stalled(job_id, base_url) or rec
     return public_view(rec)
 
 
-def _recover_if_stalled(job_id: str) -> dict | None:
+def _recover_if_stalled(job_id: str, base_url: str | None = None) -> dict | None:
     """Poll-time safety net: a non-terminal job whose lease has expired is
     re-queued (or failed after too many interruptions) without waiting for a
-    Cloud Tasks retry or the sweeper."""
+    Cloud Tasks retry or the sweeper. The task is sent to the URL of the
+    process doing the recovery, not the one that created the job, so a job
+    created on a revision that has since been removed is still resumed."""
     rec, gen = _read(job_id)
     if rec is None or rec["status"] in TERMINAL or rec.get("lease_until", 0) > _now():
         return rec
@@ -206,6 +208,8 @@ def _recover_if_stalled(job_id: str) -> dict | None:
     if _now() - rec.get("updated_at", rec["created_at"]) < LEASE_SECONDS * 2:
         return rec
     rec["enqueue_seq"] = rec.get("enqueue_seq", 0) + 1
+    if base_url:
+        rec["base_url"] = base_url
     try:
         gen = _write(job_id, rec, gen)
     except persist.PreconditionFailed:
@@ -226,7 +230,7 @@ def _fail(job_id: str, rec: dict, gen: int, message: str) -> dict:
     return rec
 
 
-def sweep() -> dict[str, int]:
+def sweep(base_url: str | None = None) -> dict[str, int]:
     """Re-queue or fail every stalled non-terminal job. Idempotent."""
     out = {"checked": 0, "requeued_or_failed": 0}
     for key in list(_store().keys(_ACTIVE)):
@@ -237,7 +241,7 @@ def sweep() -> dict[str, int]:
             _mark_active(job_id, False)
             continue
         before = (rec["status"], rec.get("enqueue_seq"))
-        after = _recover_if_stalled(job_id)
+        after = _recover_if_stalled(job_id, base_url)
         if after and (after["status"], after.get("enqueue_seq")) != before:
             out["requeued_or_failed"] += 1
     return out

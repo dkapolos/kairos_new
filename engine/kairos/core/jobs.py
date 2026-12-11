@@ -116,9 +116,9 @@ def submit(job_id: str, fn: Callable[[], dict] | None = None) -> None:
     _executor.submit(_run)
 
 
-def get_job(job_id: str) -> dict[str, Any] | None:
+def get_job(job_id: str, base_url: str | None = None) -> dict[str, Any] | None:
     if durable():
-        return jobs_durable.get(job_id)
+        return jobs_durable.get(job_id, base_url)
     with _lock:
         job = _jobs.get(job_id)
         if job is None:

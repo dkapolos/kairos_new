@@ -911,7 +911,7 @@ def ask_async(request: Request, req: AskRequest, _auth: None = Depends(require_a
 @app.get("/jobs/{job_id}")
 @limiter.limit(_JOBS_RATE_LIMIT)
 def job_status(request: Request, job_id: str, _auth: None = Depends(require_api_key)) -> dict[str, Any]:
-    job = jobs.get_job(job_id)
+    job = jobs.get_job(job_id, _service_base_url(request) or None)
     if job is None:
         raise HTTPException(status_code=404, detail="unknown or expired job id")
     return job
@@ -959,9 +959,9 @@ def internal_run_job(job_id: str, _auth: None = Depends(require_invoker)):
 
 
 @app.post("/internal/jobs/sweep", include_in_schema=False)
-def internal_sweep_jobs(_auth: None = Depends(require_invoker)) -> dict[str, Any]:
+def internal_sweep_jobs(request: Request, _auth: None = Depends(require_invoker)) -> dict[str, Any]:
     from .core import jobs_durable
-    return jobs_durable.sweep() if jobs_durable.enabled() else {"checked": 0, "requeued_or_failed": 0}
+    return jobs_durable.sweep(_service_base_url(request) or None) if jobs_durable.enabled() else {"checked": 0, "requeued_or_failed": 0}
 
 
 class ScheduledRequest(BaseModel):

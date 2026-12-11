@@ -267,3 +267,16 @@ def test_scheduled_twin_sync_uses_watch_once_and_reports(monkeypatch):
     assert out["synced"][0] == {"sector": "M", "quarter": "2026Q4", "snapshot_id": "abc",
                                 "changed": True, "alert": False}
     assert progress[-1] == (2, 2, "C")
+
+
+def test_stalled_job_is_resumed_on_the_url_that_notices_it(env):
+    """A job created on a revision that was later removed is re-queued to the
+    live URL of whoever polls it, not to the dead one."""
+    store, q = env
+    jid = jd.create("t", {}, "https://dead-revision.run.app")
+    rec, gen = jd._read(jid)
+    rec.update(status="running", lease_until=time.time() - 1, attempts=1, updated_at=1)
+    store.put(f"jobs/{jid}.json", __import__("json").dumps(rec).encode(), if_generation_match=gen)
+    jd.get(jid, base_url="https://live.run.app")
+    assert q.tasks[-1] == (jid, "https://live.run.app", "s1")
+    assert jd._read(jid)[0]["base_url"] == "https://live.run.app"
