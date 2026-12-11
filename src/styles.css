@@ -746,6 +746,7 @@ body { margin: 0; }
   .kx-composer-box { gap: 6px; padding: 6px; }
   .kx-send { padding: 0 16px; }
   .kx-hint { display: none; }
+  .kx-composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tw-actions { grid-template-columns: minmax(0, 1fr); }
   .tw-actions .tw-btn { width: 100%; }
   .tw-stat-value { font-size: 30px; }
