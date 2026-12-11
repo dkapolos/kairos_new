@@ -5,6 +5,7 @@
 - [x] Create Cloud persistence schema and secure engine bridge.
 - [x] Verify desktop/mobile interface and request/error handling.
 - [x] Connect discovered hosted Python engine and verify health/models/sectors.
-- [ ] Verify successful live analysis (needs engine API key and answer about app access).
+- [ ] Enable analysis for everyone with app access using a private engine key (needs existing engine API key).
+- [ ] Verify successful live analysis (needs engine API key).
 - [ ] Import existing economic files and persisted state (needs exports).
 - [ ] Verify scientific flows, provider calls, schedules and cutover (needs engine and files).
