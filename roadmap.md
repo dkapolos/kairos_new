@@ -1,4 +1,5 @@
 # Kairos migration
+- [x] Fix only the four selected public-read findings using explicit publication policies, preserving visitor access to published economic data.
 - [x] Inspect archive and inventory production capabilities.
 - [x] Preserve original Python engine and provider contracts.
 - [x] Port the complete chat and digital-twin interface to TanStack.

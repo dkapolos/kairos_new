@@ -36,3 +36,4 @@ use the editor.
 - Route first-party engine requests through a fixed server-side upstream URL, never a browser-provided host, so private API keys stay server-side and SSR remains safe.
 - Inject engine credentials only inside the server proxy from encrypted project secrets and ignore browser-supplied keys, so the application can authorize use without disclosing credentials.
 - Only accept Cloud persistence writes from the verified engine ingestion callback; snapshot reads keep the original public economic-data boundary.
+- Gate economic persistence reads on explicit publication status, default database inserts to private, and propagate trusted ingestion visibility to snapshots; unpublished records must never reach public readers.

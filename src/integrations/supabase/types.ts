@@ -33,21 +33,25 @@ export type Database = {
       news_refresh_states: {
         Row: {
           id: string
+          is_public: boolean
           payload: NonNullable<Json>
         }
         ComputedFields: never
         Insert: {
           id?: string
+          is_public?: boolean
           payload: NonNullable<Json>
         }
         Update: {
           id?: string
+          is_public?: boolean
           payload?: NonNullable<Json>
         }
         Relationships: []
       }
       twin_alerts: {
         Row: {
+          is_public: boolean
           payload: NonNullable<Json>
           quarter: string
           sector: string
@@ -55,12 +59,14 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          is_public?: boolean
           payload: NonNullable<Json>
           quarter: string
           sector: string
           ts: string
         }
         Update: {
+          is_public?: boolean
           payload?: NonNullable<Json>
           quarter?: string
           sector?: string
@@ -70,6 +76,7 @@ export type Database = {
       }
       twin_snapshots: {
         Row: {
+          is_public: boolean
           payload: NonNullable<Json>
           quarter: string
           sector: string
@@ -78,6 +85,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          is_public?: boolean
           payload: NonNullable<Json>
           quarter: string
           sector: string
@@ -85,6 +93,7 @@ export type Database = {
           vintage: string
         }
         Update: {
+          is_public?: boolean
           payload?: NonNullable<Json>
           quarter?: string
           sector?: string
@@ -95,6 +104,7 @@ export type Database = {
       }
       twin_vintages: {
         Row: {
+          is_public: boolean
           payload: NonNullable<Json>
           quarter: string
           sector: string
@@ -104,6 +114,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          is_public?: boolean
           payload: NonNullable<Json>
           quarter: string
           sector: string
@@ -112,6 +123,7 @@ export type Database = {
           vintage: string
         }
         Update: {
+          is_public?: boolean
           payload?: NonNullable<Json>
           quarter?: string
           sector?: string

@@ -8,6 +8,13 @@
       "when": 1796988108680,
       "tag": "0000_kairos_persistence",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796988953779,
+      "tag": "0001_kairos_explicit_publication_access",
+      "breakpoints": true
     }
   ]
 }

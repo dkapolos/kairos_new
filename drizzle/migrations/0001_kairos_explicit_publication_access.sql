@@ -1,0 +1,16 @@
+ALTER TABLE public.news_refresh_states ADD COLUMN is_public boolean NOT NULL DEFAULT false;
+ALTER TABLE public.twin_alerts ADD COLUMN is_public boolean NOT NULL DEFAULT false;
+ALTER TABLE public.twin_vintages ADD COLUMN is_public boolean NOT NULL DEFAULT false;
+ALTER TABLE public.twin_snapshots ADD COLUMN is_public boolean NOT NULL DEFAULT false;
+UPDATE public.news_refresh_states SET is_public = true;
+UPDATE public.twin_alerts SET is_public = true;
+UPDATE public.twin_vintages SET is_public = true;
+UPDATE public.twin_snapshots SET is_public = true;
+ALTER POLICY refresh_read ON public.news_refresh_states USING (is_public = true);
+ALTER POLICY alerts_read ON public.twin_alerts USING (is_public = true);
+ALTER POLICY vintages_read ON public.twin_vintages USING (is_public = true);
+ALTER POLICY snapshots_read ON public.twin_snapshots USING (is_public = true);
+COMMENT ON COLUMN public.news_refresh_states.is_public IS 'Only explicitly published economic data is readable by app visitors; verified ingestion controls publication.';
+COMMENT ON COLUMN public.twin_alerts.is_public IS 'Only explicitly published economic data is readable by app visitors; verified ingestion controls publication.';
+COMMENT ON COLUMN public.twin_vintages.is_public IS 'Only explicitly published economic data is readable by app visitors; verified ingestion controls publication.';
+COMMENT ON COLUMN public.twin_snapshots.is_public IS 'Only explicitly published economic data is readable by app visitors; verified ingestion controls publication.';
