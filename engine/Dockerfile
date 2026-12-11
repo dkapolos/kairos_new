@@ -10,8 +10,8 @@ COPY pyproject.toml ./
 COPY kairos ./kairos
 RUN pip install ".[nowcast,news,dashboard]"
 
-# Trained policies / forecasters (gitignored, so this only works from a local `fly deploy`).
-COPY outputs ./outputs
+# Runtime state (policies, twin vintages, news caches) is never baked into the image.
+RUN mkdir -p /app/outputs && chmod 0777 /app/outputs
 
 EXPOSE 8000
 CMD ["uvicorn", "kairos.api:app", "--host", "0.0.0.0", "--port", "8000"]

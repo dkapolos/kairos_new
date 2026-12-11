@@ -30,3 +30,35 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# ---------------------------------------------------------------------------
+# Python engine (engine/)
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment / secrets. The root .env is Lovable-managed (publishable keys only);
+# engine secrets and public-mode files must never be committed.
+engine/.env
+engine/.env.*
+!engine/.env.example
+public.env
+
+# Runtime outputs: trained models, dashboards, digital-twin vintages, caches.
+# Generated per machine; never commit them.
+outputs/
+engine/outputs/
+
+# Licensed / large data files
+engine/kairos/data/*.xlsx
+engine/kairos/data/*.csv
+engine/kairos/data/*.tsv
