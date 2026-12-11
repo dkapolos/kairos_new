@@ -19,3 +19,7 @@ outputs
 **/outputs
 egg-info
 *.egg-info
+
+# Public-mode credentials file: must never enter an image layer or build upload.
+public.env
+**/public.env

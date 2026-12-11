@@ -22,3 +22,7 @@ venv
 **/*.pyc
 **/*.egg-info
 outputs
+
+# Public-mode credentials file: must never enter an image layer or build upload.
+public.env
+**/public.env
