@@ -1,0 +1,459 @@
+<title>Ψηφιακό Δίδυμο KAIROS</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif:ital,wght@0,400;0,600;0,700;1,400&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+
+<style>
+  /* Light palette — the complete token set lives on bare :root so the
+     un-stamped "system" state always resolves. Green and red are carried over
+     from the printed KAIROS one-pager so the pilot kit reads as one family. */
+  :root {
+    --ground:   #F6F8F5;
+    --surface:  #FFFFFF;
+    --ink:      #16201B;
+    --muted:    #67766D;
+    --hairline: #DBE2DB;
+    --accent:   #2F6F4E;
+    --accent-soft: #E8F0EA;
+    --alert:    #8C3A3A;
+    --alert-soft:  #F7EDEB;
+
+    --serif: 'Noto Serif', Georgia, 'Times New Roman', serif;
+    --sans:  'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --mono:  'JetBrains Mono', ui-monospace, Menlo, monospace;
+  }
+
+  /* Dark, for viewers on the OS default (no data-theme stamp). Guarded so an
+     explicit light choice still wins over a dark OS. */
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground:   #111614;
+      --surface:  #171E1A;
+      --ink:      #E3E9E4;
+      --muted:    #8EA096;
+      --hairline: #24302A;
+      --accent:   #64AF85;
+      --accent-soft: #1B2A21;
+      --alert:    #D68A80;
+      --alert-soft:  #2A1D1B;
+    }
+  }
+  /* …and again for the explicit toggle, so it wins in both directions. */
+  :root[data-theme="dark"] {
+    --ground:   #111614;
+    --surface:  #171E1A;
+    --ink:      #E3E9E4;
+    --muted:    #8EA096;
+    --hairline: #24302A;
+    --accent:   #64AF85;
+    --accent-soft: #1B2A21;
+    --alert:    #D68A80;
+    --alert-soft:  #2A1D1B;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--serif);
+    font-size: 17px;
+    line-height: 1.68;
+    margin: 0;
+    padding: 0 24px 96px;
+  }
+
+  .wrap { max-width: 41rem; margin: 0 auto; }
+
+  /* ---------- masthead ---------- */
+  header { padding: 72px 0 0; }
+  .eyebrow {
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .18em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin: 0 0 14px;
+  }
+  h1 {
+    font-family: var(--serif);
+    font-size: clamp(30px, 6vw, 42px);
+    font-weight: 700;
+    line-height: 1.14;
+    letter-spacing: -.015em;
+    text-wrap: balance;
+    margin: 0 0 14px;
+  }
+  .standfirst {
+    font-size: 19px;
+    line-height: 1.6;
+    color: var(--muted);
+    margin: 0 0 28px;
+    text-wrap: pretty;
+  }
+  .rule { height: 3px; background: var(--ink); border: 0; margin: 0 0 44px; }
+
+  /* ---------- sections ---------- */
+  section { margin: 0 0 46px; }
+  h2 {
+    font-family: var(--serif);
+    font-size: 23px;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: -.01em;
+    text-wrap: balance;
+    margin: 0 0 12px;
+    padding-top: 8px;
+    border-top: 1px solid var(--hairline);
+  }
+  p { margin: 0 0 16px; text-wrap: pretty; }
+  b, strong { font-weight: 600; }
+
+  ul { margin: 0 0 16px; padding-left: 22px; }
+  li { margin: 0 0 9px; }
+
+  .kbd {
+    font-family: var(--mono);
+    font-size: .84em;
+    background: var(--accent-soft);
+    color: var(--accent);
+    padding: 2px 7px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+
+  /* ---------- the four steps ---------- */
+  .steps { display: flex; flex-direction: column; gap: 34px; }
+  .step { display: grid; grid-template-columns: 2.4rem 1fr; gap: 0 16px; }
+  .step-n {
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--accent);
+    padding-top: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+  .step h3 {
+    font-family: var(--serif);
+    font-size: 19px;
+    font-weight: 600;
+    margin: 0 0 8px;
+    line-height: 1.35;
+  }
+  .step-body > :last-child { margin-bottom: 0; }
+
+  /* ---------- replicas of the real interface ----------
+     The app itself is dark-only, so these fragments keep the app's own colours
+     in BOTH page themes on purpose: they stand for what is actually on screen,
+     not for the page around them. Every colour here is therefore a literal,
+     never a token. */
+  .screen {
+    background: #0F2122;
+    border: 1px solid #1E3A3B;
+    border-radius: 11px;
+    padding: 15px 17px;
+    margin: 16px 0 0;
+    font-family: var(--sans);
+    color: #E8EFEC;
+    overflow-x: auto;
+  }
+  .screen-label {
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: #8AA3A0;
+    margin-bottom: 9px;
+  }
+  .screen-value {
+    font-family: var(--serif);
+    font-size: 25px;
+    font-weight: 600;
+    color: #2FB8A0;
+    line-height: 1.15;
+  }
+  .screen-value.warn { color: #D98A5B; }
+  .screen-note { font-size: 12px; color: #8AA3A0; margin-top: 6px; }
+  .screen-row { display: flex; flex-wrap: wrap; gap: 22px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .chip {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: #8AA3A0;
+    border: 1px solid #1E3A3B;
+    border-radius: 20px;
+    padding: 4px 11px;
+    white-space: nowrap;
+  }
+  .chip.on { color: #2FB8A0; border-color: #1C6B5E; }
+
+  /* ---------- callouts ---------- */
+  .callout {
+    border-left: 3px solid var(--accent);
+    background: var(--accent-soft);
+    padding: 15px 18px;
+    border-radius: 0 8px 8px 0;
+    font-size: 16px;
+  }
+  .callout.warn { border-left-color: var(--alert); background: var(--alert-soft); }
+  .callout > :last-child { margin-bottom: 0; }
+  .callout p:first-child { margin-top: 0; }
+
+  /* ---------- reading table ---------- */
+  .tablewrap { overflow-x: auto; margin: 0 0 16px; }
+  table { border-collapse: collapse; width: 100%; font-size: 15.5px; }
+  th {
+    font-family: var(--sans);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--muted);
+    text-align: left;
+    padding: 0 14px 8px 0;
+    border-bottom: 1px solid var(--hairline);
+    white-space: nowrap;
+  }
+  td {
+    padding: 11px 14px 11px 0;
+    border-bottom: 1px solid var(--hairline);
+    vertical-align: top;
+  }
+  td:first-child { font-family: var(--mono); font-size: 13px; color: var(--accent); white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+
+  footer {
+    margin-top: 56px;
+    padding-top: 18px;
+    border-top: 1px solid var(--hairline);
+    font-family: var(--sans);
+    font-size: 12.5px;
+    line-height: 1.6;
+    color: var(--muted);
+  }
+
+  a { color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  @media (max-width: 560px) {
+    body { font-size: 16px; padding: 0 18px 72px; }
+    header { padding-top: 48px; }
+    .step { grid-template-columns: 1.8rem 1fr; gap: 0 12px; }
+  }
+</style>
+
+<div class="wrap">
+
+  <header>
+    <p class="eyebrow">KAIROS · Οδηγός πιλοτικού χρήστη</p>
+    <h1>Το ψηφιακό δίδυμο</h1>
+    <p class="standfirst">
+      Μια φωτογραφία της κατάστασης ενός κλάδου στην ΕΕ, τραβηγμένη σε συγκεκριμένη
+      στιγμή και αποθηκευμένη. Μπορείτε να τη διαβάσετε, να τη συγκρίνετε με μια
+      παλιότερη, και να της ρίξετε ένα σοκ για να δείτε πού θα κατέληγε.
+    </p>
+    <hr class="rule">
+  </header>
+
+  <section>
+    <h2>Τι είναι — και γιατί προστέθηκε</h2>
+    <p>
+      Μέχρι τώρα, κάθε ερώτηση που κάνατε στο KAIROS ξανάχτιζε τα πάντα από την αρχή:
+      ξανακατέβαζε δεδομένα, ξαναϋπολόγιζε πιθανότητες, σας έδινε απάντηση, και μετά
+      τα πετούσε όλα. Δύο ίδιες ερωτήσεις με δέκα λεπτά διαφορά μπορούσαν να πατάνε
+      σε <em>διαφορετική</em> εικόνα του κόσμου — και τίποτα δεν κατέγραφε ποια εικόνα
+      ήταν αυτή.
+    </p>
+    <p>
+      Το ψηφιακό δίδυμο κάνει αυτή την εικόνα <b>πράγμα</b>: αποθηκεύεται, φέρει
+      ημερομηνία, δηλώνει από ποιες πηγές χτίστηκε, και έχει ένα μοναδικό αποτύπωμα.
+      Έτσι ξέρετε πάντα σε τι ακριβώς βασίστηκε μια απάντηση, και μπορείτε να δείτε
+      τι άλλαξε από την προηγούμενη φορά.
+    </p>
+  </section>
+
+  <section>
+    <h2>Πώς το ανοίγετε</h2>
+    <ul>
+      <li>Διπλό κλικ στο <span class="kbd">start_kairos_web.command</span>. Ανοίγει μόνο του
+        ο browser — κρατήστε το μαύρο παράθυρο ανοιχτό όσο δουλεύετε.</li>
+      <li>Αριστερά, πατήστε <span class="kbd">TWIN</span>.</li>
+      <li>Ο κλάδος, το τρίμηνο και ο διακόπτης «Live data» στο αριστερό μενού ισχύουν
+        και για τις δύο καρτέλες — το δίδυμο που ενημερώνετε εδώ είναι το ίδιο που
+        χρησιμοποιεί το chat.</li>
+    </ul>
+    <div class="callout">
+      <p>Την πρώτη φορά για κάθε κλάδο δεν θα υπάρχει τίποτα αποθηκευμένο. Είναι
+      φυσιολογικό — πατήστε <b>Sync now</b> και θα φτιαχτεί το πρώτο στιγμιότυπο.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Τα τέσσερα πράγματα που κάνετε</h2>
+    <div class="steps">
+
+      <div class="step">
+        <div class="step-n">01</div>
+        <div class="step-body">
+          <h3>Ενημέρωση — <b>Sync now</b></h3>
+          <p>
+            Τραβάει την τρέχουσα εικόνα και την αποθηκεύει. Με το «Live data» ανοιχτό
+            ρωτάει όλες τις πραγματικές πηγές (Eurostat, ΕΚΤ, World Bank, GDELT,
+            Google Trends) — μπορεί να χρειαστεί έως ένα λεπτό. Κάθε ενημέρωση
+            προστίθεται στο ιστορικό· δεν σβήνει την προηγούμενη.
+          </p>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-n">02</div>
+        <div class="step-body">
+          <h3>Ανάγνωση της κατάστασης</h3>
+          <p>
+            Πάνω-πάνω βλέπετε τη συνολική εικόνα του κλάδου, και από κάτω κάθε χώρα
+            ξεχωριστά: πιθανότητα κρίσης, αναμενόμενη ανάπτυξη, ρίσκο εφοδιαστικής
+            αλυσίδας.
+          </p>
+          <div class="screen">
+            <div class="screen-row">
+              <div>
+                <div class="screen-label">Macro crisis probability</div>
+                <div class="screen-value">41.5%</div>
+                <div class="screen-note">below alert threshold</div>
+              </div>
+              <div>
+                <div class="screen-label">Cells on alert</div>
+                <div class="screen-value warn">4 / 23</div>
+                <div class="screen-note">BGR · GRC · HRV · ROU</div>
+              </div>
+            </div>
+            <div class="chips">
+              <span class="chip on">live sources</span>
+              <span class="chip">Eurostat · YieldCurve · ECB_CISS</span>
+              <span class="chip">hash 6046b264c450</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-n">03</div>
+        <div class="step-body">
+          <h3>Σύγκριση — τι άλλαξε</h3>
+          <p>
+            Στο <b>Vintages</b> βλέπετε κάθε ενημέρωση που έχει γίνει. Διαλέγετε δύο
+            και πατάτε <b>Compare</b>: σας λέει πόσο κουνήθηκε η συνολική πιθανότητα
+            κρίσης, ποιες χώρες μπήκαν ή βγήκαν από συναγερμό, και ποιες κινήθηκαν
+            περισσότερο. Εδώ φαίνεται η αξία του διδύμου — όχι στο ένα στιγμιότυπο,
+            αλλά στη σειρά τους.
+          </p>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-n">04</div>
+        <div class="step-body">
+          <h3>Σενάριο — <b>What-if</b></h3>
+          <p>
+            Τρεις μπάρες: πιθανότητα κρίσης, συγκέντρωση προμηθευτών, θεσμική
+            ποιότητα. Τις μετακινείτε, πατάτε <b>Run counterfactual</b>, και βλέπετε
+            πού θα πήγαινε κάθε χώρα. Μπορείτε να περιορίσετε το σοκ σε
+            συγκεκριμένες χώρες πατώντας τα κουμπάκια με τους κωδικούς.
+          </p>
+          <div class="callout">
+            <p>Το σενάριο <b>δεν αλλάζει</b> το αποθηκευμένο δίδυμο. Όσα σενάρια και
+            να τρέξετε, η πραγματική εικόνα μένει ανέπαφη.</p>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <section>
+    <h2>Πώς διαβάζετε τους αριθμούς</h2>
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr><th>Μέγεθος</th><th>Τι σημαίνει</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Crisis prob</td>
+            <td>Εκτίμηση του μοντέλου για πιθανότητα κρίσης, 0 έως 1. Πάνω από
+                <b>0,55</b> η χώρα μπαίνει σε συναγερμό και βάφεται πορτοκαλί. Είναι
+                εκτίμηση, όχι βεβαιότητα.</td>
+          </tr>
+          <tr>
+            <td>Growth</td>
+            <td>Αναμενόμενη ανάπτυξη προστιθέμενης αξίας, προσαρμοσμένη στο ρίσκο
+                κρίσης. Αρνητικό = συρρίκνωση.</td>
+          </tr>
+          <tr>
+            <td>Supply risk</td>
+            <td>0 έως 100. Συνδυάζει συγκέντρωση προμηθευτών, διάχυση σοκ ανάντη της
+                αλυσίδας, και θεσμικό «μαξιλάρι».</td>
+          </tr>
+          <tr>
+            <td>VoC</td>
+            <td>Τύπος καπιταλισμού: CME συντονισμένος, MME μεσογειακός, DME
+                εξαρτημένος. Χρησιμοποιείται ως δομικό χαρακτηριστικό της χώρας.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Το αποτύπωμα — γιατί έχει σημασία</h2>
+    <p>
+      Κάθε στιγμιότυπο έχει έναν κωδικό, π.χ. <span class="kbd">6046b264c450</span>.
+      Υπολογίζεται <em>μόνο</em> από το περιεχόμενο: από τους ίδιους τους αριθμούς,
+      όχι από την ώρα που πατήσατε Sync.
+    </p>
+    <p>
+      Πρακτικά: αν ενημερώσετε ξανά και ο κωδικός βγει ίδιος, <b>τίποτα δεν άλλαξε</b>
+      στην πραγματικότητα. Αν άλλαξε, άλλαξε κάτι υπαρκτό. Στη στήλη
+      <b>Changed</b> του ιστορικού το βλέπετε αμέσως, χωρίς να συγκρίνετε αριθμό
+      προς αριθμό.
+    </p>
+  </section>
+
+  <section>
+    <h2>Πότε να μην το εμπιστευθείτε</h2>
+    <p>
+      Το σύστημα σας το λέει μόνο του. Δύο ενδείξεις αξίζουν προσοχή:
+    </p>
+    <ul>
+      <li><b>«offline / synthetic»</b> στα στοιχεία προέλευσης: δεν υπήρχαν ζωντανά
+        δεδομένα και οι αριθμοί προέρχονται από εφεδρικό, τεχνητό σήμα. Χρήσιμο για
+        να δείτε πώς δουλεύει το εργαλείο — άχρηστο για απόφαση.</li>
+      <li><b>Κίτρινη προειδοποίηση ⚠</b> κάτω από την κατάσταση: ζητήσατε παλιότερο
+        τρίμηνο, αλλά η αποκοπή δεν εφαρμόστηκε — το στιγμιότυπο έχει ετικέτα εκείνου
+        του τριμήνου ενώ πατάει σε νεότερα δεδομένα. Δεν είναι αναπαράσταση του
+        παρελθόντος.</li>
+    </ul>
+    <div class="callout warn">
+      <p><b>Τι ΔΕΝ είναι:</b> Το δίδυμο δεν είναι πρόβλεψη ούτε επενδυτική συμβουλή.
+      Είναι η τρέχουσα <em>εκτίμηση</em> ενός μοντέλου, με δηλωμένη αβεβαιότητα και
+      δηλωμένες πηγές. Την απόφαση την παίρνει ο άνθρωπος.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Τι ζητάμε από εσάς</h2>
+    <ul>
+      <li>Κάντε <b>Sync</b> στον κλάδο που σας ενδιαφέρει σε δύο διαφορετικές μέρες,
+        και μετά <b>Compare</b>. Σας είπε κάτι που δεν ξέρατε;</li>
+      <li>Τρέξτε ένα σενάριο που φοβάστε στα αλήθεια. Βγάζει νόημα το αποτέλεσμα;</li>
+      <li>Πείτε μας πού μπερδευτήκατε — ποια λέξη ή ποιος αριθμός δεν εξηγούσε τον
+        εαυτό του.</li>
+    </ul>
+  </section>
+
+  <footer>
+    KAIROS · Agentic AI framework for strategic foresight in EU productivity networks<br>
+    Δεδομένα: EU KLEMS, Eurostat (live), Google Trends, GDELT, ΕΚΤ, World Bank<br>
+    Decision-support analysis, not investment advice.
+  </footer>
+
+</div>

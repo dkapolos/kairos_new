@@ -1,0 +1,103 @@
+{
+  "source": "code-archive",
+  "capabilities": [
+    {
+      "capability": "code",
+      "source": "frontend/src",
+      "outcome": "migrate",
+      "status": "verified",
+      "next_action": "Original UI port verified on desktop/mobile; Python engine preserved, not executable in Lovable"
+    },
+    {
+      "capability": "schema",
+      "source": "Filesystem twin/news JSON stores",
+      "outcome": "migrate",
+      "status": "verified",
+      "next_action": "Five Cloud tables applied; empty reads verified. Import existing records and verify publishing with hosted engine"
+    },
+    {
+      "capability": "records",
+      "source": "No JSON/CSV or workbooks bundled",
+      "outcome": "migrate",
+      "status": "pending",
+      "next_action": "Upload existing twin/news exports and economic workbooks"
+    },
+    {
+      "capability": "auth identities",
+      "source": "No user accounts or identity store detected in API or frontend",
+      "outcome": "not_applicable",
+      "status": "verified",
+      "next_action": "None"
+    },
+    {
+      "capability": "authorization",
+      "source": "Optional shared X-API-Key and rate limits in kairos/api.py",
+      "outcome": "preserve",
+      "status": "pending",
+      "next_action": "Keep source access rules; verify hosted engine"
+    },
+    {
+      "capability": "uploaded file bytes",
+      "source": "Economic XLSX files referenced, not supplied",
+      "outcome": "migrate",
+      "status": "pending",
+      "next_action": "Upload the original economic workbooks"
+    },
+    {
+      "capability": "external providers",
+      "source": "Ollama, Kimi, Gemini, LangSmith, World Bank, Eurostat, ECB, OECD, RSS/GDELT",
+      "outcome": "preserve",
+      "status": "pending",
+      "next_action": "Retain Python engine and verify provider configuration on its host"
+    },
+    {
+      "capability": "public endpoints",
+      "source": "18 FastAPI endpoints including async jobs, news and twin",
+      "outcome": "preserve",
+      "status": "pending",
+      "next_action": "Supply hosted Python engine HTTPS URL"
+    },
+    {
+      "capability": "callbacks",
+      "source": "No inbound OAuth or webhook callbacks detected",
+      "outcome": "not_applicable",
+      "status": "verified",
+      "next_action": "None"
+    },
+    {
+      "capability": "webhooks",
+      "source": "KAIROS_TWIN_ALERT_WEBHOOK outbound alerts",
+      "outcome": "preserve",
+      "status": "pending",
+      "next_action": "Verify existing webhook and engine host"
+    },
+    {
+      "capability": "schedules",
+      "source": "refresh_news.command and watch_twin.command loops",
+      "outcome": "preserve",
+      "status": "pending",
+      "next_action": "Run Python news refresh and twin watcher on engine host"
+    },
+    {
+      "capability": "secrets",
+      "source": "Optional provider and engine API keys",
+      "outcome": "preserve",
+      "status": "pending",
+      "next_action": "Request securely only when hosted engine verification is ready"
+    },
+    {
+      "capability": "cutover",
+      "source": "Frontend API and existing external FastAPI callers",
+      "outcome": "preserve",
+      "status": "pending",
+      "next_action": "Cloud publishing callback and Python bridge implemented; configure hosted engine and verify all storage-dependent computations before completing cutover"
+    },
+    {
+      "capability": "verification",
+      "source": "UI navigation, analysis, sync, simulation, calibration",
+      "outcome": "migrate",
+      "status": "partially_verified",
+      "next_action": "Six tests passed; desktop/mobile navigation, 19 sectors, quarter controls, offline analysis and empty Cloud reads verified; real scientific flows blocked by hosted engine and missing data"
+    }
+  ]
+}

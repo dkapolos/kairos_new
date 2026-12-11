@@ -1,0 +1,73 @@
+import { createClient } from "@supabase/supabase-js";
+import type { Database } from "@/integrations/supabase/types";
+import { enginePathSchema, sectorSchema, quarterSchema } from "./contracts";
+
+function publicClient() {
+  return createClient<Database>(import.meta.env['VITE_SUPABASE_URL'], import.meta.env['VITE_SUPABASE_PUBLISHABLE_KEY'], {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: (input, init) => {
+      const headers = new Headers(init?.headers);
+      headers.delete("Authorization");
+      headers.set("apikey", import.meta.env['VITE_SUPABASE_PUBLISHABLE_KEY']);
+      return fetch(input, { ...init, headers });
+    } },
+  });
+}
+
+export async function proxyEngine(request: Request, path: string): Promise<Response> {
+  if (!enginePathSchema.safeParse(path).success) return Response.json({ detail: "Unknown Kairos endpoint." }, { status: 404 });
+  const url = new URL(request.url);
+  const upstream = process.env['KAIROS_ENGINE_URL'];
+  // Cloud is authoritative for stored snapshots. Legacy engine records must be explicitly imported.
+  if (request.method === "GET" && ["twin", "twin/history", "twin/alerts", "news/status"].includes(path)) {
+    const db = publicClient();
+    if (path === "news/status") {
+      const { data, error } = await db.from("news_refresh_states").select("payload").eq("id", "latest").maybeSingle();
+      if (error) return Response.json({ detail: "Unable to read saved news status." }, { status: 503 });
+      return Response.json(data?.payload ?? { last_refresh: null });
+    }
+    const sector = sectorSchema.safeParse(url.searchParams.get("sector") ?? "M");
+    const quarter = url.searchParams.get("quarter");
+    if (!sector.success || (quarter && !quarterSchema.safeParse(quarter).success)) return Response.json({ detail: "Invalid sector or reference quarter." }, { status: 422 });
+    if (path === "twin") {
+      let query = db.from("twin_snapshots").select("payload").eq("sector", sector.data).order("vintage", { ascending: false }).limit(1);
+      if (quarter) query = query.eq("quarter", quarter);
+      const { data, error } = await query.maybeSingle();
+      if (error) return Response.json({ detail: "Unable to read the saved twin." }, { status: 503 });
+      if (data) return Response.json(data.payload);
+      return Response.json({ detail: "No twin has been saved in Lovable Cloud for this sector yet." }, { status: 404 });
+    }
+    if (path === "twin/history") {
+      const { data, error } = await db.from("twin_vintages").select("payload").eq("sector", sector.data).order("vintage").limit(1000);
+      if (error) return Response.json({ detail: "Unable to read saved vintages." }, { status: 503 });
+      return Response.json({ sector: sector.data, vintages: data.map(row => row.payload) });
+    }
+    const rawLimit = url.searchParams.get("limit");
+    const limit = rawLimit ? Number(rawLimit) : 1000;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) return Response.json({ detail: "Alert limit must be between 1 and 1000." }, { status: 422 });
+    const { data, error } = await db.from("twin_alerts").select("payload").eq("sector", sector.data).order("ts", { ascending: false }).limit(limit);
+    if (error) return Response.json({ detail: "Unable to read saved alerts." }, { status: 503 });
+    return Response.json({ sector: sector.data, alerts: data.map(row => row.payload).reverse() });
+  }
+  if (!upstream) return Response.json({ detail: "The Kairos analysis engine is not connected yet. Live analysis and sync require the hosted Python engine." }, { status: 503 });
+  const base = new URL(upstream);
+  if (base.protocol !== "https:" || base.username || base.password) return Response.json({ detail: "Kairos needs a valid HTTPS engine address." }, { status: 503 });
+  if (request.method !== "GET") {
+    const origin = request.headers.get("origin");
+    if (origin !== url.origin) return Response.json({ detail: "Cross-site engine requests are not allowed." }, { status: 403 });
+    if (Number(request.headers.get("content-length") ?? 0) > 1000000) return Response.json({ detail: "Request is too large." }, { status: 413 });
+  }
+  // Forward only a caller-supplied engine key; never silently lend a privileged key to a visitor.
+  const headers = new Headers({ "Content-Type": "application/json", "ngrok-skip-browser-warning": "1" });
+  const callerKey = request.headers.get("X-API-Key");
+  if (callerKey) headers.set("X-API-Key", callerKey);
+  try {
+    const target = new URL(`${base.href.replace(/\/$/, "")}/${path}${url.search}`);
+    const body = request.method === "GET" ? undefined : await request.text();
+    if (body && body.length > 1000000) return Response.json({ detail: "Request is too large." }, { status: 413 });
+    const response = await fetch(target, { method: request.method, headers, ...(body !== undefined ? { body } : {}), signal: AbortSignal.timeout(120000), redirect: "error" });
+    return new Response(response.body, { status: response.status, headers: { "Content-Type": response.headers.get("Content-Type") ?? "application/json", "Cache-Control": "no-store" } });
+  } catch {
+    return Response.json({ detail: "The Kairos engine could not be reached. No analysis result is available." }, { status: 502 });
+  }
+}
