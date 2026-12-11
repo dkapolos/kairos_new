@@ -1,0 +1,134 @@
+# KAIROS engine — production operations
+
+Cloud Run service `kairos-api`, project `kairos-api-aa6ab8`, region `europe-west1`.
+Nothing in this file contains a secret value.
+
+## 1. What lives where
+
+| What | Where | Access |
+|---|---|---|
+| Licensed source datasets (`*.xlsx`, `*.csv`, OECD/MSTI/WGI workbooks) | `gs://kairos-api-aa6ab8-data/data/` | runtime SA: read-only |
+| Trained policies, forecasters, RCA caches (formerly baked in the image) | `gs://kairos-api-aa6ab8-data/models/` | runtime SA: read-only |
+| Runtime state: Twin vintages, history, alert logs, news store | `gs://kairos-api-aa6ab8-state/state/{twin,news}/` | runtime SA: read/write |
+| Durable async jobs | `gs://kairos-api-aa6ab8-state/state/jobs/` (7-day retention) | runtime SA |
+| Pre-migration backup of the production image's data and models | `gs://kairos-api-aa6ab8-backup/prod-image-5251d0f/` | owner only |
+| Secrets | Secret Manager: `kairos-api-key`, `kairos-gemini-api-key`, `kairos-proxy-signing-key` | runtime SA: accessor |
+
+All buckets: uniform access, public access prevention **enforced**, versioning on `data` and
+`backup`. Licensed data is never in Git, never in the image, never public. Runtime state and
+licensed data are separate buckets with separate service-account roles.
+
+Service accounts: `kairos-runtime` (the service runs as it), `kairos-invoker` (identity of
+Cloud Tasks and Cloud Scheduler; holds no storage or secret roles).
+
+## 2. Start-up behaviour
+
+1. `assets.restore()` copies `data/` and `models/` from the data bucket to local disk, verifying
+   each object's MD5. With `KAIROS_REQUIRE_DATA=1` the container **refuses to start** if a required
+   dataset is missing (the loader would otherwise silently fall back to a synthetic panel).
+2. `persist.restore()` copies Twin/news state from the state bucket (existing local files win).
+3. Writes are write-through: every Twin vintage, history/alert line, news append and news state
+   file is uploaded **before the request returns**, with a Cloud Storage generation precondition.
+   Concurrent appends from two instances are merged line by line; pruning replaces. A failed
+   upload fails the request loudly — it is never silently dropped.
+
+Required datasets: `national_accounts_by_sector.xlsx`, `capital_accounts_by_sector.xlsx`,
+`CPI2025_Results.xlsx`, `growth_proj_eci_rankings.csv` (read by `kairos/data/loader.py`,
+`variables.py`). `MSTI_sept2025.xlsx`, `wgidataset_with_sourcedata-2025.xlsx`, the OECD STI workbook
+and `ert_bil_eur_a…xlsx` are present in production but not read by current code (FX rates are
+hard-coded in `core/fx.py`); they are migrated for fidelity.
+
+## 3. Recovery
+
+* **Instance/revision lost, bucket intact:** nothing to do; the next instance restores state.
+* **Bad write to a state object:** the state bucket is not versioned (cost); restore Twin/news
+  files from a periodic copy, or re-run `POST /twin/sync` (vintages are reproducible from data).
+  Enable versioning with `gcloud storage buckets update gs://kairos-api-aa6ab8-state --versioning`
+  if point-in-time recovery of state is required.
+* **Dataset or model object damaged:** the data bucket is versioned
+  (`gcloud storage ls -a gs://kairos-api-aa6ab8-data/data/<file>`, then copy the older generation
+  back). The original files are also in the backup bucket.
+* **Roll back the service:** see §8.
+
+## 4. Durable async jobs
+
+`POST /ask/async` and `POST /news/refresh` create a job object and a Cloud Tasks task
+(`kairos-jobs` queue) that calls `POST /internal/jobs/{id}/run` on this service, authenticated by
+a Google OIDC token from `kairos-invoker` (audience = the service URL the job was created on).
+`GET /jobs/{id}` is unchanged for the frontend: `{status, progress, result, error, created_at}`.
+
+* One worker holds a **lease** (90 s, renewed every 20 s by heartbeat). A second task for the same
+  job only watches; it never runs the analysis twice.
+* If an instance dies, the lease expires; the next task retry, a poll, or `/internal/jobs/sweep`
+  re-queues the job. It restarts from the beginning, at most 3 runs, then becomes
+  `status: "error"` with an explicit "interrupted N times" message. A known job never 404s.
+* Analyses longer than one Cloud Tasks attempt (30 min) are covered by consecutive watch
+  attempts (queue allows 12 attempts, about 5 h).
+* Queue limit: `KAIROS_JOBS_MAX_ACTIVE` (default 20) pending+running jobs, then HTTP 429 with
+  `Retry-After: 60`. Cloud Tasks runs at most 4 jobs at once.
+* Keep `--max-instances 1` while Twin reads are served from instance-local disk.
+* Jobs are retained 7 days (bucket lifecycle rule).
+
+## 5. Rate limiting
+
+The Lovable server proxy derives a keyed, pseudonymous per-visitor id from the platform-supplied
+client address and signs it (`X-Kairos-Caller`, `-Ts`, `-Sig`, HMAC-SHA256 with
+`KAIROS_PROXY_SIGNING_KEY`). The engine limits **per signed caller**; a missing, stale (>5 min) or
+forged signature falls back to the connecting address — `X-Forwarded-For` is never trusted.
+A global ceiling (`KAIROS_GLOBAL_RATE_LIMIT_PER_MIN`, default 120) caps the expensive routes
+regardless of callers. Per-caller limits are unchanged (`KAIROS_RATE_LIMIT` etc.).
+The proxy activates signing only when the `KAIROS_PROXY_SIGNING_KEY` secret exists in Lovable.
+
+## 6. Secrets and key rotation
+
+Cloud Run reads `KAIROS_API_KEY`, `KAIROS_GEMINI_API_KEY` and `KAIROS_PROXY_SIGNING_KEY` from
+Secret Manager (`--set-secrets`), never from plain environment values.
+Rotation of `KAIROS_API_KEY` (no downtime):
+
+1. Add a new version of `kairos-api-key`; add the old value as secret `kairos-api-key-previous`.
+2. Deploy with `KAIROS_API_KEY` = new, `KAIROS_API_KEY_PREVIOUS` = old (both accepted).
+3. Update the Lovable server secret `KAIROS_API_KEY`; update Vercel / kairosdecisions.life builds
+   (they embed the key as `VITE_KAIROS_API_KEY`) and redeploy them.
+4. Verify traffic uses the new key (old-key requests are visible as authenticated-with-previous
+   only in the absence of 401s; check logs), then deploy without `KAIROS_API_KEY_PREVIOUS` and
+   delete `kairos-api-key-previous`.
+
+## 7. Scheduler
+
+| Job | Schedule (UTC) | Endpoint | Effect |
+|---|---|---|---|
+| `kairos-twin-sync` | `5 */6 * * *` | `POST /internal/schedule/twin-sync` | `watch_once` for `KAIROS_SYNC_SECTORS` (default `M`): sync + alert check |
+| `kairos-news-refresh` | `35 */6 * * *` | `POST /internal/schedule/news-refresh` | news fetch + LLM extraction of new articles |
+| `kairos-jobs-sweep` | `*/10 * * * *` | `POST /internal/jobs/sweep` | re-queue/fail stalled jobs (safety net; polls also recover) |
+
+Authentication: OIDC token from `kairos-invoker`, verified in-app; no secret in any scheduler
+header. Change an interval: `gcloud scheduler jobs update http kairos-twin-sync --location
+europe-west1 --schedule "0 * * * *"`. Pause: `gcloud scheduler jobs pause <name> --location
+europe-west1`. The previous local scripts ran hourly; six-hourly is the conservative cloud default.
+
+## 8. Build, deploy, rollback
+
+Build and test (nothing is deployed):
+
+    gcloud builds submit engine --config engine/cloudbuild.yaml --region europe-west1 \
+      --project kairos-api-aa6ab8 --substitutions _TAG=<tag>
+
+The pipeline builds the image and runs the full suite inside it as the non-root runtime user
+(uid 10001) before pushing. Package versions are pinned to the production image in
+`engine/constraints.txt`.
+
+Candidate revision with no traffic, reachable at `https://<tag>---<service-url-host>`:
+
+    gcloud run deploy kairos-api --image <image> --region europe-west1 --no-traffic --tag <tag> \
+      --service-account kairos-runtime@kairos-api-aa6ab8.iam.gserviceaccount.com ...
+
+Promote: `gcloud run services update-traffic kairos-api --region europe-west1 --to-revisions <rev>=100`.
+
+**Rollback (seconds, no rebuild):**
+
+    gcloud run services update-traffic kairos-api --region europe-west1 \
+      --to-revisions kairos-api-00005-mm8=100
+
+`kairos-api-00005-mm8` is the pre-upgrade production revision (image
+`…/kairos-api@sha256:5251d0f741267286afe8b006c1641fadbf2fca349c5361026c474713cd17a448`); it is
+kept. It does not use the buckets, so rolling back leaves state in the bucket untouched.
