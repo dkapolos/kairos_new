@@ -17,7 +17,9 @@ function publicClient() {
 export async function proxyEngine(request: Request, path: string): Promise<Response> {
   if (!enginePathSchema.safeParse(path).success) return Response.json({ detail: "Unknown Kairos endpoint." }, { status: 404 });
   const url = new URL(request.url);
-  const upstream = process.env['KAIROS_ENGINE_URL'];
+  // Discovered from the supplied production website and verified via /health,
+  // /models and /sectors. A host override remains server-controlled.
+  const upstream = process.env['KAIROS_ENGINE_URL'] ?? "https://kairos-api-98705497093.europe-west1.run.app";
   // Cloud is authoritative for stored snapshots. Legacy engine records must be explicitly imported.
   if (request.method === "GET" && ["twin", "twin/history", "twin/alerts", "news/status"].includes(path)) {
     const db = publicClient();

@@ -33,8 +33,8 @@
       "capability": "authorization",
       "source": "Optional shared X-API-Key and rate limits in kairos/api.py",
       "outcome": "preserve",
-      "status": "pending",
-      "next_action": "Keep source access rules; verify hosted engine"
+      "status": "partially_verified",
+      "next_action": "Actual engine requires API key for analysis, verified 401 through preview. Await app-access choice before using a shared server credential; never bypass source access rules"
     },
     {
       "capability": "uploaded file bytes",
@@ -54,8 +54,8 @@
       "capability": "public endpoints",
       "source": "18 FastAPI endpoints including async jobs, news and twin",
       "outcome": "preserve",
-      "status": "pending",
-      "next_action": "Supply hosted Python engine HTTPS URL"
+      "status": "partially_verified",
+      "next_action": "Engine discovered from supplied https://www.kairosdecisions.life/ website: https://kairos-api-98705497093.europe-west1.run.app. Health/models/sectors verified; POST ask/async returns 401 until engine key and intended app access are configured"
     },
     {
       "capability": "callbacks",
@@ -83,7 +83,7 @@
       "source": "Optional provider and engine API keys",
       "outcome": "preserve",
       "status": "pending",
-      "next_action": "Request securely only when hosted engine verification is ready"
+      "next_action": "Existing engine KAIROS_API_KEY needed through secure configuration after app-access choice. Source provider keys remain on engine host; Cloud publishing shared secret still needed"
     },
     {
       "capability": "cutover",
@@ -97,7 +97,7 @@
       "source": "UI navigation, analysis, sync, simulation, calibration",
       "outcome": "migrate",
       "status": "partially_verified",
-      "next_action": "Six tests passed; desktop/mobile navigation, 19 sectors, quarter controls, offline analysis and empty Cloud reads verified; real scientific flows blocked by hosted engine and missing data"
+      "next_action": "Six regression tests passed. Preview shows two real Gemini models. Actual analysis request tested and rejected with 401; successful analysis needs API key and intended access boundary. Data/Cloud publishing verification remains pending"
     }
   ]
 }
