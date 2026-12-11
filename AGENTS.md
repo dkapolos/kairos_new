@@ -40,3 +40,4 @@ use the editor.
 - Gate economic persistence reads on explicit publication status, default database inserts to private, and propagate trusted ingestion visibility to snapshots; unpublished records must never reach public readers.
 - In server code use only fetch options the published Workers runtime supports (`redirect` is "follow" or "manual", never "error"); unsupported options throw only after publishing, so the preview hides the failure.
 - Keep Kairos redesign work presentational: restyle through the global design tokens and markup in `src/components/kairos/`, leaving requests, polling, session and routing logic untouched, so analysis behaviour stays identical.
+- Share Kairos icons through `src/components/kairos/Icon.jsx` and chart styling through the constants in `TwinView.jsx`, and lay out engine answer text without dropping words, so both views stay consistent and analysis content is never altered.

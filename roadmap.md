@@ -9,6 +9,7 @@
 - [x] Enable analysis for everyone with app access using a private engine key.
 - [x] Fix the published site's engine connection (unsupported fetch redirect mode on the published runtime); takes effect at the next publish.
 - [x] Redesign Chat and Digital Twin interface (presentation only) and check at 375/768/1024/1440.
+- [x] Elevate both screens to an institutional, editorial look (answer layout, Analysis details, section links, charts, tables); rechecked at 375/768/1024/1440.
 - [ ] Verify successful live analysis (engine rejected saved API key with HTTP 401; needs matching key from running Cloud Run service).
 - [ ] Import existing economic files and persisted state (needs exports).
 - [ ] Verify scientific flows, provider calls, schedules and cutover (needs engine and files).

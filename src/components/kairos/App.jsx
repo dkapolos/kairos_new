@@ -2,10 +2,11 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, ReferenceLine,
 } from "recharts";
 
 import TwinView from "./TwinView.jsx";
+import { Icon, ICONS } from "./Icon.jsx";
 import { API, AUTH_HEADERS, PALETTE, currentQuarter } from "./config";
 
 /**
@@ -55,6 +56,8 @@ const STARTERS = [
   "Do institutions explain crisis resilience?",
   "Show me a full analysis of sector M",
 ];
+// Presentation only: the kind of analysis each starter question leads to.
+const STARTER_TOPICS = ["Investment", "Early warning", "Resilience", "Sector briefing"];
 
 // Two real pages, addressed by the URL hash: #/chat and #/twin.
 //
@@ -199,87 +202,145 @@ function ChartView({ chart, unit }) {
   const label = `${y}${unit ? ` (${unit})` : ""} by ${x}: ` +
     data.slice(0, 5).map((d) => `${d[x]} ${typeof d[y] === "number" ? d[y] : "n/a"}`).join(", ");
   return (
-    <div className="kx-chart" role="img" aria-label={label}>
-      <ResponsiveContainer width="100%" height={Math.min(48 + data.length * 26, 400)}>
+    <figure className="kx-chart" role="img" aria-label={label}>
+      <figcaption className="kx-chartcap">
+        <span><strong>{y}</strong>{unit ? ` (${unit})` : ""} by {x}</span>
+      </figcaption>
+      <ResponsiveContainer width="100%" height={Math.min(56 + data.length * 30, 460)}>
         <BarChart data={data} layout="vertical" margin={{ top: 8, right: 24, bottom: 8, left: 4 }}>
           <CartesianGrid horizontal={false} stroke={PALETTE.line} />
-          <XAxis type="number" domain={[Math.min(min, 0), max]} tick={{ fill: PALETTE.soft, fontSize: 12 }}
+          <XAxis type="number" domain={[min < 0 ? "auto" : 0, max > 0 ? "auto" : 0]}
+            tick={{ fill: PALETTE.soft, fontSize: 12 }} tickLine={false}
             tickFormatter={(v) => (typeof v === "number" ? String(Number(v.toPrecision(3))) : v)}
             stroke={PALETTE.line} />
-          <YAxis type="category" dataKey={x} width={72} tick={{ fill: PALETTE.soft, fontSize: 12 }}
-            stroke={PALETTE.line} />
+          <YAxis type="category" dataKey={x} width={76} interval={0} tickLine={false}
+            tick={{ fill: PALETTE.text, fontSize: 12 }} stroke={PALETTE.line} />
+          {min < 0 && <ReferenceLine x={0} stroke={PALETTE.soft} />}
           <Tooltip
             cursor={{ fill: PALETTE.wash }}
             contentStyle={{ background: PALETTE.surface, border: `1px solid ${PALETTE.line}`,
               borderRadius: 8, color: PALETTE.text, fontSize: 13 }}
-            labelStyle={{ color: PALETTE.soft }} itemStyle={{ color: PALETTE.text }} />
-          <Bar dataKey={y} radius={[0, 3, 3, 0]}>
+            labelStyle={{ color: PALETTE.soft }} itemStyle={{ color: PALETTE.text }}
+            formatter={(v) => [unit && typeof v === "number" ? `${v} ${unit}` : v, y]} />
+          <Bar dataKey={y} radius={[0, 2, 2, 0]} maxBarSize={22}>
             {data.map((d, i) => (
               <Cell key={i} fill={d[y] < 0 ? PALETTE.warn : PALETTE.teal} />
             ))}
           </Bar>
         </BarChart>
       </ResponsiveContainer>
-      <div className="kx-chartcap">{y}{unit ? ` · ${unit}` : ""} by {x}</div>
+    </figure>
+  );
+}
+
+/** Bold runs written as **text** by the engine. */
+function inline(text) {
+  return String(text).split(/(\*\*[^*\n]+\*\*)/).map((part, i) =>
+    part.length > 4 && part.startsWith("**") && part.endsWith("**")
+      ? <strong key={i}>{part.slice(2, -2)}</strong> : part);
+}
+
+/**
+ * Lays out the engine's plain-text answer for reading: paragraphs, bullet
+ * lines ("• " / "- ") and "## " headings. Presentation only — every word of
+ * the answer is kept; just the list and heading markers become structure.
+ */
+function AnswerText({ text }) {
+  const blocks = [];
+  let open = null;
+  for (const line of String(text).split("\n")) {
+    if (!line.trim()) { open = null; continue; }
+    const bullet = /^\s*[•\-*]\s+(.*)$/.exec(line);
+    const heading = /^\s*#{1,6}\s+(.*)$/.exec(line);
+    if (heading) { blocks.push({ type: "h", lines: [heading[1]] }); open = null; continue; }
+    const type = bullet ? "ul" : "p";
+    if (!open || open.type !== type) { open = { type, lines: [] }; blocks.push(open); }
+    open.lines.push(bullet ? bullet[1] : line);
+  }
+  return (
+    <div className="kx-text">
+      {blocks.map((b, i) => {
+        if (b.type === "h") return <h3 key={i}>{inline(b.lines[0])}</h3>;
+        if (b.type === "ul") {
+          return <ul key={i}>{b.lines.map((l, j) => <li key={j}>{inline(l)}</li>)}</ul>;
+        }
+        return (
+          <p key={i} className={i === 0 && blocks.length > 1 ? "lead" : undefined}>
+            {inline(b.lines.join("\n"))}
+          </p>
+        );
+      })}
     </div>
   );
 }
 
-function Icon({ d, size = 16 }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor"
-      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={d} />
-    </svg>
-  );
-}
-const ICONS = {
-  arrow: "M3 8h10M9 4l4 4-4 4",
-  chevron: "M6 4l4 4-4 4",
-  close: "M4 4l8 8M12 4l-8 8",
-  settings: "M2 5h7M12 5h2M2 11h2M7 11h7M10.5 3.5v3M5.5 9.5v3",
-};
-
 function Message({ m }) {
-  const isUser = m.role === "user";
+  if (m.role === "user") {
+    return (
+      <div className="kx-msgrow user">
+        <div className="kx-msg">
+          <div className="kx-role">Question</div>
+          <div className="kx-question">{m.text}</div>
+        </div>
+      </div>
+    );
+  }
   const review = m.routerCritic && m.routerCritic.verdict && m.routerCritic.verdict !== "not_evaluated"
     ? m.routerCritic : null;
+  const hasDetails = m.routed_to || m.model || review || m.rerouted_from;
   return (
-    <div className={`kx-msgrow ${isUser ? "user" : "bot"}`}>
+    <div className="kx-msgrow bot">
       <div className="kx-msg">
-        {!isUser && (
-          <div className="kx-author">
-            <SignalMark size={18} />
-            <span>KAIROS</span>
-            {(m.routed_to || m.model) && (
-              <span className="kx-meta">
-                {m.routed_to && <span className="kx-badge">routed · {m.routed_to}</span>}
-                {m.model && <span className="kx-badge">model · {m.model}</span>}
-              </span>
-            )}
+        <div className="kx-author">
+          <SignalMark size={18} />
+          <span>KAIROS</span>
+          <span className="kx-role">{m.error && !m.text ? "Could not answer" : "Analysis"}</span>
+        </div>
+        {/* Anything that questions the answer stays in view, above it. */}
+        {m.rerouted_from && (
+          <div className="kx-review kx-badge-warn" role="note">
+            <Icon d={ICONS.reroute} />
+            <span>Rerouted from '{m.rerouted_from.skill_title}' (automatic review: {m.rerouted_from.reasoning})</span>
           </div>
         )}
-        {!isUser && m.rerouted_from && (
-          <div className="kx-review kx-badge-warn">
-            ↻ rerouted from '{m.rerouted_from.skill_title}' (automatic review: {m.rerouted_from.reasoning})
+        {review && review.verdict !== "sound" && (
+          <div className={`kx-review ${review.verdict === "questionable" ? "kx-badge-warn" : ""}`} role="note">
+            <Icon d={ICONS.warning} />
+            <span>Automatic review: {review.verdict}
+              {review.reasoning ? ` — ${review.reasoning}` : ""}</span>
           </div>
         )}
-        {review && (
-          <div className={`kx-review ${review.verdict === "questionable" ? "kx-badge-warn" : ""}`}>
-            {review.verdict === "sound" ? "✓" : "⚠"} automatic review: {review.verdict}
-            {review.reasoning ? ` — ${review.reasoning}` : ""}
-          </div>
-        )}
-        {!isUser && m.verdict?.stance && (
+        {m.verdict?.stance && (
           <div className={`kx-verdict kx-verdict-${m.verdict.stance}`}>
-            stance · {m.verdict.stance}
-            {m.verdict.defensive ? ` · least-bad: ${m.verdict.least_bad}` : ` · ${m.verdict.cell}`}
+            <span className="kx-verdict-label">Stance</span>
+            <strong>{m.verdict.stance}</strong>
+            <span className="kx-verdict-on">
+              {m.verdict.defensive ? `Least-bad: ${m.verdict.least_bad}` : m.verdict.cell}
+            </span>
           </div>
         )}
-        {m.text && <div className="kx-text">{m.text}</div>}
+        {m.text && <AnswerText text={m.text} />}
         {m.chart && <ChartView chart={m.chart} unit={m.units?.[m.chart.y]} />}
         {m.table && <DataTable table={m.table} units={m.units} />}
         {m.error && <div className="kx-error" role="alert">{m.error}</div>}
+        {hasDetails && (
+          <details className="kx-details">
+            <summary><Icon d={ICONS.chevron} />Analysis details</summary>
+            <dl>
+              {m.routed_to && <div><dt>Routed to</dt><dd>{m.routed_to}</dd></div>}
+              {m.model && <div><dt>Model</dt><dd>{m.model}</dd></div>}
+              {review && (
+                <div>
+                  <dt>Automatic review</dt>
+                  <dd>{review.verdict}{review.reasoning ? ` — ${review.reasoning}` : ""}</dd>
+                </div>
+              )}
+              {m.rerouted_from && (
+                <div><dt>Rerouted from</dt><dd>{m.rerouted_from.skill_title}</dd></div>
+              )}
+            </dl>
+          </details>
+        )}
       </div>
     </div>
   );
@@ -551,27 +612,30 @@ export default function App() {
             <div className="kx-welcome">
               <div className="kx-eyebrow">EU strategic foresight</div>
               <h1>What should we analyse?</h1>
-              <p>Ask about any EU sector or country — forecasts, crisis risk,
-                resilience, competition, valuation. Answers come with their numbers
-                and their uncertainty.</p>
+              <p>KAIROS analyses EU sectors and countries — forecasts, crisis risk,
+                resilience, competition and valuation. Every answer comes with its
+                numbers and its uncertainty.</p>
 
               <h2 className="kx-label">Start with a question</h2>
               <div className="kx-chips">
-                {STARTERS.map((s) => (
-                  <Button variant="kairos" key={s} className="kx-chip" onClick={() => send(s)}>
-                    <span>{s}</span>
+                {STARTERS.map((s, i) => (
+                  <Button variant="kairos" key={s} className="kx-chip" onClick={() => send(s)}
+                    aria-label={s}>
+                    <span className="kx-chip-body">
+                      <span className="kx-chip-topic">{STARTER_TOPICS[i]}</span>
+                      <span className="kx-chip-text">{s}</span>
+                    </span>
                     <Icon d={ICONS.arrow} />
                   </Button>
                 ))}
               </div>
 
-              <h2 className="kx-label">Or read the stored state</h2>
               <Button variant="kairos" className="kx-twincard" onClick={() => go("twin")}>
                 <span className="kx-twincard-body">
                   <span className="kx-twincard-label">Digital twin</span>
                   <span className="kx-twincard-text">
-                    The stored state of an EU sector's network — current readings, what
-                    changed since last time, and what-if scenarios.
+                    Read the stored state of an EU sector's network — current readings,
+                    what changed since last time, and what-if scenarios.
                   </span>
                 </span>
                 <span className="kx-twincard-go">Open <Icon d={ICONS.arrow} /></span>
@@ -582,7 +646,10 @@ export default function App() {
           {busy && (
             <div className="kx-msgrow bot">
               <div className="kx-msg kx-thinking" role="status">
-                <div className="kx-author"><SignalMark size={18} /><span>KAIROS</span></div>
+                <div className="kx-author">
+                  <SignalMark size={18} /><span>KAIROS</span>
+                  <span className="kx-role">Working</span>
+                </div>
                 <div className="kx-thinking-line">
                   <span className="kx-dots" aria-hidden="true"><i /><i /><i /></span>
                   <span className="kx-progress-text">
@@ -610,14 +677,18 @@ export default function App() {
               rows={1}
               aria-label="Your question"
               aria-describedby="kx-hint"
-              placeholder="Ask about a sector or country — name the sector in your question if you want one…  (English & Greek supported)"
+              placeholder="Ask about an EU sector or country…"
             />
-            <Button variant="kairos" className="kx-send" onClick={() => send()} disabled={busy || !input.trim()}>
-              Analyse
+            <Button variant="kairos" className="kx-send" onClick={() => send()}
+              disabled={busy || !input.trim()} aria-busy={busy}>
+              {busy ? "Analysing…" : <>Analyse<Icon d={ICONS.arrow} /></>}
             </Button>
           </div>
           <div className="kx-hint" id="kx-hint">
-            <kbd>Enter</kbd> to send · <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line
+            <span className="kx-hint-keys">
+              <kbd>Enter</kbd> to send · <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line
+            </span>
+            <span>Name the sector in your question · English and Greek supported</span>
           </div>
         </div>
         </>

@@ -1,9 +1,10 @@
 import { Button } from "@/components/ui/button";
 import React, { useState, useEffect, useCallback } from "react";
 import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, ReferenceLine,
 } from "recharts";
 import { API, AUTH_HEADERS, PALETTE } from "./config";
+import { Icon, ICONS } from "./Icon.jsx";
 
 /**
  * KAIROS — digital-twin view.
@@ -36,23 +37,29 @@ function signed(v, d = 3) {
   return typeof v === "number" ? `${v >= 0 ? "+" : ""}${v.toFixed(d)}` : "—";
 }
 
-/** Big single-number readout. */
+/** Big single-number readout. `tone` is "ok", "elevated" or "warn"; the note
+ * says the same thing in words, so the state never rests on colour alone. */
 function Stat({ label, value, note, tone }) {
   return (
-    <div className={`tw-stat${tone === PALETTE.warn ? " warn" : tone === PALETTE.teal ? " ok" : ""}`}>
+    <div className={`tw-stat${tone ? ` ${tone}` : ""}`}>
       <div className="tw-stat-label">{label}</div>
-      <div className="tw-stat-value" style={tone ? { color: tone } : undefined}>{value}</div>
-      {note && <div className="tw-stat-note">{note}</div>}
+      <div className="tw-stat-value">{value}</div>
+      {note && (
+        <div className="tw-stat-note">
+          {tone && <i className="kx-dot" aria-hidden="true" />}
+          <span>{note}</span>
+        </div>
+      )}
     </div>
   );
 }
 
-function Section({ title, subtitle, right, children }) {
+function Section({ id, title, subtitle, right, children }) {
   return (
-    <section className="tw-section">
+    <section className="tw-section" id={`tw-${id}`} aria-labelledby={`tw-${id}-h`}>
       <div className="tw-section-head">
         <div>
-          <h2>{title}</h2>
+          <h2 id={`tw-${id}-h`}>{title}</h2>
           {subtitle && <p>{subtitle}</p>}
         </div>
         {right}
@@ -62,8 +69,40 @@ function Section({ title, subtitle, right, children }) {
   );
 }
 
+// Shared Recharts styling, so every chart on the page reads the same way.
+const AXIS_TICK = { fill: PALETTE.soft, fontSize: 12 };
+const LABEL_TICK = { fill: PALETTE.text, fontSize: 12 };
+const PROB_TICKS = [0, 0.25, 0.5, 0.75, 1];
+const TOOLTIP = {
+  cursor: { fill: PALETTE.wash },
+  contentStyle: { background: PALETTE.surface, border: `1px solid ${PALETTE.line}`,
+    borderRadius: 6, color: PALETTE.text, fontSize: 13 },
+  labelStyle: { color: PALETTE.soft },
+  itemStyle: { color: PALETTE.text },
+};
+const chartHeight = (rows) => Math.min(56 + rows * 26, 620);
+
+/** Titled chart frame with a colour key. */
+function ChartFrame({ title, legend = [], children }) {
+  return (
+    <figure className="tw-chart">
+      <figcaption className="kx-chartcap">
+        <span><strong>{title}</strong></span>
+        {legend.length > 0 && (
+          <span className="tw-legend">
+            {legend.map(([tone, text]) => (
+              <span key={text}><i className={`tw-key ${tone}`} aria-hidden="true" />{text}</span>
+            ))}
+          </span>
+        )}
+      </figcaption>
+      {children}
+    </figure>
+  );
+}
+
 /** Cell table + bar chart of the current state. */
-function CellPanel({ cells, yearsAhead }) {
+function CellPanel({ cells, yearsAhead, quarter }) {
   const rows = Object.entries(cells || {})
     .map(([country, v]) => ({ country, ...v }))
     .sort((a, b) => (b.crisis_prob ?? 0) - (a.crisis_prob ?? 0));
@@ -71,37 +110,36 @@ function CellPanel({ cells, yearsAhead }) {
   const chartData = rows.map((r) => ({ country: r.country, crisis_prob: r.crisis_prob }));
   return (
     <>
-      <div className="tw-chart">
-        <ResponsiveContainer width="100%" height={Math.min(40 + rows.length * 20, 460)}>
+      <ChartFrame title={`Crisis probability by country${quarter ? ` · ${quarter}` : ""} (0–1)`}
+        legend={[["ok", "At or below 0.55"], ["warn", "Above the 0.55 alert line"]]}>
+        <ResponsiveContainer width="100%" height={chartHeight(rows.length)}>
           <BarChart data={chartData} layout="vertical"
-            margin={{ top: 4, right: 18, bottom: 4, left: 8 }}>
+            margin={{ top: 4, right: 20, bottom: 4, left: 8 }}>
             <CartesianGrid horizontal={false} stroke={PALETTE.line} />
-            <XAxis type="number" domain={[0, 1]} tick={{ fill: PALETTE.soft, fontSize: 12 }}
-              stroke={PALETTE.line} />
-            <YAxis type="category" dataKey="country" width={54}
-              tick={{ fill: PALETTE.soft, fontSize: 12 }} stroke={PALETTE.line} />
-            <Tooltip cursor={{ fill: PALETTE.wash }}
-              contentStyle={{ background: PALETTE.surface, border: `1px solid ${PALETTE.line}`,
-                borderRadius: 8, color: PALETTE.text, fontSize: 13 }}
-              labelStyle={{ color: PALETTE.soft }} itemStyle={{ color: PALETTE.text }} />
-            <Bar dataKey="crisis_prob" radius={[0, 3, 3, 0]}>
+            <XAxis type="number" domain={[0, 1]} ticks={PROB_TICKS} tick={AXIS_TICK}
+              tickLine={false} stroke={PALETTE.line} />
+            <YAxis type="category" dataKey="country" width={54} interval={0}
+              tick={LABEL_TICK} tickLine={false} stroke={PALETTE.line} />
+            <Tooltip {...TOOLTIP} />
+            <ReferenceLine x={0.55} stroke={PALETTE.soft} strokeDasharray="4 4" />
+            <Bar dataKey="crisis_prob" name="Crisis probability" radius={[0, 2, 2, 0]} maxBarSize={18}>
               {chartData.map((d, i) => (
                 <Cell key={i} fill={d.crisis_prob > 0.55 ? PALETTE.warn : PALETTE.teal} />
               ))}
             </Bar>
           </BarChart>
         </ResponsiveContainer>
-      </div>
-      <div tabIndex={0} className="kx-tablewrap">
+      </ChartFrame>
+      <div tabIndex={0} role="group" aria-label="Data table" className="kx-tablewrap">
         <table className="kx-table">
           <thead>
             <tr>
-              <th>Country</th><th>VoC</th><th>Crisis prob</th><th>Growth</th>
-              <th>Supply risk</th><th>Binding tier</th>
-              <th title="Revealed Comparative Advantage for this sector — >1 means genuine sector specialization, not just economic size">RCA</th>
-              <th title="Net FDI inflow for this sector, OECD BMD4 (USD million)">FDI ($M)</th>
+              <th>Country</th><th>VoC</th><th className="num">Crisis prob</th><th className="num">Growth</th>
+              <th className="num">Supply risk</th><th>Binding tier</th>
+              <th className="num" title="Revealed Comparative Advantage for this sector — >1 means genuine sector specialization, not just economic size">RCA</th>
+              <th className="num" title="Net FDI inflow for this sector, OECD BMD4 (USD million)">FDI ($M)</th>
               <th title="Top export destination for this sector group, Eurostat bilateral trade">Top export mkt</th>
-              <th title="Real LSTM growth forecast for the vintage's reference quarter — only present when that quarter is in the future">
+              <th className="num" title="Real LSTM growth forecast for the vintage's reference quarter — only present when that quarter is in the future">
                 Growth forecast{yearsAhead ? ` (+${yearsAhead}y)` : ""}
               </th>
             </tr>
@@ -111,18 +149,18 @@ function CellPanel({ cells, yearsAhead }) {
               <tr key={r.country}>
                 <td>{r.country}</td>
                 <td>{r.voc ?? "—"}</td>
-                <td style={r.crisis_prob > 0.55 ? { color: PALETTE.warn } : undefined}>
+                <td className="num" style={r.crisis_prob > 0.55 ? { color: PALETTE.warn } : undefined}>
                   {num(r.crisis_prob)}
                 </td>
-                <td>{num(r.nowcast_growth, 4)}</td>
-                <td>{num(r.supply_risk, 1)}</td>
+                <td className="num">{num(r.nowcast_growth, 4)}</td>
+                <td className="num">{num(r.supply_risk, 1)}</td>
                 <td>{r.binding_tier ?? "—"}</td>
-                <td style={r.rca > 1 ? { color: PALETTE.teal } : undefined}>
+                <td className="num" style={r.rca > 1 ? { color: PALETTE.teal } : undefined}>
                   {r.rca != null ? num(r.rca, 2) : "—"}
                 </td>
-                <td>{r.fdi_net_inflow_usd_m != null ? num(r.fdi_net_inflow_usd_m, 0) : "—"}</td>
+                <td className="num">{r.fdi_net_inflow_usd_m != null ? num(r.fdi_net_inflow_usd_m, 0) : "—"}</td>
                 <td>{r.top_export_partner ?? "—"}</td>
-                <td>{r.growth_forecast != null ? num(r.growth_forecast, 4) : "—"}</td>
+                <td className="num">{r.growth_forecast != null ? num(r.growth_forecast, 4) : "—"}</td>
               </tr>
             ))}
           </tbody>
@@ -171,12 +209,12 @@ function HistoryPanel({ sector, vintages, onError }) {
 
   return (
     <>
-      <div tabIndex={0} className="kx-tablewrap">
+      <div tabIndex={0} role="group" aria-label="Data table" className="kx-tablewrap">
         <table className="kx-table">
           <thead>
             <tr>
               <th>Synced (UTC)</th><th>Quarter</th><th>Snapshot</th><th>Changed</th>
-              <th>Macro CP</th><th>Alerts</th><th>Live</th><th>Code</th>
+              <th className="num" title="Macro crisis probability">Macro CP</th><th className="num">Alerts</th><th>Live</th><th>Code</th>
             </tr>
           </thead>
           <tbody>
@@ -188,8 +226,8 @@ function HistoryPanel({ sector, vintages, onError }) {
                 <td style={v.changed ? { color: PALETTE.teal } : { color: PALETTE.soft }}>
                   {v.changed ? "changed" : "identical"}
                 </td>
-                <td>{num(v.macro_crisis_prob)}</td>
-                <td>{v.n_alerts}</td>
+                <td className="num">{num(v.macro_crisis_prob)}</td>
+                <td className="num">{v.n_alerts}</td>
                 <td>{v.live ? "live" : "offline"}</td>
                 <td>{v.code_version}</td>
               </tr>
@@ -212,7 +250,8 @@ function HistoryPanel({ sector, vintages, onError }) {
               {quarters.map((q) => <option key={q} value={q}>{q}</option>)}
             </select>
           </label>
-          <Button variant="kairos" className="tw-btn" onClick={runDiff} disabled={busy || from === to}>
+          <Button variant="kairos" className="tw-btn" onClick={runDiff} disabled={busy || from === to}
+            aria-busy={busy}>
             {busy ? "Comparing…" : "Compare"}
           </Button>
         </div>
@@ -230,38 +269,39 @@ function HistoryPanel({ sector, vintages, onError }) {
             const hiddenCount = allPresent.length - diff.top_movers.length;
             return (
               <>
-                <div tabIndex={0} className="kx-tablewrap">
+                <div tabIndex={0} role="group" aria-label="Data table" className="kx-tablewrap">
                   <table className="kx-table">
                     <thead>
                       <tr>
-                        <th>Country</th><th>Δ crisis prob</th><th>Δ growth</th>
-                        <th>Δ supply risk</th><th>Δ RCA</th><th>Δ FDI ($M)</th>
-                        <th>Δ growth forecast</th>
+                        <th>Country</th><th className="num">Δ crisis prob</th><th className="num">Δ growth</th>
+                        <th className="num">Δ supply risk</th><th className="num">Δ RCA</th><th className="num">Δ FDI ($M)</th>
+                        <th className="num">Δ growth forecast</th>
                       </tr>
                     </thead>
                     <tbody>
                       {shown.map((m) => (
                         <tr key={m.country}>
                           <td>{m.country}</td>
-                          <td style={{ color: m.d_crisis_prob > 0 ? PALETTE.warn : PALETTE.teal }}>
+                          <td className="num" style={{ color: m.d_crisis_prob > 0 ? PALETTE.warn : PALETTE.teal }}>
                             {signed(m.d_crisis_prob)}
                           </td>
-                          <td>{signed(m.d_nowcast_growth, 4)}</td>
-                          <td>{signed(m.d_supply_risk, 1)}</td>
-                          <td>{m.d_rca != null ? signed(m.d_rca, 2) : "—"}</td>
-                          <td>{m.d_fdi_net_inflow_usd_m != null ? signed(m.d_fdi_net_inflow_usd_m, 0) : "—"}</td>
-                          <td>{m.d_growth_forecast != null ? signed(m.d_growth_forecast, 4) : "—"}</td>
+                          <td className="num">{signed(m.d_nowcast_growth, 4)}</td>
+                          <td className="num">{signed(m.d_supply_risk, 1)}</td>
+                          <td className="num">{m.d_rca != null ? signed(m.d_rca, 2) : "—"}</td>
+                          <td className="num">{m.d_fdi_net_inflow_usd_m != null ? signed(m.d_fdi_net_inflow_usd_m, 0) : "—"}</td>
+                          <td className="num">{m.d_growth_forecast != null ? signed(m.d_growth_forecast, 4) : "—"}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
                 {hiddenCount > 0 && (
-                  <Button variant="kairos" className="tw-purpose-reopen" style={{ marginTop: 8 }}
+                  <Button variant="kairos" className="tw-purpose-reopen"
+                    aria-expanded={showAllMovers}
                     onClick={() => setShowAllMovers((v) => !v)}>
                     {showAllMovers
-                      ? "Show top 5 only ↑"
-                      : `Show all ${allPresent.length} countries ↓ (${hiddenCount} more)`}
+                      ? "Show top 5 only"
+                      : `Show all ${allPresent.length} countries (${hiddenCount} more)`}
                   </Button>
                 )}
                 {addedRemoved.length > 0 && (
@@ -347,22 +387,25 @@ function SimulatePanel({ sector, quarter, countryList, onError }) {
     <>
       <div className="tw-sliders">
         <label className="tw-slider">
-          <span>Macro crisis probability <b>{signed(crisis, 2)}</b></span>
+          <span className="tw-slider-head">Macro crisis probability <b>{signed(crisis, 2)}</b></span>
           <input type="range" min="-0.5" max="0.5" step="0.05" value={crisis}
             onChange={(e) => setCrisis(parseFloat(e.target.value))} />
+          <span className="tw-scale" aria-hidden="true"><i>-0.5</i><i>0.5</i></span>
           <small>Moves the common factor every cell loads on — system-wide by
             definition, so the country scope below does not restrict it.</small>
         </label>
         <label className="tw-slider">
-          <span>Supplier concentration <b>{signed(conc, 2)}</b></span>
+          <span className="tw-slider-head">Supplier concentration <b>{signed(conc, 2)}</b></span>
           <input type="range" min="-0.3" max="0.3" step="0.05" value={conc}
             onChange={(e) => setConc(parseFloat(e.target.value))} />
+          <span className="tw-scale" aria-hidden="true"><i>-0.3</i><i>0.3</i></span>
           <small>Tier-1 concentration: higher means fewer, larger suppliers.</small>
         </label>
         <label className="tw-slider">
-          <span>Institutional quality (CPI) <b>{signed(cpi, 1)}</b></span>
+          <span className="tw-slider-head">Institutional quality (CPI) <b>{signed(cpi, 1)}</b></span>
           <input type="range" min="-20" max="20" step="1" value={cpi}
             onChange={(e) => setCpi(parseFloat(e.target.value))} />
+          <span className="tw-scale" aria-hidden="true"><i>-20</i><i>20</i></span>
           <small>Corruption Perceptions Index points.</small>
         </label>
       </div>
@@ -372,16 +415,20 @@ function SimulatePanel({ sector, quarter, countryList, onError }) {
           Idiosyncratic shock — one country, e.g. a political crisis
         </div>
         <div className="tw-idio-row">
-          <select value={idioCountry} onChange={(e) => setIdioCountry(e.target.value)}>
-            <option value="">none</option>
-            {countryList.map((c) => <option key={c} value={c}>{c}</option>)}
-          </select>
+          <label className="tw-ctl">
+            <span>Country</span>
+            <select value={idioCountry} onChange={(e) => setIdioCountry(e.target.value)}>
+              <option value="">None</option>
+              {countryList.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </label>
           {idioCountry && (
             <>
               <label className="tw-slider tw-idio-size">
-                <span>Size <b>{signed(idioSize, 2)}</b></span>
+                <span className="tw-slider-head">Size <b>{signed(idioSize, 2)}</b></span>
                 <input type="range" min="-0.5" max="0.5" step="0.05" value={idioSize}
                   onChange={(e) => setIdioSize(parseFloat(e.target.value))} />
+                <span className="tw-scale" aria-hidden="true"><i>-0.5</i><i>0.5</i></span>
               </label>
               <label className="tw-idio-diffuse">
                 <input type="checkbox" checked={diffusion}
@@ -392,7 +439,7 @@ function SimulatePanel({ sector, quarter, countryList, onError }) {
           )}
         </div>
         {idioCountry && (
-          <small className="tw-fine" style={{ margin: "8px 0 0" }}>
+          <small className="tw-fine">
             With diffusion on, {idioCountry}'s shock also nudges any country it
             significantly (Granger-)leads in this sector, damped so a
             neighbour never absorbs more than 35% of the direct shock.
@@ -404,7 +451,7 @@ function SimulatePanel({ sector, quarter, countryList, onError }) {
         <div className="tw-scope-label">
           Structural shocks apply to {scope.length ? `${scope.length} selected` : "all"} cells
         </div>
-        <div className="tw-chips">
+        <div className="tw-chips" role="group" aria-label="Countries the structural shocks apply to">
           {countryList.map((c) => (
             <Button variant="kairos" key={c}
               aria-pressed={scope.includes(c)}
@@ -412,12 +459,13 @@ function SimulatePanel({ sector, quarter, countryList, onError }) {
               onClick={() => toggleCountry(c)}>{c}</Button>
           ))}
           {scope.length > 0 && (
-            <Button variant="kairos" className="tw-chip clear" onClick={() => setScope([])}>clear</Button>
+            <Button variant="kairos" className="tw-chip clear" onClick={() => setScope([])}>Clear selection</Button>
           )}
         </div>
       </div>
 
-      <Button variant="kairos" className="tw-btn primary" onClick={run} disabled={busy}>
+      <Button variant="kairos" className="tw-btn primary" onClick={run} disabled={busy}
+        aria-busy={busy}>
         {busy ? "Running…" : "Run counterfactual"}
       </Button>
 
@@ -434,29 +482,29 @@ function SimulatePanel({ sector, quarter, countryList, onError }) {
               ))}.
             </p>
           )}
-          <div tabIndex={0} className="kx-tablewrap">
+          <div tabIndex={0} role="group" aria-label="Data table" className="kx-tablewrap">
             <table className="kx-table">
               <thead>
                 <tr>
-                  <th>Country</th><th>Crisis prob</th><th>Shocked</th><th>Δ</th>
-                  <th>Growth</th><th>Shocked</th><th>Δ supply risk</th>
+                  <th>Country</th><th className="num">Crisis prob</th><th className="num">Shocked</th><th className="num">Δ</th>
+                  <th className="num">Growth</th><th className="num">Shocked</th><th className="num">Δ supply risk</th>
                 </tr>
               </thead>
               <tbody>
                 {result.cells.map((r) => (
                   <tr key={r.country}>
                     <td>{r.country}</td>
-                    <td>{num(r.crisis_prob)}</td>
-                    <td style={result.newly_on_alert.includes(r.country)
+                    <td className="num">{num(r.crisis_prob)}</td>
+                    <td className="num" style={result.newly_on_alert.includes(r.country)
                       ? { color: PALETTE.warn } : undefined}>
                       {num(r.crisis_prob_shocked)}
                     </td>
-                    <td style={{ color: r.d_crisis_prob > 0 ? PALETTE.warn : PALETTE.soft }}>
+                    <td className="num" style={{ color: r.d_crisis_prob > 0 ? PALETTE.warn : PALETTE.soft }}>
                       {signed(r.d_crisis_prob)}
                     </td>
-                    <td>{num(r.growth, 4)}</td>
-                    <td>{num(r.growth_shocked, 4)}</td>
-                    <td>{signed(r.d_supply_risk, 1)}</td>
+                    <td className="num">{num(r.growth, 4)}</td>
+                    <td className="num">{num(r.growth_shocked, 4)}</td>
+                    <td className="num">{signed(r.d_supply_risk, 1)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -525,27 +573,31 @@ function BatchSimulatePanel({ sector, quarter, onError }) {
     <>
       <div className="tw-sliders">
         <label className="tw-slider">
-          <span>Crisis-prob shock mean <b>{signed(crisisMean, 2)}</b></span>
+          <span className="tw-slider-head">Crisis-prob shock mean <b>{signed(crisisMean, 2)}</b></span>
           <input type="range" min="-0.5" max="0.5" step="0.05" value={crisisMean}
             onChange={(e) => setCrisisMean(parseFloat(e.target.value))} />
+          <span className="tw-scale" aria-hidden="true"><i>-0.5</i><i>0.5</i></span>
         </label>
         <label className="tw-slider">
-          <span>Crisis-prob shock spread (sd) <b>{num(crisisSd, 2)}</b></span>
+          <span className="tw-slider-head">Crisis-prob shock spread (sd) <b>{num(crisisSd, 2)}</b></span>
           <input type="range" min="0" max="0.4" step="0.02" value={crisisSd}
             onChange={(e) => setCrisisSd(parseFloat(e.target.value))} />
+          <span className="tw-scale" aria-hidden="true"><i>0</i><i>0.4</i></span>
           <small>Each of the N scenarios samples its own shock from
             Normal(mean, sd) plus its own structural noise draw — a genuine
             Monte Carlo batch, not N repeats of one fixed shock.</small>
         </label>
         <label className="tw-slider">
-          <span>Scenarios <b>{nScenarios}</b></span>
+          <span className="tw-slider-head">Scenarios <b>{nScenarios}</b></span>
           <input type="range" min="10" max="2000" step="10" value={nScenarios}
             onChange={(e) => setNScenarios(parseInt(e.target.value, 10))} />
+          <span className="tw-scale" aria-hidden="true"><i>10</i><i>2000</i></span>
         </label>
         <label className="tw-slider">
-          <span>Idiosyncratic shock probability <b>{pct(idioProb)}</b></span>
+          <span className="tw-slider-head">Idiosyncratic shock probability <b>{pct(idioProb)}</b></span>
           <input type="range" min="0" max="0.5" step="0.05" value={idioProb}
             onChange={(e) => setIdioProb(parseFloat(e.target.value))} />
+          <span className="tw-scale" aria-hidden="true"><i>0</i><i>0.5</i></span>
           <small>Per scenario, EACH country independently has this chance of
             its own extra shock (e.g. a single country's political crisis) —
             on top of the shared EU-wide shock above. 0 = off (every country
@@ -553,38 +605,36 @@ function BatchSimulatePanel({ sector, quarter, onError }) {
         </label>
         {idioProb > 0 && (
           <label className="tw-slider">
-            <span>Idiosyncratic shock size <b>{signed(idioMean, 2)}</b></span>
+            <span className="tw-slider-head">Idiosyncratic shock size <b>{signed(idioMean, 2)}</b></span>
             <input type="range" min="-0.5" max="0.5" step="0.05" value={idioMean}
               onChange={(e) => setIdioMean(parseFloat(e.target.value))} />
+            <span className="tw-scale" aria-hidden="true"><i>-0.5</i><i>0.5</i></span>
           </label>
         )}
       </div>
 
-      <Button variant="kairos" className="tw-btn primary" onClick={run} disabled={busy}>
+      <Button variant="kairos" className="tw-btn primary" onClick={run} disabled={busy}
+        aria-busy={busy}>
         {busy ? "Running…" : "Run Monte Carlo"}
       </Button>
 
       {result && (
         <div className="tw-diff">
           <p className="tw-interp">{result.interpretation}</p>
-          <div className="tw-chart">
-            <ResponsiveContainer width="100%"
-              height={Math.min(40 + chartData.length * 20, 460)}>
+          <ChartFrame title={`Shocked crisis probability, 95% band by country · ${quarter} (0–1)`}
+            legend={[["ok", "P(newly on alert) up to 30%"], ["warn", "P(newly on alert) above 30%"]]}>
+            <ResponsiveContainer width="100%" height={chartHeight(chartData.length)}>
               <BarChart data={chartData} layout="vertical"
-                margin={{ top: 4, right: 18, bottom: 4, left: 8 }}>
+                margin={{ top: 4, right: 20, bottom: 4, left: 8 }}>
                 <CartesianGrid horizontal={false} stroke={PALETTE.line} />
-                <XAxis type="number" domain={[0, 1]}
-                  tick={{ fill: PALETTE.soft, fontSize: 12 }} stroke={PALETTE.line} />
-                <YAxis type="category" dataKey="country" width={54}
-                  tick={{ fill: PALETTE.soft, fontSize: 12 }} stroke={PALETTE.line} />
-                <Tooltip cursor={{ fill: PALETTE.wash }}
-                  contentStyle={{ background: PALETTE.surface,
-                    border: `1px solid ${PALETTE.line}`, borderRadius: 8,
-                    color: PALETTE.text, fontSize: 13 }}
-                  labelStyle={{ color: PALETTE.soft }} itemStyle={{ color: PALETTE.text }}
+                <XAxis type="number" domain={[0, 1]} ticks={PROB_TICKS} tick={AXIS_TICK}
+                  tickLine={false} stroke={PALETTE.line} />
+                <YAxis type="category" dataKey="country" width={54} interval={0}
+                  tick={LABEL_TICK} tickLine={false} stroke={PALETTE.line} />
+                <Tooltip {...TOOLTIP}
                   formatter={(v, k, p) => [`${num(p.payload.point)} (95% band shown)`,
                     "crisis prob (shocked)"]} />
-                <Bar dataKey="range" radius={[3, 3, 3, 3]}>
+                <Bar dataKey="range" radius={[2, 2, 2, 2]} maxBarSize={18}>
                   {chartData.map((d, i) => (
                     <Cell key={i}
                       fill={d.p_newly_on_alert > 0.3 ? PALETTE.warn : PALETTE.teal} />
@@ -592,26 +642,26 @@ function BatchSimulatePanel({ sector, quarter, onError }) {
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
-          </div>
-          <div tabIndex={0} className="kx-tablewrap">
+          </ChartFrame>
+          <div tabIndex={0} role="group" aria-label="Data table" className="kx-tablewrap">
             <table className="kx-table">
               <thead>
                 <tr>
-                  <th>Country</th><th>Point</th><th>95% band</th>
-                  <th>P(newly on alert)</th>
-                  {hasIdio && <th>P(idio shock)</th>}
+                  <th>Country</th><th className="num">Point</th><th className="num">95% band</th>
+                  <th className="num">P(newly on alert)</th>
+                  {hasIdio && <th className="num">P(idio shock)</th>}
                 </tr>
               </thead>
               <tbody>
                 {chartData.map((r) => (
                   <tr key={r.country}>
                     <td>{r.country}</td>
-                    <td>{num(r.point)}</td>
-                    <td>[{num(r.range[0])}, {num(r.range[1])}]</td>
-                    <td style={r.p_newly_on_alert > 0.3 ? { color: PALETTE.warn } : undefined}>
+                    <td className="num">{num(r.point)}</td>
+                    <td className="num">[{num(r.range[0])}, {num(r.range[1])}]</td>
+                    <td className="num" style={r.p_newly_on_alert > 0.3 ? { color: PALETTE.warn } : undefined}>
                       {pct(r.p_newly_on_alert)}
                     </td>
-                    {hasIdio && <td>{pct(r.p_idio_shock_realized)}</td>}
+                    {hasIdio && <td className="num">{pct(r.p_idio_shock_realized)}</td>}
                   </tr>
                 ))}
               </tbody>
@@ -645,7 +695,7 @@ function AlertsPanel({ sector, onError }) {
     return () => { live = false; };
   }, [sector]);
 
-  if (loading) return <div className="tw-note">Reading alert log…</div>;
+  if (loading) return <div className="tw-note busy" role="status">Reading alert log…</div>;
   if (!rows.length) {
     return (
       <p className="tw-fine">
@@ -657,11 +707,11 @@ function AlertsPanel({ sector, onError }) {
     );
   }
   return (
-    <div tabIndex={0} className="kx-tablewrap">
+    <div tabIndex={0} role="group" aria-label="Data table" className="kx-tablewrap">
       <table className="kx-table">
         <thead>
           <tr><th>When (UTC)</th><th>Quarter</th><th>Entered alert</th>
-            <th>Left alert</th><th>Macro CP</th></tr>
+            <th>Left alert</th><th className="num" title="Macro crisis probability">Macro CP</th></tr>
         </thead>
         <tbody>
           {rows.map((a, i) => (
@@ -670,7 +720,7 @@ function AlertsPanel({ sector, onError }) {
               <td>{a.quarter}</td>
               <td style={{ color: PALETTE.warn }}>{(a.entered_alert || []).join(", ")}</td>
               <td>{(a.left_alert || []).join(", ") || "—"}</td>
-              <td>{a.macro_crisis_prob?.from} → {a.macro_crisis_prob?.to}</td>
+              <td className="num">{a.macro_crisis_prob?.from} → {a.macro_crisis_prob?.to}</td>
             </tr>
           ))}
         </tbody>
@@ -702,7 +752,7 @@ function PortfolioPanel({ quarter, onError }) {
     return () => { live = false; };
   }, [quarter]);
 
-  if (loading) return <div className="tw-note">Reading stored twins across sectors…</div>;
+  if (loading) return <div className="tw-note busy" role="status">Reading stored twins across sectors…</div>;
   if (!data) return null;
 
   const chartData = (data.per_sector || []).map((r) => ({
@@ -713,37 +763,36 @@ function PortfolioPanel({ quarter, onError }) {
     <>
       <p className="tw-interp">{data.interpretation}</p>
       {chartData.length > 0 && (
-        <div className="tw-chart">
-          <ResponsiveContainer width="100%" height={Math.min(40 + chartData.length * 22, 340)}>
+        <ChartFrame title={`Macro crisis probability by sector${quarter ? ` · ${quarter}` : ""} (0–1)`}
+          legend={[["ok", "At or below 0.55"], ["warn", "Above 0.55"]]}>
+          <ResponsiveContainer width="100%" height={chartHeight(chartData.length)}>
             <BarChart data={chartData} layout="vertical"
-              margin={{ top: 4, right: 18, bottom: 4, left: 8 }}>
+              margin={{ top: 4, right: 20, bottom: 4, left: 8 }}>
               <CartesianGrid horizontal={false} stroke={PALETTE.line} />
-              <XAxis type="number" domain={[0, 1]} tick={{ fill: PALETTE.soft, fontSize: 12 }}
-                stroke={PALETTE.line} />
-              <YAxis type="category" dataKey="sector" width={40}
-                tick={{ fill: PALETTE.soft, fontSize: 12 }} stroke={PALETTE.line} />
-              <Tooltip cursor={{ fill: PALETTE.wash }}
-                contentStyle={{ background: PALETTE.surface, border: `1px solid ${PALETTE.line}`,
-                  borderRadius: 8, color: PALETTE.text, fontSize: 13 }}
-                labelStyle={{ color: PALETTE.soft }} itemStyle={{ color: PALETTE.text }} />
-              <Bar dataKey="crisis_prob" radius={[0, 3, 3, 0]}>
+              <XAxis type="number" domain={[0, 1]} ticks={PROB_TICKS} tick={AXIS_TICK}
+                tickLine={false} stroke={PALETTE.line} />
+              <YAxis type="category" dataKey="sector" width={40} interval={0}
+                tick={LABEL_TICK} tickLine={false} stroke={PALETTE.line} />
+              <Tooltip {...TOOLTIP} />
+              <ReferenceLine x={0.55} stroke={PALETTE.soft} strokeDasharray="4 4" />
+              <Bar dataKey="crisis_prob" name="Macro crisis probability" radius={[0, 2, 2, 0]} maxBarSize={18}>
                 {chartData.map((d, i) => (
                   <Cell key={i} fill={d.crisis_prob > 0.55 ? PALETTE.warn : PALETTE.teal} />
                 ))}
               </Bar>
             </BarChart>
           </ResponsiveContainer>
-        </div>
+        </ChartFrame>
       )}
       {data.cross_sector_alert_countries?.length > 0 && (
-        <div tabIndex={0} className="kx-tablewrap">
+        <div tabIndex={0} role="group" aria-label="Data table" className="kx-tablewrap">
           <table className="kx-table">
-            <thead><tr><th>Country</th><th># sectors on alert</th><th>Sectors</th></tr></thead>
+            <thead><tr><th>Country</th><th className="num">Sectors on alert</th><th>Sectors</th></tr></thead>
             <tbody>
               {data.cross_sector_alert_countries.map((r) => (
                 <tr key={r.country}>
                   <td style={{ color: PALETTE.warn }}>{r.country}</td>
-                  <td>{r.n_sectors_on_alert}</td>
+                  <td className="num">{r.n_sectors_on_alert}</td>
                   <td>{r.sectors.join(", ")}</td>
                 </tr>
               ))}
@@ -782,7 +831,7 @@ function CalibrationPanel({ sector, onError }) {
     return () => { live = false; };
   }, [sector]);
 
-  if (loading) return <div className="tw-note">Backtesting stored vintages…</div>;
+  if (loading) return <div className="tw-note busy" role="status">Backtesting stored vintages…</div>;
   if (!data) return null;
   const g = data.growth, cp = data.crisis_prob;
 
@@ -800,15 +849,15 @@ function CalibrationPanel({ sector, onError }) {
           note="0 = perfect, 0.25 = coin-flip" />}
       </div>
       {cp.usable && cp.reliability_curve?.length > 0 && (
-        <div tabIndex={0} className="kx-tablewrap" style={{ marginTop: 14 }}>
+        <div tabIndex={0} role="group" aria-label="Data table" className="kx-tablewrap">
           <table className="kx-table">
-            <thead><tr><th>Predicted-prob bucket</th><th>Predicted mean</th>
-              <th>Realized rate</th><th>n</th></tr></thead>
+            <thead><tr><th>Predicted-prob bucket</th><th className="num">Predicted mean</th>
+              <th className="num">Realized rate</th><th className="num">n</th></tr></thead>
             <tbody>
               {cp.reliability_curve.map((r, i) => (
                 <tr key={i}>
-                  <td>{r.bucket}</td><td>{num(r.predicted_mean)}</td>
-                  <td>{pct(r.realized_rate)}</td><td>{r.n}</td>
+                  <td>{r.bucket}</td><td className="num">{num(r.predicted_mean)}</td>
+                  <td className="num">{pct(r.realized_rate)}</td><td className="num">{r.n}</td>
                 </tr>
               ))}
             </tbody>
@@ -816,14 +865,14 @@ function CalibrationPanel({ sector, onError }) {
         </div>
       )}
       {g.by_country?.length > 0 && (
-        <div tabIndex={0} className="kx-tablewrap" style={{ marginTop: 14 }}>
+        <div tabIndex={0} role="group" aria-label="Data table" className="kx-tablewrap">
           <table className="kx-table">
-            <thead><tr><th>Country</th><th>MAE</th><th>Bias</th><th>n</th></tr></thead>
+            <thead><tr><th>Country</th><th className="num">MAE</th><th className="num">Bias</th><th className="num">n</th></tr></thead>
             <tbody>
               {g.by_country.map((r) => (
                 <tr key={r.country}>
-                  <td>{r.country}</td><td>{num(r.mae, 3)}</td>
-                  <td>{signed(r.bias, 3)}</td><td>{r.n}</td>
+                  <td>{r.country}</td><td className="num">{num(r.mae, 3)}</td>
+                  <td className="num">{signed(r.bias, 3)}</td><td className="num">{r.n}</td>
                 </tr>
               ))}
             </tbody>
@@ -850,16 +899,17 @@ function PurposePanel() {
   };
   if (!open) {
     return (
-      <Button variant="kairos" className="tw-purpose-reopen" onClick={() => setOpen(true)}>
-        What is this? ↓
+      <Button variant="kairos" className="tw-purpose-reopen" aria-expanded={false}
+        onClick={() => setOpen(true)}>
+        <Icon d={ICONS.chevron} />What is this?
       </Button>
     );
   }
   return (
-    <div className="tw-purpose">
+    <div className="tw-purpose" role="note">
       <div className="tw-purpose-row">
         <strong>What this is for</strong>
-        <Button variant="kairos" className="tw-purpose-close" onClick={dismiss} aria-label="Dismiss">×</Button>
+        <Button variant="kairos" className="tw-purpose-close" onClick={dismiss} aria-label="Dismiss"><Icon d={ICONS.close} /></Button>
       </div>
       <p>
         This answers one question: <em>for a given sector, which EU country is
@@ -945,13 +995,22 @@ export default function TwinView({ sector, sectors = [], sectorsLive = true, onS
     .map(([c]) => c);
   const countryList = Object.keys(twin?.cells || {}).sort();
 
+  // Presentation only: the sector's name for the header, and in-page section links.
+  const sectorName = sectors.find((s) => s.code === sector)?.name;
+  const nav = [
+    ...(twin ? [["state", "State"], ["cells", "Cells"], ["whatif", "What-if"],
+      ["batch", "Batch Monte Carlo"], ["alerts", "Alerts"], ["portfolio", "Portfolio"],
+      ["calibration", "Calibration"]] : []),
+    ...(vintages.length > 0 ? [["vintages", "Vintages"]] : []),
+  ];
+  const jump = (id) => document.getElementById(`tw-${id}`)?.scrollIntoView({ block: "start" });
+
   return (
     <div className="tw-root">
 
-      <PurposePanel />
-
       <header className="tw-head">
         <div>
+          <div className="kx-eyebrow">Sector {sector}{sectorName ? ` · ${sectorName}` : ""}</div>
           <h1>Digital twin</h1>
           <p>
             The system's stored estimate of sector {sector}'s EU network — dated,
@@ -974,6 +1033,16 @@ export default function TwinView({ sector, sectors = [], sectorsLive = true, onS
           {!sectorsLive && <small className="tw-hint" role="status">API not reached — offline sector list</small>}
         </div>
       </header>
+
+      <PurposePanel />
+
+      {nav.length > 1 && (
+        <nav className="tw-nav" aria-label="Sections">
+          {nav.map(([id, label]) => (
+            <Button variant="kairos" key={id} onClick={() => jump(id)}>{label}</Button>
+          ))}
+        </nav>
+      )}
 
       {syncing && live && (
         <div className="tw-note busy" role="status">
@@ -998,7 +1067,7 @@ export default function TwinView({ sector, sectors = [], sectorsLive = true, onS
 
       {twin && (
         <>
-          <Section
+          <Section id="state"
             title={`State · ${twin.quarter}`}
             subtitle={`snapshot ${twin.snapshot_id} · synced ${
               (twin.vintage || "").replace("T", " ").replace("+00:00", " UTC")}`}
@@ -1006,13 +1075,14 @@ export default function TwinView({ sector, sectors = [], sectorsLive = true, onS
             <div className="tw-stats">
               <Stat label="Macro crisis probability"
                 value={pct(macro.crisis_probability)}
-                tone={macro.crisis_probability > 0.6 ? PALETTE.warn : PALETTE.teal}
-                note={macro.alert ? "above alert threshold" : "below alert threshold"} />
-              <Stat label="Activity index" value={num(macro.activity_index)} />
+                tone={macro.crisis_probability > 0.6 ? "warn" : "ok"}
+                note={macro.alert ? "Above alert threshold" : "Below alert threshold"} />
+              <Stat label="Activity index" value={num(macro.activity_index)}
+                note="1.000 at no crisis risk; lower as risk rises" />
               <Stat label="Cells on alert"
                 value={`${alerts.length} / ${countryList.length}`}
-                tone={alerts.length ? PALETTE.warn : undefined}
-                note={alerts.length ? alerts.join(" · ") : "none above 0.55"} />
+                tone={alerts.length ? "elevated" : "ok"}
+                note={alerts.length ? alerts.join(" · ") : "None above 0.55"} />
               <Stat label="Data through" value={macro.data_through || "—"}
                 note={`${macro.n_months ?? "—"} months of signal`} />
             </div>
@@ -1021,7 +1091,7 @@ export default function TwinView({ sector, sectors = [], sectorsLive = true, onS
               <div>
                 <dt>Data</dt>
                 <dd className={prov.live ? "on" : "off"}>
-                  {prov.live ? "live sources" : "offline / synthetic"}
+                  {prov.live ? "Live sources" : "Offline / synthetic"}
                 </dd>
               </div>
               <div>
@@ -1029,11 +1099,11 @@ export default function TwinView({ sector, sectors = [], sectorsLive = true, onS
                 <dd>{(macro.sources || []).join(" · ") || "—"}</dd>
               </div>
               <div>
-                <dt>Code</dt>
+                <dt>Code version</dt>
                 <dd>{prov.code_version}</dd>
               </div>
               <div>
-                <dt>Hash</dt>
+                <dt>Snapshot hash</dt>
                 <dd>{twin.snapshot_id}</dd>
               </div>
             </dl>
@@ -1043,38 +1113,40 @@ export default function TwinView({ sector, sectors = [], sectorsLive = true, onS
               hash means nothing moved.
             </p>
             {prov.point_in_time === false && prov.point_in_time_note && (
-              <div className="tw-warn" role="note">⚠ {prov.point_in_time_note}</div>
+              <div className="tw-warn" role="note">
+                <Icon d={ICONS.warning} /><span>{prov.point_in_time_note}</span>
+              </div>
             )}
           </Section>
 
-          <Section title="Cells"
+          <Section id="cells" title="Cells"
             subtitle="Per-country state: crisis probability, expected growth, supply-chain risk.">
-            <CellPanel cells={twin.cells}
+            <CellPanel cells={twin.cells} quarter={twin.quarter}
                       yearsAhead={twin.provenance?.growth_forecast_years_ahead} />
           </Section>
 
-          <Section title="What-if"
+          <Section id="whatif" title="What-if"
             subtitle="Shock the twin and see where it lands. The stored state is never modified.">
             <SimulatePanel sector={sector} quarter={twin.quarter}
               countryList={countryList} onError={setError} />
           </Section>
 
-          <Section title="Batch Monte Carlo"
+          <Section id="batch" title="Batch Monte Carlo"
             subtitle="Many sampled shocks against the twin at once, summarized as a 95% band per country — never modifies the stored state.">
             <BatchSimulatePanel sector={sector} quarter={twin.quarter} onError={setError} />
           </Section>
 
-          <Section title="Alerts"
+          <Section id="alerts" title="Alerts"
             subtitle="Newly-crossed alert lines logged by a scheduled sync (watch_once / --loop), not by this page.">
             <AlertsPanel sector={sector} onError={setError} />
           </Section>
 
-          <Section title="Portfolio"
+          <Section id="portfolio" title="Portfolio"
             subtitle="Read-only view across every sector's already-stored twin — never syncs. Which sector carries the most risk right now, and which countries are on alert in more than one sector at once.">
             <PortfolioPanel quarter={twin.quarter} onError={setError} />
           </Section>
 
-          <Section title="Calibration"
+          <Section id="calibration" title="Calibration"
             subtitle="Backtest of this sector's stored vintages against the realized annual VA_Q Eurostat eventually publishes.">
             <CalibrationPanel sector={sector} onError={setError} />
           </Section>
@@ -1082,7 +1154,7 @@ export default function TwinView({ sector, sectors = [], sectorsLive = true, onS
       )}
 
       {vintages.length > 0 && (
-        <Section title="Vintages"
+        <Section id="vintages" title="Vintages"
           subtitle="Every sync, oldest at the bottom. Compare any two to see what moved.">
           <HistoryPanel sector={sector} vintages={vintages} onError={setError} />
         </Section>
