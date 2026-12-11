@@ -16,6 +16,10 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
+from .obs import fields, get_logger
+
+_log = get_logger("jobs")
+
 _JOB_TTL_SECONDS = 3600
 
 _executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="kairos-job")
@@ -54,6 +58,7 @@ def submit(job_id: str, fn: Callable[[], dict]) -> None:
             job = _jobs.get(job_id)
             if job is not None:
                 job["status"] = "running"
+        started = time.monotonic()
         try:
             result = fn()
             with _lock:
@@ -61,7 +66,15 @@ def submit(job_id: str, fn: Callable[[], dict]) -> None:
                 if job is not None:
                     job["status"] = "done"
                     job["result"] = result
+            _log.info("job done", extra=fields(
+                job_id=job_id, duration_s=round(time.monotonic() - started, 2)))
         except Exception as e:  # noqa: BLE001
+            # The caller only ever sees the first 500 characters of the message;
+            # the traceback used to be lost entirely, so a failing skill could
+            # not be diagnosed after the fact.
+            _log.exception("job failed", extra=fields(
+                job_id=job_id, duration_s=round(time.monotonic() - started, 2),
+                error_type=type(e).__name__))
             with _lock:
                 job = _jobs.get(job_id)
                 if job is not None:
@@ -74,3 +87,15 @@ def get_job(job_id: str) -> dict[str, Any] | None:
     with _lock:
         job = _jobs.get(job_id)
         return dict(job) if job is not None else None
+
+
+def stats() -> dict[str, int]:
+    """Counts by status, for operational diagnostics. Also drops expired
+    jobs, so an idle instance does not keep an hour-old result (a full answer
+    with its table) in memory until the next job happens to be created."""
+    with _lock:
+        _prune_expired()
+        out = {"total": len(_jobs), "pending": 0, "running": 0, "done": 0, "error": 0}
+        for job in _jobs.values():
+            out[job["status"]] = out.get(job["status"], 0) + 1
+        return out

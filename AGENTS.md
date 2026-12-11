@@ -34,6 +34,7 @@ use the editor.
 - Keep the original React workspace mounted in the root layout and use TanStack content routes for Chat and Digital twin, so conversation state survives navigation.
 - Keep migrated interface styling and palette in the global semantic design system, so both source screens retain their shared theme.
 - Preserve the Python scientific engine under `engine/` as externally hosted source; Workers cannot execute Python, PyTorch, or local Ollama processes.
+- Limit `engine/` edits to operational changes (logging, timeouts, tests, docs) that leave endpoints, schemas and numerical results unchanged, and never deploy it; the owner deploys Cloud Run revisions after approval. Findings and deploy/rollback steps live in `engine/docs/backend_review.md`.
 - Route first-party engine requests through a fixed server-side upstream URL, never a browser-provided host, so private API keys stay server-side and SSR remains safe.
 - Inject engine credentials only inside the server proxy from encrypted project secrets and ignore browser-supplied keys, so the application can authorize use without disclosing credentials.
 - Only accept Cloud persistence writes from the verified engine ingestion callback; snapshot reads keep the original public economic-data boundary.

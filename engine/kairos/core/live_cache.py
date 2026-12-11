@@ -17,11 +17,32 @@ repeated chat questions) as a side effect.
 """
 from __future__ import annotations
 import functools
+import threading
 import time
 from typing import Any
 
 _CACHE: dict[tuple, tuple[float, Any]] = {}
 DEFAULT_TTL_S = 600.0  # 10 minutes
+# The cache never dropped anything: every distinct (fetcher, args) stayed for
+# the life of the process, DataFrames included. Entries are only ever served
+# while younger than their fetcher's own TTL, so evicting the OLDEST ones once
+# the cache is full cannot change a result: at worst a fetch is repeated,
+# exactly as it would be after its TTL.
+MAX_ENTRIES = 256
+_STORE_LOCK = threading.Lock()
+
+
+def _store(key: tuple, now: float, value: Any) -> None:
+    with _STORE_LOCK:
+        _CACHE[key] = (now, value)
+        overflow = len(_CACHE) - MAX_ENTRIES
+        if overflow > 0:
+            for old in sorted(_CACHE, key=lambda k: _CACHE[k][0])[:overflow]:
+                del _CACHE[old]
+
+
+def size() -> int:
+    return len(_CACHE)
 
 
 def _hashable(x):
@@ -64,7 +85,7 @@ def cached_fetch(ttl_seconds: float = DEFAULT_TTL_S):
                 # then kept reporting "fetch failed — needs internet" for
                 # unrelated later calls while the API itself was fine).
                 if cached is not None:
-                    _CACHE[key] = (now, cached)
+                    _store(key, now, cached)
             return cached.copy() if hasattr(cached, "copy") else cached
         return wrapper
     return deco

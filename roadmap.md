@@ -13,3 +13,6 @@
 - [ ] Verify successful live analysis (engine rejected saved API key with HTTP 401; needs matching key from running Cloud Run service).
 - [ ] Import existing economic files and persisted state (needs exports).
 - [ ] Verify scientific flows, provider calls, schedules and cutover (needs engine and files).
+- [x] Audit the Python engine and apply safe operational improvements (report in engine/docs/backend_review.md); not deployed.
+- [ ] Deploy the reviewed engine to Cloud Run (waits on the owner's approval; container build not yet verified).
+- [ ] Decide on the open audit findings: twin storage on the container disk, the two Eurostat fetchers that always fail, dependency pinning, API key rotation.

@@ -45,6 +45,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
 import urllib.parse
 from datetime import datetime, timezone
@@ -193,10 +194,29 @@ def _sector_query(sector: str) -> str:
 # run, matching the never-crash-on-a-down-source convention used throughout
 # nowcasting.py/leading_indicators.py.
 
+_FEED_TIMEOUT_S = 20
+
+
+def _parse_feed(url: str):
+    """Download a feed with a bounded timeout, then hand the bytes to
+    feedparser. `feedparser.parse(url)` opens the URL itself with NO timeout,
+    so one unresponsive publisher could hold a refresh job (and its worker
+    thread) forever. Same parser, same entries; only the download is bounded,
+    matching the 20s every other fetcher in this module uses. Raises on a
+    failed download, which every caller already turns into "no articles"."""
+    import feedparser
+    import requests
+    r = requests.get(url, timeout=_FEED_TIMEOUT_S, headers={
+        "User-Agent": getattr(feedparser, "USER_AGENT", "Mozilla/5.0"),
+        "Accept": "application/atom+xml, application/rss+xml, application/xml;q=0.9, */*;q=0.8",
+    })
+    r.raise_for_status()
+    return feedparser.parse(r.content)
+
+
 def fetch_rss(url: str, name: str) -> list[dict]:
     try:
-        import feedparser
-        d = feedparser.parse(url)
+        d = _parse_feed(url)
         out = []
         for e in d.entries:
             out.append({
@@ -216,10 +236,9 @@ def fetch_google_news(query: str, max_records: int = 20) -> list[dict]:
     application/xml). Entry titles are "Headline - Source"; split that off
     since RSS gives no separate source field here."""
     try:
-        import feedparser
         url = (f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}"
                "&hl=en-US&gl=US&ceid=US:en")
-        d = feedparser.parse(url)
+        d = _parse_feed(url)
         out = []
         for e in d.entries[:max_records]:
             title = (getattr(e, "title", "") or "").strip()
@@ -361,7 +380,7 @@ def _atomic_write_text(path: Path, text: str) -> None:
     import tempfile
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".tmp")
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(tmp_name, path)
     except BaseException:
@@ -394,10 +413,17 @@ def _load_ids() -> set[str]:
     return {r["id"] for r in _load_all() if "id" in r}
 
 
+# A refresh job and an on-demand fetch can run as two threads of this one
+# process. _prune() reads the whole store and writes it back, so an append
+# landing in between used to be silently dropped; this lock makes the two
+# take turns.
+_STORE_LOCK = threading.Lock()
+
+
 def _append_records(records: list[dict]) -> None:
     if not records:
         return
-    with _store_path().open("a", encoding="utf-8") as f:
+    with _STORE_LOCK, _store_path().open("a", encoding="utf-8") as f:
         for r in records:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
@@ -407,16 +433,19 @@ def _prune(max_age_days: int = 180) -> None:
     unboundedly across months of periodic refreshes. Rewrites the whole file
     — fine at this scale (a few hundred articles/month), same tradeoff
     twin.py accepts for its append-only history log."""
-    recs = _load_all()
-    if not recs:
-        return
-    cutoff = time.time() - max_age_days * 86400
-    kept = [r for r in recs if r.get("fetched_at_epoch", cutoff) >= cutoff]
-    if len(kept) == len(recs):
-        return
-    with _store_path().open("w", encoding="utf-8") as f:
-        for r in kept:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    with _STORE_LOCK:
+        recs = _load_all()
+        if not recs:
+            return
+        cutoff = time.time() - max_age_days * 86400
+        kept = [r for r in recs if r.get("fetched_at_epoch", cutoff) >= cutoff]
+        if len(kept) == len(recs):
+            return
+        # Atomic replace: opening the store with "w" truncated it first, so a
+        # process stopped mid-rewrite (Cloud Run scaling to zero) lost every
+        # stored article, and a concurrent reader could see half a file.
+        _atomic_write_text(
+            _store_path(), "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in kept))
 
 
 # ----------------------------- refresh (the batch job) -----------------------------

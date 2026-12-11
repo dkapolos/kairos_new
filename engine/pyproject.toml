@@ -22,6 +22,7 @@ dependencies = [
     "matplotlib>=3.8",
     "python-dotenv>=1.0",
     "rich>=13.7",          # nice console output
+    "httpx>=0.25",         # hosted models (Gemini/Kimi) in core/llm.py; was only present transitively
 ]
 
 [project.optional-dependencies]

@@ -7,6 +7,7 @@ Run locally:
 Endpoints
 ---------
 GET  /health              → liveness probe + LLM/router status
+GET  /health/details       → operational diagnostics (storage, jobs, cache, uptime); needs the API key
 GET  /sectors              → list of available NACE sectors {code, name}
 GET  /models                → Ollama models pulled on this machine + the server default
 POST /ask                  → run a question synchronously, return text + optional table + chart
@@ -49,13 +50,19 @@ Rate limiting (slowapi, IP-keyed) is always on: KAIROS_RATE_LIMIT (default
 /jobs/{id} polling.
 """
 from __future__ import annotations
+import hmac
 import math
 import os
+import re
+import sys
+import time
+import uuid
 from typing import Any
 
 import pandas as pd
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -68,8 +75,12 @@ from .core.text_qa import strip_chart_residue
 from .core.live_context import set_live
 from .core.llm import get_llm
 from .core.model_context import set_model_override
+from .core.obs import fields, get_logger, reset_request_id, set_request_id
 from .core.state import current_quarter
 from .data.loader import NACE_SECTORS
+
+_log = get_logger("api")
+_STARTED_AT = time.time()
 
 app = FastAPI(title="KAIROS API",
               description="Agentic AI framework for EU strategic foresight",
@@ -87,6 +98,74 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+_REQUEST_ID_OK = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+class RequestLogMiddleware:
+    """One log line per HTTP request (method, path, status, duration) and an
+    `X-Request-ID` response header that ties a user's report to that line.
+
+    Plain ASGI rather than BaseHTTPMiddleware so the request still runs in
+    its own context: live_context/model_context rely on that isolation.
+    Logs the path only, never the query string, headers or body."""
+
+    def __init__(self, app_) -> None:
+        self.app = app_
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        supplied = dict(scope.get("headers") or []).get(b"x-request-id", b"").decode("latin-1")
+        rid = supplied if _REQUEST_ID_OK.match(supplied) else uuid.uuid4().hex[:16]
+        token = set_request_id(rid)
+        started = time.monotonic()
+        status = 500
+
+        async def send_with_id(message) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                message = {**message, "headers": [*message.get("headers", []),
+                                                  (b"x-request-id", rid.encode("latin-1"))]}
+            await send(message)
+
+        started_response = False
+
+        async def tracked_send(message) -> None:
+            nonlocal started_response
+            started_response = started_response or message["type"] == "http.response.start"
+            await send_with_id(message)
+
+        try:
+            await self.app(scope, receive, tracked_send)
+        except Exception as exc:  # noqa: BLE001
+            # An unexpected failure used to answer with a bare text body, which
+            # the frontend's `res.json()` could not read, and left no trace of
+            # what broke. Same 500 status; the body is now JSON in the `detail`
+            # shape every other error here uses, and the traceback goes to the
+            # log, never to the caller.
+            _log.error("unhandled error", exc_info=exc,
+                       extra=fields(path=scope.get("path"), error_type=type(exc).__name__))
+            if started_response:
+                raise
+            await JSONResponse(status_code=500, content={
+                "detail": "internal server error", "request_id": rid})(scope, receive, tracked_send)
+        finally:
+            # Job polling arrives every 1.5s per open question: keep it out of
+            # the INFO stream unless it fails.
+            quiet = status == 200 and str(scope.get("path", "")).startswith("/jobs/")
+            _log.log(40 if status >= 500 else 30 if status == 429 else 10 if quiet else 20, "request",
+                     extra=fields(method=scope.get("method"), path=scope.get("path"),
+                                  status=status,
+                                  duration_ms=round((time.monotonic() - started) * 1000, 1)))
+            reset_request_id(token)
+
+
+# Added last so it wraps CORS too: preflights and rejected origins are logged as well.
+app.add_middleware(RequestLogMiddleware)
+
+
 # Rate limiting (IP-keyed — the shared API key below doesn't distinguish callers).
 limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
@@ -103,7 +182,10 @@ _API_KEY = os.getenv("KAIROS_API_KEY")
 
 
 def require_api_key(x_api_key: str | None = Header(None)) -> None:
-    if _API_KEY and x_api_key != _API_KEY:
+    # compare_digest: constant time, so response timing cannot be used to
+    # guess the key one character at a time. Same accept/reject outcome.
+    if _API_KEY and not hmac.compare_digest((x_api_key or "").encode("utf-8"),
+                                            _API_KEY.encode("utf-8")):
         raise HTTPException(status_code=401, detail="invalid or missing API key")
 
 
@@ -187,6 +269,39 @@ def health() -> dict[str, Any]:
     llm = get_llm()
     return {"status": "ok", "llm_available": bool(getattr(llm, "available", False)),
             "model": getattr(llm, "model", None)}
+
+
+@app.get("/health/details")
+def health_details(_auth: None = Depends(require_api_key)) -> dict[str, Any]:
+    """Operational diagnostics for whoever runs the service: is storage
+    there and writable, how many jobs are held, how big the live-data cache
+    is. Reads only; never syncs, fetches or calls the model. Behind the API
+    key because it describes the deployment. /health is unchanged."""
+    from .core import live_cache
+    from .core.config import CFG
+    out_dir = CFG.out_dir
+    twin_files = news_store = None
+    try:
+        twin_files = sum(1 for _ in (out_dir / "twin").glob("twin_*.json"))
+        news_store = (out_dir / "news" / "articles.jsonl").exists()
+    except OSError:
+        pass
+    llm = get_llm()
+    return {
+        "status": "ok",
+        "uptime_s": round(time.time() - _STARTED_AT, 1),
+        "python": sys.version.split()[0],
+        "llm": {"available": bool(getattr(llm, "available", False)),
+                "model": getattr(llm, "model", None), "cloud_only": CFG.cloud_only},
+        "storage": {"out_dir_exists": out_dir.exists(),
+                    "out_dir_writable": os.access(out_dir, os.W_OK),
+                    "data_dir_exists": CFG.data_dir.exists(),
+                    "twin_files": twin_files, "news_store_present": news_store},
+        "jobs": jobs.stats(),
+        "live_cache_entries": live_cache.size(),
+        "auth_required": bool(_API_KEY),
+        "rate_limits": {"ask": _RATE_LIMIT, "jobs": _JOBS_RATE_LIMIT, "twin": _TWIN_RATE_LIMIT},
+    }
 
 
 @app.get("/sectors")
@@ -310,12 +425,16 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
                          "checks (verdict, RCA, numbers, text). The structured analysis above is "
                          "unaffected.")
         except Exception:  # noqa: BLE001
-            pass
+            # Still non-fatal (the structured answer is returned as before),
+            # but no longer invisible.
+            _log.warning("narrative explanation failed", exc_info=True,
+                         extra=fields(skill_id=result.get("skill_id")))
     elif req.explain and result.get("skill_id") in _NO_EXPLAIN_SKILLS:
         try:
             text = translate_deterministic_text(question, text)
         except Exception:  # noqa: BLE001
-            pass
+            _log.warning("answer translation failed", exc_info=True,
+                         extra=fields(skill_id=result.get("skill_id")))
     text, leaked = strip_chart_residue(text)     # defence in depth: axis ticks never belong in text
     routed = result.get("rationale") or result.get("skill_id", "")
     # Several skills resolve the ACTUAL sector to analyze from the question

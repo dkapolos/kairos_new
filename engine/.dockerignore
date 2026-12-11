@@ -1,0 +1,16 @@
+# Keeps local secrets and clutter out of the build context. The Dockerfile only
+# copies pyproject.toml, kairos/ and outputs/, so nothing the image needs is listed here.
+.git
+.env
+.env.*
+**/.env
+**/.env.*
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.venv
+venv
+tests
+docs
+frontend
+node_modules
