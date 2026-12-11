@@ -34,7 +34,7 @@
       "source": "Optional shared X-API-Key and rate limits in kairos/api.py",
       "outcome": "preserve",
       "status": "partially_verified",
-      "next_action": "Actual engine requires API key for analysis, verified 401 through preview. Await app-access choice before using a shared server credential; never bypass source access rules"
+      "next_action": "Owner permits everyone with app access; server-only engine key injection implemented and tests passed. Actual engine still returns 401 for securely saved key; supply matching running-service key"
     },
     {
       "capability": "uploaded file bytes",
@@ -83,7 +83,7 @@
       "source": "Optional provider and engine API keys",
       "outcome": "preserve",
       "status": "pending",
-      "next_action": "Existing engine KAIROS_API_KEY needed through secure configuration after app-access choice. Source provider keys remain on engine host; Cloud publishing shared secret still needed"
+      "next_action": "KAIROS_API_KEY securely saved but rejected by running engine with 401; replace with matching Cloud Run service key. Cloud publishing shared secret still needed"
     },
     {
       "capability": "cutover",
@@ -97,7 +97,7 @@
       "source": "UI navigation, analysis, sync, simulation, calibration",
       "outcome": "migrate",
       "status": "partially_verified",
-      "next_action": "Six regression tests passed. Preview shows two real Gemini models. Actual analysis request tested and rejected with 401; successful analysis needs API key and intended access boundary. Data/Cloud publishing verification remains pending"
+      "next_action": "Eight tests passed including app-access credential isolation and cross-site rejection. Real chat tested after secure key entry but engine still returns 401; successful scientific flow blocked by matching key, storage cutover by exports/engine bridge"
     }
   ]
 }

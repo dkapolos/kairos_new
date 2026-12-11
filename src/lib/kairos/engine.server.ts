@@ -59,10 +59,14 @@ export async function proxyEngine(request: Request, path: string): Promise<Respo
     if (origin !== url.origin) return Response.json({ detail: "Cross-site engine requests are not allowed." }, { status: 403 });
     if (Number(request.headers.get("content-length") ?? 0) > 1000000) return Response.json({ detail: "Request is too large." }, { status: 413 });
   }
-  // Forward only a caller-supplied engine key; never silently lend a privileged key to a visitor.
+  // The owner explicitly permits everyone with app access to use analysis.
+  // Keep the shared engine credential server-side; never return it to clients.
   const headers = new Headers({ "Content-Type": "application/json", "ngrok-skip-browser-warning": "1" });
-  const callerKey = request.headers.get("X-API-Key");
-  if (callerKey) headers.set("X-API-Key", callerKey);
+  const engineKey = process.env['KAIROS_API_KEY'];
+  if (engineKey) headers.set("X-API-Key", engineKey);
+  if (!engineKey && (request.method !== "GET" || path.startsWith("jobs/"))) {
+    return Response.json({ detail: "Kairos analysis is waiting for the app owner to connect the engine key securely." }, { status: 503 });
+  }
   try {
     const target = new URL(`${base.href.replace(/\/$/, "")}/${path}${url.search}`);
     const body = request.method === "GET" ? undefined : await request.text();

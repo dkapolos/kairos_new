@@ -34,4 +34,5 @@ use the editor.
 - Keep migrated interface styling and palette in the global semantic design system, so both source screens retain their shared theme.
 - Preserve the Python scientific engine under `engine/` as externally hosted source; Workers cannot execute Python, PyTorch, or local Ollama processes.
 - Route first-party engine requests through a fixed server-side upstream URL, never a browser-provided host, so private API keys stay server-side and SSR remains safe.
+- Inject engine credentials only inside the server proxy from encrypted project secrets and ignore browser-supplied keys, so the application can authorize use without disclosing credentials.
 - Only accept Cloud persistence writes from the verified engine ingestion callback; snapshot reads keep the original public economic-data boundary.
