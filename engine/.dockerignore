@@ -1,5 +1,6 @@
 # Keeps local secrets and clutter out of the build context. The Dockerfile only
-# copies pyproject.toml, kairos/ and outputs/, so nothing the image needs is listed here.
+# copies pyproject.toml and kairos/, so nothing the image needs is listed here.
+# outputs/ is runtime state and is never part of the image.
 .git
 .env
 .env.*
@@ -14,3 +15,7 @@ tests
 docs
 frontend
 node_modules
+outputs
+**/outputs
+egg-info
+*.egg-info
