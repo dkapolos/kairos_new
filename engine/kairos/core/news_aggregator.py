@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import CFG
+from . import persist
 
 # ----------------------------- sources -----------------------------
 # ECB is the only institution whose own press RSS answered a plain,
@@ -426,6 +427,7 @@ def _append_records(records: list[dict]) -> None:
     with _STORE_LOCK, _store_path().open("a", encoding="utf-8") as f:
         for r in records:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    persist.sync_file(_store_path())
 
 
 def _prune(max_age_days: int = 180) -> None:
@@ -446,6 +448,7 @@ def _prune(max_age_days: int = 180) -> None:
         # stored article, and a concurrent reader could see half a file.
         _atomic_write_text(
             _store_path(), "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in kept))
+        persist.sync_file(_store_path(), mode="replace")
 
 
 # ----------------------------- refresh (the batch job) -----------------------------
@@ -560,6 +563,7 @@ def refresh(sectors: list[str] | None = None, per_query_limit: int = 12,
         "llm_available": bool(llm.available),
     }
     _atomic_write_text(_state_path(), json.dumps(state, indent=2))
+    persist.sync_file(_state_path())
     return state
 
 

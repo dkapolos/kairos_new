@@ -55,8 +55,11 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 import uuid
+from collections import deque
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pandas as pd
@@ -82,9 +85,19 @@ from .data.loader import NACE_SECTORS
 _log = get_logger("api")
 _STARTED_AT = time.time()
 
+
+@asynccontextmanager
+async def _lifespan(_app):
+    """Restore durable Twin/news state onto local disk before serving. With
+    KAIROS_STATE_BUCKET unset this does nothing (local runs, tests)."""
+    from .core import assets, persist
+    assets.restore()
+    persist.restore()
+    yield
+
 app = FastAPI(title="KAIROS API",
               description="Agentic AI framework for EU strategic foresight",
-              version="1.0.0")
+              version="1.0.0", lifespan=_lifespan)
 
 # Allow a separately hosted frontend (Lovable preview, your domain) to call this.
 app.add_middleware(
@@ -166,8 +179,37 @@ class RequestLogMiddleware:
 app.add_middleware(RequestLogMiddleware)
 
 
-# Rate limiting (IP-keyed — the shared API key below doesn't distinguish callers).
-limiter = Limiter(key_func=get_remote_address)
+# Rate limiting is per caller. Callers arrive through the Lovable proxy, which
+# signs a pseudonymous per-visitor id (X-Kairos-Caller + timestamp + HMAC with
+# KAIROS_PROXY_SIGNING_KEY). A valid signature is honoured; anything else —
+# a missing, stale or forged header — falls back to the connecting address,
+# never to an unauthenticated X-Forwarded-For value. A global ceiling on the
+# expensive routes (below) bounds total load whatever the callers claim.
+_PROXY_SIGNING_KEY = os.getenv("KAIROS_PROXY_SIGNING_KEY", "")
+_CALLER_MAX_SKEW_S = 300
+_CALLER_ID_OK = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _signed_caller(request: Request) -> str | None:
+    if not _PROXY_SIGNING_KEY:
+        return None
+    cid = request.headers.get("x-kairos-caller", "")
+    ts = request.headers.get("x-kairos-caller-ts", "")
+    sig = request.headers.get("x-kairos-caller-sig", "")
+    if not (_CALLER_ID_OK.match(cid) and ts.isdigit() and sig):
+        return None
+    if abs(time.time() - int(ts)) > _CALLER_MAX_SKEW_S:
+        return None
+    expected = hmac.new(_PROXY_SIGNING_KEY.encode(), f"{cid}.{ts}".encode(), "sha256").hexdigest()
+    return cid if hmac.compare_digest(expected, sig) else None
+
+
+def _rate_limit_key(request: Request) -> str:
+    cid = _signed_caller(request)
+    return f"caller:{cid}" if cid else f"addr:{get_remote_address(request)}"
+
+
+limiter = Limiter(key_func=_rate_limit_key)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 _RATE_LIMIT = os.getenv("KAIROS_RATE_LIMIT", "20/minute")
@@ -176,17 +218,44 @@ _JOBS_RATE_LIMIT = os.getenv("KAIROS_JOBS_RATE_LIMIT", "120/minute")
 # is the same order of cost as one /ask, so it shares that budget's spirit.
 _TWIN_RATE_LIMIT = os.getenv("KAIROS_TWIN_RATE_LIMIT", "60/minute")
 
+# Global safety ceiling across all callers on the expensive routes, independent
+# of identity (so rotating caller ids cannot bypass it). Per-instance counter.
+_GLOBAL_LIMIT_PER_MIN = int(os.getenv("KAIROS_GLOBAL_RATE_LIMIT_PER_MIN", "120"))
+_global_hits: deque[float] = deque()
+_global_lock = threading.Lock()
+
+
+def global_guard() -> None:
+    now = time.monotonic()
+    with _global_lock:
+        while _global_hits and now - _global_hits[0] > 60:
+            _global_hits.popleft()
+        if len(_global_hits) >= _GLOBAL_LIMIT_PER_MIN:
+            raise HTTPException(status_code=429, detail="the service is at capacity; try again shortly",
+                                headers={"Retry-After": "30"})
+        _global_hits.append(now)
+
+
 # Single shared API key. Unset (default) -> auth is a no-op, matching local/dev
 # use and kairos/core/llm.py's "LangSmith only activates if configured" convention.
 _API_KEY = os.getenv("KAIROS_API_KEY")
 
 
+# During a key rotation the previous key is accepted alongside the current one
+# (KAIROS_API_KEY_PREVIOUS). Unset it as soon as every client has the new key.
+_API_KEY_PREVIOUS = os.getenv("KAIROS_API_KEY_PREVIOUS")
+
+
 def require_api_key(x_api_key: str | None = Header(None)) -> None:
     # compare_digest: constant time, so response timing cannot be used to
     # guess the key one character at a time. Same accept/reject outcome.
-    if _API_KEY and not hmac.compare_digest((x_api_key or "").encode("utf-8"),
-                                            _API_KEY.encode("utf-8")):
-        raise HTTPException(status_code=401, detail="invalid or missing API key")
+    if _API_KEY:
+        supplied = (x_api_key or "").encode("utf-8")
+        ok = hmac.compare_digest(supplied, _API_KEY.encode("utf-8"))
+        if _API_KEY_PREVIOUS:
+            ok = hmac.compare_digest(supplied, _API_KEY_PREVIOUS.encode("utf-8")) or ok
+        if not ok:
+            raise HTTPException(status_code=401, detail="invalid or missing API key")
 
 
 class AskRequest(BaseModel):
@@ -264,6 +333,50 @@ def _chart_to_json(chart: Any) -> dict[str, Any] | None:
         return None
 
 
+_RUN_APP_HOST = re.compile(r"^[a-z0-9.-]+\.run\.app$")
+
+
+def _service_base_url(request: Request) -> str:
+    """The https URL this request reached, used as the target and OIDC
+    audience of queued tasks, so a tagged candidate revision runs its own jobs.
+    Only *.run.app hosts are accepted; anything else uses the configured URL."""
+    host = (request.headers.get("host") or "").split(":")[0].lower()
+    if _RUN_APP_HOST.match(host):
+        return f"https://{host}"
+    return os.getenv("KAIROS_SERVICE_URL", "").rstrip("/")
+
+
+def _create_job_or_429(kind: str, payload: dict[str, Any], request: Request) -> str:
+    from .core.jobs_durable import QueueFull
+    try:
+        return jobs.create_job(kind, payload, base_url=_service_base_url(request))
+    except QueueFull as e:
+        raise HTTPException(status_code=429, detail=str(e) + "; try again shortly",
+                            headers={"Retry-After": "60"}) from e
+
+
+def _verify_google_oidc(token: str, audience: str) -> dict[str, Any]:
+    from google.auth.transport import requests as g_requests
+    from google.oauth2 import id_token
+    return id_token.verify_oauth2_token(token, g_requests.Request(), audience=audience)
+
+
+def require_invoker(request: Request, authorization: str | None = Header(None)) -> None:
+    """Authenticate Cloud Tasks / Cloud Scheduler: a Google-signed OIDC token,
+    minted for this service's own URL, by the dedicated invoker service
+    account. No shared secret is involved; API keys do not work here."""
+    sa = os.getenv("KAIROS_INVOKER_SA", "")
+    scheme, _, token = (authorization or "").partition(" ")
+    if not sa or scheme.lower() != "bearer" or not token:
+        raise HTTPException(status_code=401, detail="invoker credentials required")
+    try:
+        claims = _verify_google_oidc(token, _service_base_url(request))
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=401, detail="invalid invoker token") from None
+    if claims.get("email") != sa or not claims.get("email_verified"):
+        raise HTTPException(status_code=403, detail="caller is not the invoker service account")
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     llm = get_llm()
@@ -277,7 +390,7 @@ def health_details(_auth: None = Depends(require_api_key)) -> dict[str, Any]:
     there and writable, how many jobs are held, how big the live-data cache
     is. Reads only; never syncs, fetches or calls the model. Behind the API
     key because it describes the deployment. /health is unchanged."""
-    from .core import live_cache
+    from .core import assets, live_cache, persist
     from .core.config import CFG
     out_dir = CFG.out_dir
     twin_files = news_store = None
@@ -297,6 +410,8 @@ def health_details(_auth: None = Depends(require_api_key)) -> dict[str, Any]:
                     "out_dir_writable": os.access(out_dir, os.W_OK),
                     "data_dir_exists": CFG.data_dir.exists(),
                     "twin_files": twin_files, "news_store_present": news_store},
+        "persistence": persist.status(),
+        "assets": assets.status(),
         "jobs": jobs.stats(),
         "live_cache_entries": live_cache.size(),
         "auth_required": bool(_API_KEY),
@@ -568,7 +683,7 @@ def twin_state(request: Request, sector: str = "M",
 @app.post("/twin/sync")
 @limiter.limit(_TWIN_RATE_LIMIT)
 def twin_sync(request: Request, req: TwinSyncRequest,
-              _auth: None = Depends(require_api_key)) -> dict[str, Any]:
+              _auth: None = Depends(require_api_key), _g: None = Depends(global_guard)) -> dict[str, Any]:
     """Bring the twin up to date and persist the vintage.
 
     With live=true this makes the same ~13 external fetches the nowcast does,
@@ -733,14 +848,13 @@ def news_status() -> dict[str, Any]:
 @app.post("/news/refresh", status_code=202)
 @limiter.limit(_TWIN_RATE_LIMIT)
 def news_refresh(request: Request, req: NewsRefreshRequest,
-                 _auth: None = Depends(require_api_key)) -> dict[str, Any]:
+                 _auth: None = Depends(require_api_key), _g: None = Depends(global_guard)) -> dict[str, Any]:
     """Kick off a batch news refresh in the background — real RSS/GDELT
     fetches plus one LLM extraction call per new article, so this can take
     tens of seconds to a few minutes. Poll GET /jobs/{job_id} or just read
     GET /news/status once it settles."""
-    from .core.news_aggregator import refresh
-    job_id = jobs.create_job()
-    jobs.submit(job_id, lambda: refresh(sectors=req.sectors))
+    job_id = _create_job_or_429("news_refresh", {"sectors": req.sectors}, request)
+    jobs.submit(job_id)
     return {"job_id": job_id}
 
 
@@ -754,7 +868,7 @@ class NewsFetchRequest(BaseModel):
 @app.post("/news/fetch")
 @limiter.limit(_TWIN_RATE_LIMIT)
 def news_fetch(request: Request, req: NewsFetchRequest,
-               _auth: None = Depends(require_api_key)) -> dict[str, Any]:
+               _auth: None = Depends(require_api_key), _g: None = Depends(global_guard)) -> dict[str, Any]:
     """On-demand, synchronous news fetch scoped to one sector/country/query —
     unlike /news/refresh (a full batch sweep run as a background job), this is
     ONE Google News RSS call plus LLM extraction of just the new articles, so
@@ -773,7 +887,7 @@ def news_fetch(request: Request, req: NewsFetchRequest,
 
 @app.post("/ask")
 @limiter.limit(_RATE_LIMIT)
-def ask(request: Request, req: AskRequest, _auth: None = Depends(require_api_key)) -> dict[str, Any]:
+def ask(request: Request, req: AskRequest, _auth: None = Depends(require_api_key), _g: None = Depends(global_guard)) -> dict[str, Any]:
     _validate_sector(req)
     _validate_model(req)
     _validate_home_country(req)
@@ -782,21 +896,15 @@ def ask(request: Request, req: AskRequest, _auth: None = Depends(require_api_key
 
 @app.post("/ask/async", status_code=202)
 @limiter.limit(_RATE_LIMIT)
-def ask_async(request: Request, req: AskRequest, _auth: None = Depends(require_api_key)) -> dict[str, Any]:
+def ask_async(request: Request, req: AskRequest, _auth: None = Depends(require_api_key), _g: None = Depends(global_guard)) -> dict[str, Any]:
     """Kick off a question in the background and return a job id to poll via
     GET /jobs/{job_id} — use this instead of /ask for anything that might be
     slow (e.g. the 'showcase' skill can take 25+ minutes)."""
     _validate_sector(req)  # fail fast, before creating a job for input that can never succeed
     _validate_model(req)
     _validate_home_country(req)
-    job_id = jobs.create_job()
-
-    def _task() -> dict[str, Any]:
-        def on_progress(step: int, total: int, name: str) -> None:
-            jobs.update_progress(job_id, step, total, name)
-        return _run_ask(req, on_progress=on_progress)
-
-    jobs.submit(job_id, _task)
+    job_id = _create_job_or_429("ask", req.model_dump(), request)
+    jobs.submit(job_id)
     return {"job_id": job_id}
 
 
@@ -807,3 +915,75 @@ def job_status(request: Request, job_id: str, _auth: None = Depends(require_api_
     if job is None:
         raise HTTPException(status_code=404, detail="unknown or expired job id")
     return job
+
+
+# ---------------------------------------------------------------- job handlers
+def _ask_handler(payload: dict[str, Any], on_progress) -> dict[str, Any]:
+    return _run_ask(AskRequest(**payload), on_progress=on_progress)
+
+
+def _news_refresh_handler(payload: dict[str, Any], on_progress) -> dict[str, Any]:
+    from .core.news_aggregator import refresh
+    return refresh(sectors=payload.get("sectors"))
+
+
+def _twin_sync_handler(payload: dict[str, Any], on_progress) -> dict[str, Any]:
+    from .core import twin as TW
+    sectors = payload.get("sectors") or [s for s in os.getenv("KAIROS_SYNC_SECTORS", "M").split(",") if s]
+    live = bool(payload.get("live", True))
+    set_live(live)
+    done = []
+    for i, sec in enumerate(sectors, 1):
+        _validate_sector_code(sec)
+        # watch_once() is the documented single tick for an external scheduler:
+        # it syncs one vintage and records any country newly entering alert.
+        res = TW.watch_once(sec, payload.get("quarter"), live=live)
+        t = res["twin"]
+        done.append({"sector": sec, "quarter": t.quarter, "snapshot_id": t.snapshot_id,
+                     "changed": res["changed"], "alert": bool(res["alert_event"])})
+        on_progress(i, len(sectors), sec)
+    return {"synced": done}
+
+
+jobs.register("ask", _ask_handler)
+jobs.register("news_refresh", _news_refresh_handler)
+jobs.register("twin_sync", _twin_sync_handler)
+
+
+# ------------------------------------------- internal (Cloud Tasks / Scheduler)
+@app.post("/internal/jobs/{job_id}/run", include_in_schema=False)
+def internal_run_job(job_id: str, _auth: None = Depends(require_invoker)):
+    from .core import jobs_durable
+    status, body = jobs_durable.run(job_id, jobs._HANDLERS)
+    return JSONResponse(status_code=status, content=body)
+
+
+@app.post("/internal/jobs/sweep", include_in_schema=False)
+def internal_sweep_jobs(_auth: None = Depends(require_invoker)) -> dict[str, Any]:
+    from .core import jobs_durable
+    return jobs_durable.sweep() if jobs_durable.enabled() else {"checked": 0, "requeued_or_failed": 0}
+
+
+class ScheduledRequest(BaseModel):
+    sectors: list[str] | None = None
+    live: bool = True
+
+
+def _schedule(kind: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    job_id = _create_job_or_429(kind, payload, request)
+    jobs.submit(job_id)
+    return {"job_id": job_id, "kind": kind}
+
+
+@app.post("/internal/schedule/twin-sync", status_code=202, include_in_schema=False)
+def internal_schedule_twin_sync(request: Request, req: ScheduledRequest | None = None,
+                                _auth: None = Depends(require_invoker)) -> dict[str, Any]:
+    req = req or ScheduledRequest()
+    return _schedule("twin_sync", {"sectors": req.sectors, "live": req.live}, request)
+
+
+@app.post("/internal/schedule/news-refresh", status_code=202, include_in_schema=False)
+def internal_schedule_news_refresh(request: Request, req: ScheduledRequest | None = None,
+                                   _auth: None = Depends(require_invoker)) -> dict[str, Any]:
+    req = req or ScheduledRequest()
+    return _schedule("news_refresh", {"sectors": req.sectors}, request)
