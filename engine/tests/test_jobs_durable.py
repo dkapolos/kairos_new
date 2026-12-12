@@ -438,3 +438,72 @@ def test_http_async_survives_a_dispatch_failure(client, env):
     jd.set_queue(FailingQueue(1))
     r = client.post("/ask/async", json={"question": "hello"})
     assert r.status_code == 202 and r.json()["job_id"]
+
+
+# ------------------------------------- sweeper vs a reservation still being created
+def test_sweep_does_not_release_a_reservation_that_create_is_still_recording(env, monkeypatch):
+    """create() reserves the slot, then writes the job record, then dispatches.
+    A sweep in that window sees a slot without a record; it must leave it alone."""
+    store, q = env
+    monkeypatch.setenv("KAIROS_JOBS_MAX_ACTIVE", "1")
+    in_window, release = threading.Event(), threading.Event()
+    real_write = jd._write
+
+    def slow_write(job_id, rec, gen):
+        in_window.set()
+        assert release.wait(5)
+        return real_write(job_id, rec, gen)
+    monkeypatch.setattr(jd, "_write", slow_write)
+    out = {}
+    t = threading.Thread(target=lambda: out.update(jid=jd.create("t", {}, "https://svc.run.app")))
+    t.start()
+    assert in_window.wait(5)
+    assert jd._active_count() == 1                         # slot reserved, record not yet written
+    assert jd.sweep("https://svc.run.app")["checked"] == 1
+    assert jd._active_count() == 1                         # sweep left the reservation alone
+    with pytest.raises(jd.QueueFull):                      # and nobody could steal the capacity
+        jd._reserve_slot("intruder", 1)
+    release.set(); t.join(5)
+    assert jd._active_count() == 1 and jd.get(out["jid"])["status"] == "pending"
+    assert q.tasks and q.tasks[0][0] == out["jid"]
+
+
+def test_sweep_reclaims_a_reservation_orphaned_by_a_crashed_create(env, monkeypatch):
+    store, q = env
+    slot = jd._reserve_slot("ghost-job", 3)                # reserved, then the process died: no record
+    assert jd.sweep()["checked"] == 1 and jd._active_count() == 1       # still within the grace period
+    monkeypatch.setattr(jd, "_now", lambda: time.time() + jd.RESERVATION_GRACE_S + 5)
+    jd.sweep()
+    assert jd._active_count() == 0 and slot not in store.objects
+
+
+def test_sweep_never_releases_a_slot_that_changed_hands(env, monkeypatch):
+    store, _ = env
+    slot = jd._reserve_slot("old-job", 1)
+    monkeypatch.setattr(jd, "_now", lambda: time.time() + jd.RESERVATION_GRACE_S + 5)
+    real_get = store.get
+
+    def racing_get(key):
+        data, gen = real_get(key)
+        if key == slot:                                    # between inspection and delete, the slot is reused
+            store.delete(slot)
+            store.put(slot, jd._slot_payload("new-job"), if_generation_match=0)
+        return data, gen
+    store.get = racing_get
+    jd.sweep()
+    store.get = real_get
+    assert jd._slot_info(store.get(slot)[0])[0] == "new-job"           # the newer reservation survived
+
+
+def test_create_refuses_to_run_a_job_whose_slot_was_reclaimed(env, monkeypatch):
+    store, q = env
+    real_write = jd._write
+
+    def write_then_lose_slot(job_id, rec, gen):
+        r = real_write(job_id, rec, gen)
+        store.delete(rec["slot"])                          # a sweep after the grace period reclaimed it
+        return r
+    monkeypatch.setattr(jd, "_write", write_then_lose_slot)
+    with pytest.raises(jd.QueueFull):
+        _make()
+    assert q.tasks == [] and not [k for k in store.objects if k.startswith("jobs/")]

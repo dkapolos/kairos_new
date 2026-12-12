@@ -53,6 +53,7 @@ _PREFIX = "jobs/"
 _ACTIVE = "jobs-active/"
 _SLOT = "slot-"
 MAX_DISPATCH_FAILURES = 5
+RESERVATION_GRACE_S = 120         # an unrecorded reservation is orphaned only after this long
 TERMINAL = ("done", "error")
 
 
@@ -144,6 +145,21 @@ def _active_count() -> int:
     return sum(1 for _ in _store().keys(_ACTIVE))
 
 
+def _slot_payload(job_id: str) -> bytes:
+    return json.dumps({"job_id": job_id, "reserved_at": _now()}).encode()
+
+
+def _slot_info(data: bytes | None) -> tuple[str | None, float]:
+    """(job_id, reserved_at) of a slot object; tolerates the plain-id format."""
+    if not data:
+        return None, 0.0
+    try:
+        d = json.loads(data)
+        return d["job_id"], float(d.get("reserved_at", 0))
+    except Exception:  # noqa: BLE001
+        return data.decode(errors="replace"), 0.0
+
+
 def _reserve_slot(job_id: str, max_active: int) -> str:
     """Atomically claim one of ``max_active`` shared slots.
 
@@ -162,7 +178,7 @@ def _reserve_slot(job_id: str, max_active: int) -> str:
         if key in taken:
             continue
         try:
-            store.put(key, job_id.encode(), if_generation_match=0)
+            store.put(key, _slot_payload(job_id), if_generation_match=0)
             return key
         except persist.PreconditionFailed:
             continue            # another request took this slot first
@@ -173,7 +189,7 @@ def _release_key(key: str, job_id: str) -> None:
     """Free a slot, but only if it still belongs to this job (idempotent)."""
     store = _store()
     data, gen = store.get(key)
-    if data is None or data.decode() != job_id:
+    if data is None or _slot_info(data)[0] != job_id:
         return
     try:
         store.delete(key, if_generation_match=gen)
@@ -205,6 +221,12 @@ def create(kind: str, payload: dict, base_url: str) -> str:
     except Exception:
         _release_key(slot, job_id)
         raise
+    # Between reserving and recording, a sweep may (after RESERVATION_GRACE_S)
+    # have treated the slot as orphaned. Never run a job that no longer holds one.
+    data, _ = _store().get(slot)
+    if _slot_info(data)[0] != job_id:
+        _store().delete(f"{_PREFIX}{job_id}.json")
+        raise QueueFull("the job queue is busy; please retry")
     _dispatch(job_id, rec)
     return job_id
 
@@ -306,27 +328,41 @@ def _fail(job_id: str, rec: dict, gen: int, message: str) -> dict:
 def sweep(base_url: str | None = None) -> dict[str, int]:
     """Re-queue or fail every stalled non-terminal job. Idempotent."""
     out = {"checked": 0, "requeued_or_failed": 0}
-    for key in list(_store().keys(_ACTIVE)):
+    store = _store()
+    for key in list(store.keys(_ACTIVE)):
         name = key[len(_ACTIVE):]
+        gen = 0
+        reserved_at = 0.0
         if name.startswith(_SLOT):
-            data, _ = _store().get(key)
+            data, gen = store.get(key)
             if data is None:
                 continue
-            job_id = data.decode()
+            job_id, reserved_at = _slot_info(data)
         else:
             job_id = name                      # legacy marker
         rec, _ = _read(job_id)
         out["checked"] += 1
-        if rec is None or rec["status"] in TERMINAL:
-            if name.startswith(_SLOT):
-                _release_key(key, job_id)
-            else:
-                _store().delete(key)
+        if rec is None:
+            # No job record yet. create() reserves the slot *before* writing the
+            # record, so this is normally a request that is still in flight:
+            # leave it alone unless the reservation is old enough to be orphaned.
+            if _now() - reserved_at < RESERVATION_GRACE_S:
+                continue
+        elif rec["status"] not in TERMINAL:
+            before = (rec["status"], rec.get("enqueue_seq"))
+            after = _recover_if_stalled(job_id, base_url)
+            if after and (after["status"], after.get("enqueue_seq")) != before:
+                out["requeued_or_failed"] += 1
             continue
-        before = (rec["status"], rec.get("enqueue_seq"))
-        after = _recover_if_stalled(job_id, base_url)
-        if after and (after["status"], after.get("enqueue_seq")) != before:
-            out["requeued_or_failed"] += 1
+        # terminal job, or an orphaned reservation: free the slot, but only if it is
+        # still the same object we inspected (generation check), never a newer one.
+        if name.startswith(_SLOT):
+            try:
+                store.delete(key, if_generation_match=gen)
+            except persist.PreconditionFailed:
+                pass
+        else:
+            store.delete(key)
     return out
 
 
