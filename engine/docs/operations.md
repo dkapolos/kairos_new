@@ -25,12 +25,18 @@ Cloud Tasks and Cloud Scheduler; holds no storage or secret roles).
 
 1. `assets.restore()` copies `data/` and `models/` from the data bucket to local disk, verifying
    each object's MD5. With `KAIROS_REQUIRE_DATA=1` the container **refuses to start** if a required
-   dataset is missing (the loader would otherwise silently fall back to a synthetic panel).
+   dataset is missing (the loader would otherwise silently fall back to a synthetic panel) — also when
+   `KAIROS_DATA_BUCKET` is unset or blank, the bucket is empty or unreachable, or credentials are
+   missing. With a bucket configured, any error reaching it aborts start-up. The reason (file names,
+   exception type, never credentials) is logged and the container exits, so Cloud Run never routes
+   traffic to it.
 2. `persist.restore()` copies Twin/news state from the state bucket (existing local files win).
 3. Writes are write-through: every Twin vintage, history/alert line, news append and news state
    file is uploaded **before the request returns**, with a Cloud Storage generation precondition.
-   Concurrent appends from two instances are merged line by line; pruning replaces. A failed
-   upload fails the request loudly — it is never silently dropped.
+   Logs are written with `persist.append_lines` (only the new lines are merged into the newest stored
+   content, retried on conflict) and pruned with `persist.rewrite_lines` (the transform is re-applied
+   to the newest stored content), so another instance's append is never lost and a pruned line is never
+   resurrected; a per-file lock orders the local half. A failed upload fails the request loudly.
 
 Required datasets: `national_accounts_by_sector.xlsx`, `capital_accounts_by_sector.xlsx`,
 `CPI2025_Results.xlsx`, `growth_proj_eci_rankings.csv` (read by `kairos/data/loader.py`,
@@ -65,7 +71,14 @@ a Google OIDC token from `kairos-invoker` (audience = the service URL the job wa
 * Analyses longer than one Cloud Tasks attempt (30 min) are covered by consecutive watch
   attempts (queue allows 12 attempts, about 5 h).
 * Queue limit: `KAIROS_JOBS_MAX_ACTIVE` (default 20) pending+running jobs, then HTTP 429 with
-  `Retry-After: 60`. Cloud Tasks runs at most 4 jobs at once.
+  `Retry-After: 60`. The limit is enforced by **slot objects** (`jobs-active/slot-NNN`, created with
+  `if_generation_match=0`, so exactly one concurrent request gets each slot); there is no count-then-add.
+* A job whose Cloud Tasks dispatch fails is **not** lost and does not return a 500: the job keeps its
+  slot and id (`dispatch_failed`), the caller gets the id, and the next poll or sweep re-dispatches it
+  immediately (task names are deterministic and the lease admits one runner, so a retry cannot run the
+  analysis twice). After 5 failed dispatches it becomes `error` and frees its slot.
+* A worker that loses its lease raises `JobCancelled` from its progress callback, checked on every call;
+  long handlers such as the showcase must let it propagate (they do) and stop at the next stage boundary. Cloud Tasks runs at most 4 jobs at once.
 * Keep `--max-instances 1` while Twin reads are served from instance-local disk.
 * Jobs are retained 7 days (bucket lifecycle rule).
 
