@@ -38,6 +38,7 @@ import uuid
 from typing import Any, Callable
 
 from . import persist
+from .cancel import JobCancelled
 from .obs import fields, get_logger
 
 _log = get_logger("jobs.durable")
@@ -50,6 +51,8 @@ PROGRESS_MIN_INTERVAL = 1.0
 DEFAULT_MAX_ACTIVE = 20
 _PREFIX = "jobs/"
 _ACTIVE = "jobs-active/"
+_SLOT = "slot-"
+MAX_DISPATCH_FAILURES = 5
 TERMINAL = ("done", "error")
 
 
@@ -57,7 +60,7 @@ class QueueFull(RuntimeError):
     pass
 
 
-class LeaseLost(RuntimeError):
+class LeaseLost(JobCancelled):
     """This worker no longer owns the job; stop working on it."""
 
 
@@ -141,39 +144,106 @@ def _active_count() -> int:
     return sum(1 for _ in _store().keys(_ACTIVE))
 
 
-def _mark_active(job_id: str, on: bool) -> None:
-    key = f"{_ACTIVE}{job_id}"
+def _reserve_slot(job_id: str, max_active: int) -> str:
+    """Atomically claim one of ``max_active`` shared slots.
+
+    Each slot is an object created with ``if_generation_match=0``, which Cloud
+    Storage grants to exactly one writer. Counting active jobs and then adding one
+    (the previous approach) let concurrent requests — threads of one instance or
+    several instances — all see "19 active" and all proceed. Here the limit is the
+    number of slot objects, so it cannot be exceeded whatever the interleaving.
+    """
     store = _store()
-    if on:
+    taken = set(store.keys(_ACTIVE))
+    if len(taken) >= max_active:
+        raise QueueFull(f"{max_active} analyses are already queued or running")
+    for i in range(max_active):
+        key = f"{_ACTIVE}{_SLOT}{i:03d}"
+        if key in taken:
+            continue
         try:
-            store.put(key, b"1", if_generation_match=0)
+            store.put(key, job_id.encode(), if_generation_match=0)
+            return key
         except persist.PreconditionFailed:
-            pass
-    else:
-        delete = getattr(store, "delete", None)
-        if delete:
-            delete(key)
+            continue            # another request took this slot first
+    raise QueueFull(f"{max_active} analyses are already queued or running")
+
+
+def _release_key(key: str, job_id: str) -> None:
+    """Free a slot, but only if it still belongs to this job (idempotent)."""
+    store = _store()
+    data, gen = store.get(key)
+    if data is None or data.decode() != job_id:
+        return
+    try:
+        store.delete(key, if_generation_match=gen)
+    except persist.PreconditionFailed:
+        pass
+
+
+def _release(job_id: str, rec: dict | None = None) -> None:
+    if rec is None:
+        rec, _ = _read(job_id)
+    if rec and rec.get("slot"):
+        _release_key(rec["slot"], job_id)
+    legacy = f"{_ACTIVE}{job_id}"           # markers written before slots existed
+    if legacy in set(_store().keys(legacy)):
+        _store().delete(legacy)
 
 
 # ---------------------------------------------------------------- public API
 def create(kind: str, payload: dict, base_url: str) -> str:
     max_active = int(os.getenv("KAIROS_JOBS_MAX_ACTIVE", DEFAULT_MAX_ACTIVE))
-    if _active_count() >= max_active:
-        raise QueueFull(f"{max_active} analyses are already queued or running")
     job_id = uuid.uuid4().hex
+    slot = _reserve_slot(job_id, max_active)          # raises QueueFull; atomic
     rec = {"job_id": job_id, "kind": kind, "payload": payload, "base_url": base_url,
            "status": "pending", "progress": None, "result": None, "error": None,
            "created_at": _now(), "attempts": 0, "lease_owner": None, "lease_until": 0,
-           "enqueue_seq": 0}
-    _write(job_id, rec, 0)
-    _mark_active(job_id, True)
-    _enqueue(job_id, rec)
+           "enqueue_seq": 0, "slot": slot, "dispatch_failed": False, "dispatch_failures": 0}
+    try:
+        _write(job_id, rec, 0)
+    except Exception:
+        _release_key(slot, job_id)
+        raise
+    _dispatch(job_id, rec)
     return job_id
 
 
 def _enqueue(job_id: str, rec: dict) -> None:
     seq = rec.get("enqueue_seq", 0)
     _get_queue().enqueue(job_id, rec["base_url"], f"s{seq}")
+
+
+def _dispatch(job_id: str, rec: dict) -> bool:
+    """Hand the job to Cloud Tasks. A failure is recorded on the job, not raised:
+    the job exists and holds its slot, so the caller gets its id and a poll or the
+    sweeper re-dispatches (same job, never a second one). Task names are
+    deterministic and the worker lease admits one runner, so a retry cannot run
+    the analysis twice."""
+    try:
+        _enqueue(job_id, rec)
+        return True
+    except Exception as e:  # noqa: BLE001
+        _log.error("job dispatch failed", extra=fields(job_id=job_id, error_type=type(e).__name__))
+        _note_dispatch_failure(job_id)
+        return False
+
+
+def _note_dispatch_failure(job_id: str) -> None:
+    for _ in range(5):
+        rec, gen = _read(job_id)
+        if rec is None or rec["status"] in TERMINAL:
+            return
+        rec["dispatch_failures"] = rec.get("dispatch_failures", 0) + 1
+        if rec["dispatch_failures"] >= MAX_DISPATCH_FAILURES:
+            _fail(job_id, rec, gen, "the analysis could not be queued; please try again later")
+            return
+        rec["dispatch_failed"] = True
+        try:
+            _write(job_id, rec, gen)
+            return
+        except persist.PreconditionFailed:
+            continue
 
 
 def public_view(rec: dict) -> dict[str, Any]:
@@ -205,17 +275,20 @@ def _recover_if_stalled(job_id: str, base_url: str | None = None) -> dict | None
         return _fail(job_id, rec, gen, f"interrupted {rec['attempts']} times; giving up")
     # No live lease. Give a freshly created job a short grace period before
     # re-queueing, since its first task may still be waiting for dispatch.
-    if _now() - rec.get("updated_at", rec["created_at"]) < LEASE_SECONDS * 2:
+    # A job whose dispatch already failed has no task at all: no grace needed.
+    if (not rec.get("dispatch_failed")
+            and _now() - rec.get("updated_at", rec["created_at"]) < LEASE_SECONDS * 2):
         return rec
     rec["enqueue_seq"] = rec.get("enqueue_seq", 0) + 1
+    rec["dispatch_failed"] = False
     if base_url:
         rec["base_url"] = base_url
     try:
         gen = _write(job_id, rec, gen)
     except persist.PreconditionFailed:
-        return _read(job_id)[0]
+        return _read(job_id)[0]        # someone else re-queued first: exactly one task per bump
     _log.warning("job re-queued after stall", extra=fields(job_id=job_id, seq=rec["enqueue_seq"]))
-    _enqueue(job_id, rec)
+    _dispatch(job_id, rec)
     return rec
 
 
@@ -225,7 +298,7 @@ def _fail(job_id: str, rec: dict, gen: int, message: str) -> dict:
         _write(job_id, rec, gen)
     except persist.PreconditionFailed:
         return _read(job_id)[0] or rec
-    _mark_active(job_id, False)
+    _release(job_id, rec)
     _log.error("job failed", extra=fields(job_id=job_id, error=message[:200]))
     return rec
 
@@ -234,11 +307,21 @@ def sweep(base_url: str | None = None) -> dict[str, int]:
     """Re-queue or fail every stalled non-terminal job. Idempotent."""
     out = {"checked": 0, "requeued_or_failed": 0}
     for key in list(_store().keys(_ACTIVE)):
-        job_id = key[len(_ACTIVE):]
+        name = key[len(_ACTIVE):]
+        if name.startswith(_SLOT):
+            data, _ = _store().get(key)
+            if data is None:
+                continue
+            job_id = data.decode()
+        else:
+            job_id = name                      # legacy marker
         rec, _ = _read(job_id)
         out["checked"] += 1
         if rec is None or rec["status"] in TERMINAL:
-            _mark_active(job_id, False)
+            if name.startswith(_SLOT):
+                _release_key(key, job_id)
+            else:
+                _store().delete(key)
             continue
         before = (rec["status"], rec.get("enqueue_seq"))
         after = _recover_if_stalled(job_id, base_url)
@@ -325,6 +408,12 @@ def _execute(job_id, rec, gen, owner, handler):
             raise LeaseLost(job_id)
         now = time.monotonic()
         if step != total and now - state["last_progress"] < PROGRESS_MIN_INTERVAL:
+            # No write this time, but never skip the ownership check: a stale
+            # worker must stop at the next stage boundary, not up to a heartbeat later.
+            cur, _ = _read(job_id)
+            if cur is None or cur.get("lease_owner") != owner:
+                state["lost"] = True
+                raise LeaseLost(job_id)
             return
         state["last_progress"] = now
         _update(lambda r: r.update(progress={"step": step, "total": total, "name": name},
@@ -338,7 +427,7 @@ def _execute(job_id, rec, gen, owner, handler):
         stop.set()
         _update(lambda r: r.update(status="done", result=result, error=None,
                                    lease_owner=None, lease_until=0))
-        _mark_active(job_id, False)
+        _release(job_id)
         _log.info("job done", extra=fields(job_id=job_id, duration_s=round(time.monotonic() - started, 2)))
         return 200, {"job_id": job_id, "outcome": "done"}
     except LeaseLost:
@@ -351,7 +440,7 @@ def _execute(job_id, rec, gen, owner, handler):
         try:
             _update(lambda r: r.update(status="error", error=str(e)[:500],
                                        lease_owner=None, lease_until=0))
-            _mark_active(job_id, False)
+            _release(job_id)
         except LeaseLost:
             pass
         return 200, {"job_id": job_id, "outcome": "error"}

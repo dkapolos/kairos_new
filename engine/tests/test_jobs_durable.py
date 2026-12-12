@@ -280,3 +280,161 @@ def test_stalled_job_is_resumed_on_the_url_that_notices_it(env):
     jd.get(jid, base_url="https://live.run.app")
     assert q.tasks[-1] == (jid, "https://live.run.app", "s1")
     assert jd._read(jid)[0]["base_url"] == "https://live.run.app"
+
+
+# ------------------------------------------------ review findings: leases, slots, dispatch
+def test_lease_loss_stops_a_multi_stage_showcase(env, monkeypatch):
+    """A stale worker must not run further analysis stages or publish a result."""
+    from kairos.core import router, showcase
+    store, q = env
+    jid = _make()
+    ran = []
+
+    def fake_run_skill(skill, sector, quarter):
+        ran.append(skill)
+        if len(ran) == 2:                             # after the 2nd stage another worker takes the lease
+            rec, gen = jd._read(jid)
+            rec["lease_owner"] = "replacement-worker"
+            rec["lease_until"] = time.time() + 600
+            jd._write(jid, rec, gen)
+        return {}
+    monkeypatch.setattr(router, "run_skill", fake_run_skill)
+
+    def handler(payload, on_progress):
+        return showcase.run_showcase("M", "2025Q1", live=False, on_progress=on_progress)
+
+    status, body = jd.run(jid, {"t": handler}, watch_seconds=0.2)
+    assert status == 503 and body["outcome"] == "lease lost"
+    assert ran == ["forecast_growth", "crisis_nowcast"]          # stage 3 (supply_chain) never started
+    rec, _ = jd._read(jid)
+    assert rec["status"] == "running" and rec["lease_owner"] == "replacement-worker"
+    assert rec["result"] is None                                  # nothing published by the stale worker
+
+
+def test_showcase_propagates_cancellation_but_not_other_progress_errors(monkeypatch):
+    from kairos.core import router, showcase
+    from kairos.core.cancel import JobCancelled
+    monkeypatch.setattr(router, "run_skill", lambda *a, **k: {})
+    seen = []
+
+    def cancelling(i, n, name):
+        seen.append(name)
+        if i == 2:
+            raise JobCancelled()
+    with pytest.raises(JobCancelled):
+        showcase.run_showcase("M", "2025Q1", live=False, on_progress=cancelling)
+    assert len(seen) == 2
+
+    calls = []
+
+    def stop_after(i, n, name):
+        calls.append(i)
+        if i >= 3:
+            raise JobCancelled()
+        raise ValueError("x")
+    with pytest.raises(JobCancelled):
+        showcase.run_showcase("M", "2025Q1", live=False, on_progress=stop_after)
+    assert calls[:3] == [1, 2, 3]
+
+
+def test_progress_checks_the_lease_even_when_it_skips_the_write(env):
+    store, q = env
+    jid = _make()
+
+    def work(p, cb):
+        cb(1, 5, "first")                              # writes progress
+        rec, gen = jd._read(jid); rec["lease_owner"] = "thief"; jd._write(jid, rec, gen)
+        cb(2, 5, "second")                             # inside the 1 s throttle window: no write, but must still stop
+        return {"never": True}
+    status, body = jd.run(jid, _handlers(work), watch_seconds=0.2)
+    assert status == 503 and body["outcome"] == "lease lost"
+
+
+def test_burst_of_concurrent_creates_never_exceeds_the_limit(env, monkeypatch):
+    store, q = env
+    monkeypatch.setenv("KAIROS_JOBS_MAX_ACTIVE", "5")
+    ok, full, errs = [], [], []
+    barrier = threading.Barrier(40)
+
+    def go():
+        barrier.wait()
+        try:
+            ok.append(jd.create("t", {}, "https://svc.run.app"))
+        except jd.QueueFull:
+            full.append(1)
+        except Exception as e:  # noqa: BLE001
+            errs.append(e)
+    ts = [threading.Thread(target=go) for _ in range(40)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert not errs and len(ok) == 5 and len(full) == 35
+    assert jd._active_count() == 5 and len(q.tasks) == 5
+
+
+def test_slot_is_freed_when_the_job_finishes_and_never_freed_twice(env, monkeypatch):
+    store, q = env
+    monkeypatch.setenv("KAIROS_JOBS_MAX_ACTIVE", "1")
+    a = _make()
+    with pytest.raises(jd.QueueFull):
+        _make()
+    jd.run(a, _handlers(lambda p, cb: {"ok": 1}), watch_seconds=0.2)
+    b = _make()                                         # slot reused by a new job
+    jd._release(a)                                      # stale second release of job a ...
+    assert jd._active_count() == 1                      # ... must not free job b's slot
+    with pytest.raises(jd.QueueFull):
+        _make()
+    assert b
+
+
+class FailingQueue(FakeQueue):
+    def __init__(self, fail_times):
+        super().__init__(); self.fail_times = fail_times
+
+    def enqueue(self, job_id, base_url, tag):
+        if self.fail_times > 0:
+            self.fail_times -= 1
+            raise RuntimeError("cloud tasks enqueue failed: HTTP 503")
+        super().enqueue(job_id, base_url, tag)
+
+
+def test_failed_dispatch_returns_the_job_and_a_poll_redispatches_it(env):
+    store, _ = env
+    q = FailingQueue(1)
+    jd.set_queue(q)
+    jid = _make()                                       # no exception, id returned
+    assert jd._active_count() == 1 and q.tasks == []
+    rec, _g = jd._read(jid)
+    assert rec["status"] == "pending" and rec["dispatch_failed"] and rec["dispatch_failures"] == 1
+    view = jd.get(jid, "https://svc.run.app")           # a poll re-dispatches without the 180 s grace
+    assert view["status"] == "pending" and len(q.tasks) == 1 and q.tasks[0][2] == "s1"
+    assert not jd._read(jid)[0]["dispatch_failed"]
+    runs = []
+    for _ in range(2):                                  # the task and a duplicate delivery
+        jd.run(jid, _handlers(lambda p, cb: runs.append(1) or {"ok": 1}), watch_seconds=0.2)
+    assert runs == [1] and jd.get(jid)["status"] == "done"
+
+
+def test_repeated_dispatch_failure_ends_in_an_error_and_frees_the_slot(env):
+    store, _ = env
+    jd.set_queue(FailingQueue(99))
+    jid = _make()
+    for _ in range(jd.MAX_DISPATCH_FAILURES + 2):
+        jd.get(jid, "https://svc.run.app")
+    view = jd.get(jid)
+    assert view["status"] == "error" and "could not be queued" in view["error"]
+    assert jd._active_count() == 0
+
+
+def test_sweeper_redispatches_a_job_whose_dispatch_failed(env):
+    store, _ = env
+    q = FailingQueue(1)
+    jd.set_queue(q)
+    jid = _make()
+    out = jd.sweep("https://svc.run.app")
+    assert out["requeued_or_failed"] == 1 and len(q.tasks) == 1 and q.tasks[0][0] == jid
+
+
+def test_http_async_survives_a_dispatch_failure(client, env):
+    store, _ = env
+    jd.set_queue(FailingQueue(1))
+    r = client.post("/ask/async", json={"question": "hello"})
+    assert r.status_code == 202 and r.json()["job_id"]
