@@ -137,7 +137,17 @@ kept. It does not use the buckets, so rolling back leaves state in the bucket un
 
 * Live revision: `kairos-api-00015-diy` (image `…/kairos-api@sha256:cee4524d10a723b0b690f54e0f8e81b329d75c670afbf698bacb639e834927f3`,
   built and tested by Cloud Build as uid 10001: 286 tests). Rollback revision: `kairos-api-00005-mm8`.
-* **Key rotation is staged, not finished.** `KAIROS_API_KEY` is Secret Manager version 2 of `kairos-api-key`;
+* **Rotation status (2026-12-12).** The Lovable server secrets `KAIROS_API_KEY` (new key) and
+  `KAIROS_PROXY_SIGNING_KEY` are set by the owner and the Lovable project is republished. The Vercel site
+  `kairos-lemon-two` was checked: its public bundle still embeds the **old** key, and the owner has not
+  changed it. Therefore **old-key retirement is pending**: `KAIROS_API_KEY_PREVIOUS` stays active, no
+  further revision has been deployed, and traffic is unchanged (`kairos-api-00015-diy`).
+  `/health/details` (source only, not yet deployed) will expose non-secret counters `identity.*` and
+  `previous_key_accepted`, to confirm which key generation clients use and whether visitor signatures
+  arrive as valid, forged or absent. Retire the old key only after Vercel is updated or retired:
+  deploy a no-traffic revision without `KAIROS_API_KEY_PREVIOUS`, run health/Chat/jobs/CORS/auth checks,
+  promote, then disable `kairos-api-key` version 1 and delete `kairos-api-key-previous`.
+* **Original staging note — key rotation is staged, not finished.** `KAIROS_API_KEY` is Secret Manager version 2 of `kairos-api-key`;
   the old key is accepted as `KAIROS_API_KEY_PREVIOUS` (`kairos-api-key-previous`). Finish by updating the
   Lovable server secret `KAIROS_API_KEY` and the Vercel `VITE_KAIROS_API_KEY` build variable (kairos-lemon-two),
   redeploying them, then deploying a revision without `KAIROS_API_KEY_PREVIOUS` and disabling version 1.
@@ -146,3 +156,10 @@ kept. It does not use the buckets, so rolling back leaves state in the bucket un
 * The Lovable app reads Twin snapshots, history, alerts and news status from Lovable Cloud, not from the engine
   (`src/lib/kairos/engine.server.ts`); engine-side persistence does not change that. Publishing engine state to
   Lovable Cloud needs `lovable_bridge.install()` plus the ingest URL/secret, which are not configured.
+* **Twin tab data source (checked 2026-12-12 via the proxy endpoints it reads):** `GET /api/kairos/twin?sector=M`
+  returns 404 "No twin has been saved in Lovable Cloud", history and alerts are empty and news status has
+  `last_refresh: null`. These come from Lovable Cloud, separate from the engine's bucket-backed state; engine
+  persistence has not updated them. The tab itself could not be opened in a browser (site blocked for the
+  automation extension).
+* The old Cloud Build source-upload zips in `run-sources-kairos-api-aa6ab8-europe-west1` contain `public.env`
+  (never read). Delete them only after the old key is retired; the private backup bucket is not to be deleted.

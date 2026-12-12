@@ -101,3 +101,27 @@ def test_key_rotation_accepts_current_and_previous_only(monkeypatch):
     api.require_api_key("new-key")
     with pytest.raises(HTTPException):
         api.require_api_key("old-key")
+
+
+def test_identity_counters_distinguish_signed_forged_unsigned():
+    before = dict(api._ident_stats)
+    api._rate_limit_key(_req(_signed()))
+    forged = _signed(); forged["x-kairos-caller-sig"] = "0" * 64
+    api._rate_limit_key(_req(forged))
+    api._rate_limit_key(_req({}))
+    d = {k: api._ident_stats[k] - before[k] for k in before}
+    assert d["caller_signed"] == 1 and d["caller_invalid_signature"] == 1 and d["caller_unsigned"] == 1
+
+
+def test_api_key_generation_counters(monkeypatch):
+    monkeypatch.setattr(api, "_API_KEY", "new-key")
+    monkeypatch.setattr(api, "_API_KEY_PREVIOUS", "old-key")
+    before = dict(api._ident_stats)
+    api.require_api_key("new-key"); api.require_api_key("old-key")
+    with pytest.raises(Exception):
+        api.require_api_key("wrong")
+    assert api._ident_stats["api_key_current"] - before["api_key_current"] == 1
+    assert api._ident_stats["api_key_previous"] - before["api_key_previous"] == 1
+    monkeypatch.setattr(api, "_API_KEY_PREVIOUS", None)
+    with pytest.raises(Exception):
+        api.require_api_key("old-key")

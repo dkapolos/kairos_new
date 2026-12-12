@@ -204,8 +204,28 @@ def _signed_caller(request: Request) -> str | None:
     return cid if hmac.compare_digest(expected, sig) else None
 
 
+# Non-secret operational counters (per instance, since start), shown in the
+# authenticated /health/details so a key rotation or proxy change can be
+# verified from outside: which API key generation clients present, and whether
+# callers arrive with a valid, forged/stale, or no signed identity.
+_ident_lock = threading.Lock()
+_ident_stats = {"api_key_current": 0, "api_key_previous": 0,
+                "caller_signed": 0, "caller_invalid_signature": 0, "caller_unsigned": 0}
+
+
+def _count(name: str) -> None:
+    with _ident_lock:
+        _ident_stats[name] += 1
+
+
 def _rate_limit_key(request: Request) -> str:
     cid = _signed_caller(request)
+    if cid:
+        _count("caller_signed")
+    elif request.headers.get("x-kairos-caller") or request.headers.get("x-kairos-caller-sig"):
+        _count("caller_invalid_signature")
+    else:
+        _count("caller_unsigned")
     return f"caller:{cid}" if cid else f"addr:{get_remote_address(request)}"
 
 
@@ -251,11 +271,12 @@ def require_api_key(x_api_key: str | None = Header(None)) -> None:
     # guess the key one character at a time. Same accept/reject outcome.
     if _API_KEY:
         supplied = (x_api_key or "").encode("utf-8")
-        ok = hmac.compare_digest(supplied, _API_KEY.encode("utf-8"))
-        if _API_KEY_PREVIOUS:
-            ok = hmac.compare_digest(supplied, _API_KEY_PREVIOUS.encode("utf-8")) or ok
-        if not ok:
+        current = hmac.compare_digest(supplied, _API_KEY.encode("utf-8"))
+        previous = bool(_API_KEY_PREVIOUS) and hmac.compare_digest(
+            supplied, _API_KEY_PREVIOUS.encode("utf-8"))
+        if not (current or previous):
             raise HTTPException(status_code=401, detail="invalid or missing API key")
+        _count("api_key_current" if current else "api_key_previous")
 
 
 class AskRequest(BaseModel):
@@ -415,6 +436,8 @@ def health_details(_auth: None = Depends(require_api_key)) -> dict[str, Any]:
         "jobs": jobs.stats(),
         "live_cache_entries": live_cache.size(),
         "auth_required": bool(_API_KEY),
+        "previous_key_accepted": bool(_API_KEY_PREVIOUS),
+        "identity": dict(_ident_stats),
         "rate_limits": {"ask": _RATE_LIMIT, "jobs": _JOBS_RATE_LIMIT, "twin": _TWIN_RATE_LIMIT},
     }
 
