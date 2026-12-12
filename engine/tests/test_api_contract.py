@@ -266,18 +266,29 @@ class _Resp:
     def raise_for_status(self):
         return None
 
+    def iter_content(self, chunk_size=65536):
+        yield self.content
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
 
 def test_feed_download_is_time_bounded_and_parsed_as_before(monkeypatch):
     import requests
     seen = {}
 
-    def fake_get(url, timeout=None, headers=None):
-        seen["url"], seen["timeout"] = url, timeout
+    def fake_get(url, timeout=None, headers=None, stream=False):
+        seen["url"], seen["timeout"], seen["stream"] = url, timeout, stream
         return _Resp()
 
     monkeypatch.setattr(requests, "get", fake_get)
     arts = news.fetch_rss("https://ex.org/feed", "Outlet")
-    assert seen == {"url": "https://ex.org/feed", "timeout": 20}
+    # streamed (so a total deadline can be enforced), with bounded connect/read slices
+    assert seen["url"] == "https://ex.org/feed" and seen["stream"] is True
+    assert seen["timeout"][0] <= 5 and seen["timeout"][1] <= 5
     assert arts == [{"url": "https://ex.org/a", "title": "Headline - Outlet", "source": "Outlet",
                      "published": "", "snippet": "Body"}]
     g = news.fetch_google_news("eu economy", max_records=5)
@@ -288,7 +299,7 @@ def test_feed_download_is_time_bounded_and_parsed_as_before(monkeypatch):
 def test_feed_failure_still_means_no_articles(monkeypatch):
     import requests
 
-    def down(url, timeout=None, headers=None):
+    def down(url, timeout=None, headers=None, stream=False):
         raise requests.Timeout("slow publisher")
 
     monkeypatch.setattr(requests, "get", down)

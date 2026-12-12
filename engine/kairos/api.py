@@ -954,7 +954,9 @@ def _ask_handler(payload: dict[str, Any], on_progress) -> dict[str, Any]:
 
 def _news_refresh_handler(payload: dict[str, Any], on_progress) -> dict[str, Any]:
     from .core.news_aggregator import refresh
-    return refresh(sectors=payload.get("sectors"))
+    # on_progress raises JobCancelled once this worker loses its lease; refresh()
+    # lets it propagate, so a stale worker stops before fetching, extracting or writing.
+    return refresh(sectors=payload.get("sectors"), on_progress=on_progress)
 
 
 def _twin_sync_handler(payload: dict[str, Any], on_progress) -> dict[str, Any]:
@@ -965,6 +967,7 @@ def _twin_sync_handler(payload: dict[str, Any], on_progress) -> dict[str, Any]:
     done = []
     for i, sec in enumerate(sectors, 1):
         _validate_sector_code(sec)
+        on_progress(i, len(sectors), f"sync {sec}")      # JobCancelled if the lease was lost
         # watch_once() is the documented single tick for an external scheduler:
         # it syncs one vintage and records any country newly entering alert.
         res = TW.watch_once(sec, payload.get("quarter"), live=live)

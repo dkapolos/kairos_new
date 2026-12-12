@@ -122,3 +122,11 @@ def test_prune_without_a_bucket_still_works_locally(tmp_path, monkeypatch):
     NA._append_records([_rec(1, 400), _rec(2, 1)])
     NA._prune(180)
     assert [r["id"] for r in NA._load_all()] == ["r2"]
+
+
+def test_identical_lines_without_a_key_are_both_kept(env):
+    store, d = env
+    p = d / "twin" / "alerts_M.jsonl"
+    persist.append_lines(p, ['{"ts": "T", "x": 1}'])
+    persist.append_lines(p, ['{"ts": "T", "x": 1}'])        # a legitimately repeated event
+    assert _remote(store, "twin/alerts_M.jsonl") == ['{"ts": "T", "x": 1}'] * 2
