@@ -32,7 +32,7 @@ REQUIRED_DATA = (
     "growth_proj_eci_rankings.csv",
 )
 _status: dict[str, object] = {"enabled": False, "data_files": 0, "model_files": 0,
-                              "required_missing": None}
+                              "required_missing": None, "error": None}
 
 
 class AssetError(RuntimeError):
@@ -74,21 +74,51 @@ def _download(client_bucket, prefix: str, dest_root: Path) -> int:
     return n
 
 
-def restore() -> None:
-    bucket = os.getenv("KAIROS_DATA_BUCKET", "").strip()
-    if not bucket:
-        return
+def _open_bucket(name: str):
     from google.cloud import storage  # type: ignore
-    b = storage.Client().bucket(bucket)
-    CFG.data_dir.mkdir(parents=True, exist_ok=True)
-    CFG.out_dir.mkdir(parents=True, exist_ok=True)
-    _status["enabled"] = True
-    _status["data_files"] = _download(b, "data/", CFG.data_dir)
-    _status["model_files"] = _download(b, "models/", CFG.out_dir)
+    return storage.Client().bucket(name)
+
+
+def _fail(message: str, missing: list[str] | None = None) -> "AssetError":
+    _status["error"] = message
+    if missing is not None:
+        _status["required_missing"] = missing
+    _log.error("asset restore failed", extra=fields(reason=message))
+    return AssetError(message)
+
+
+def restore() -> None:
+    """Fetch datasets/models and enforce that the required datasets exist.
+
+    Fails closed. With ``KAIROS_REQUIRE_DATA=1`` start-up aborts whenever a
+    required dataset is absent after restoring — including when no bucket is
+    configured, when the bucket or credentials are unusable, and when the bucket
+    simply holds no objects. When a bucket *is* configured, any error reaching it
+    aborts regardless of the flag, because carrying on would let the loader answer
+    from its synthetic panel. Messages name buckets/files, never credentials.
+    """
+    require = os.getenv("KAIROS_REQUIRE_DATA") == "1"
+    bucket = os.getenv("KAIROS_DATA_BUCKET", "").strip()
+    _status["error"] = None
+    if bucket:
+        CFG.data_dir.mkdir(parents=True, exist_ok=True)
+        CFG.out_dir.mkdir(parents=True, exist_ok=True)
+        _status["enabled"] = True
+        try:
+            b = _open_bucket(bucket)
+            _status["data_files"] = _download(b, "data/", CFG.data_dir)
+            _status["model_files"] = _download(b, "models/", CFG.out_dir)
+        except AssetError as e:
+            raise _fail(str(e)) from e
+        except Exception as e:  # noqa: BLE001  (missing bucket, no credentials, network, 403 ...)
+            raise _fail(f"could not read dataset bucket {bucket!r}: {type(e).__name__}") from e
     missing = [n for n in REQUIRED_DATA if not (CFG.data_dir / n).exists()]
     _status["required_missing"] = missing
     _log.info("assets restored", extra=fields(
         data_files=_status["data_files"], model_files=_status["model_files"],
-        required_missing=len(missing)))
-    if missing and os.getenv("KAIROS_REQUIRE_DATA") == "1":
-        raise AssetError("required datasets missing: " + ", ".join(missing))
+        required_missing=len(missing), bucket_configured=bool(bucket)))
+    if missing and require:
+        why = "required datasets missing: " + ", ".join(missing)
+        if not bucket:
+            why += " (KAIROS_DATA_BUCKET is not set)"
+        raise _fail(why, missing)

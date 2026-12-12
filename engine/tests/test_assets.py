@@ -73,3 +73,52 @@ def test_checksum_mismatch_is_rejected(dirs, monkeypatch):
     with pytest.raises(assets.AssetError, match="checksum"):
         assets.restore()
     assert not (CFG.data_dir / "CPI2025_Results.xlsx").exists()
+
+
+# ---- fail-closed behaviour (review finding: missing bucket skipped validation)
+def test_require_data_without_bucket_fails_closed(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAIROS_DATA_BUCKET", raising=False)
+    monkeypatch.setenv("KAIROS_REQUIRE_DATA", "1")
+    monkeypatch.setattr(CFG, "data_dir", tmp_path / "d")
+    with pytest.raises(assets.AssetError, match="KAIROS_DATA_BUCKET is not set"):
+        assets.restore()
+    assert assets.status()["error"] and assets.status()["required_missing"]
+
+
+def test_require_data_blank_bucket_fails_closed(monkeypatch, tmp_path):
+    monkeypatch.setenv("KAIROS_DATA_BUCKET", "   ")
+    monkeypatch.setenv("KAIROS_REQUIRE_DATA", "1")
+    monkeypatch.setattr(CFG, "data_dir", tmp_path / "d")
+    with pytest.raises(assets.AssetError):
+        assets.restore()
+
+
+def test_require_data_ok_when_datasets_already_on_disk(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAIROS_DATA_BUCKET", raising=False)
+    monkeypatch.setenv("KAIROS_REQUIRE_DATA", "1")
+    d = tmp_path / "d"; d.mkdir()
+    for n in assets.REQUIRED_DATA:
+        (d / n).write_bytes(b"x")
+    monkeypatch.setattr(CFG, "data_dir", d)
+    assets.restore()
+    assert assets.status()["required_missing"] == []
+
+
+def test_empty_bucket_fails_closed(dirs, monkeypatch):
+    _install(monkeypatch, [])
+    monkeypatch.setenv("KAIROS_REQUIRE_DATA", "1")
+    with pytest.raises(assets.AssetError, match="required datasets missing"):
+        assets.restore()
+
+
+def test_unreachable_bucket_or_credentials_fail_closed_without_leaking(dirs, monkeypatch):
+    def boom(name):
+        raise RuntimeError("secret-token-abc could not authenticate")
+    monkeypatch.setattr(assets, "_open_bucket", boom)
+    for flag in ("1", None):                     # bucket configured: fails even without the flag
+        if flag: monkeypatch.setenv("KAIROS_REQUIRE_DATA", flag)
+        else: monkeypatch.delenv("KAIROS_REQUIRE_DATA", raising=False)
+        with pytest.raises(assets.AssetError) as ei:
+            assets.restore()
+        assert "secret-token" not in str(ei.value) and "RuntimeError" in str(ei.value)
+    assert "secret-token" not in str(assets.status())
