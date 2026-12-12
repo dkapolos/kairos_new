@@ -414,41 +414,47 @@ def _load_ids() -> set[str]:
     return {r["id"] for r in _load_all() if "id" in r}
 
 
-# A refresh job and an on-demand fetch can run as two threads of this one
-# process. _prune() reads the whole store and writes it back, so an append
-# landing in between used to be silently dropped; this lock makes the two
-# take turns.
-_STORE_LOCK = threading.Lock()
-
+# A refresh job and an on-demand fetch can run as two threads of this process,
+# and Cloud Run may run several instances. Appends and the age-pruning rewrite
+# both go through persist.append_lines / persist.rewrite_lines: a per-file lock
+# orders the local file operations, and generation-checked read-modify-write
+# against the stored copy orders them across instances (an append is never lost
+# and a pruned article is never brought back).
 
 def _append_records(records: list[dict]) -> None:
     if not records:
         return
-    with _STORE_LOCK, _store_path().open("a", encoding="utf-8") as f:
-        for r in records:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    persist.sync_file(_store_path())
+    persist.append_lines(_store_path(), [json.dumps(r, ensure_ascii=False) for r in records])
+
+
+def _prune_transform(max_age_days: int):
+    def transform(data: bytes) -> bytes:
+        cutoff = time.time() - max_age_days * 86400
+        out: list[bytes] = []
+        dropped = False
+        for raw in data.splitlines():
+            if not raw.strip():
+                continue
+            try:
+                rec = json.loads(raw)
+            except Exception:  # noqa: BLE001
+                out.append(raw)
+                continue
+            if rec.get("fetched_at_epoch", cutoff) >= cutoff:
+                out.append(raw)
+            else:
+                dropped = True
+        return b"".join(l + b"\n" for l in out) if dropped else data
+    return transform
 
 
 def _prune(max_age_days: int = 180) -> None:
     """Drop records older than max_age_days so the store doesn't grow
-    unboundedly across months of periodic refreshes. Rewrites the whole file
-    — fine at this scale (a few hundred articles/month), same tradeoff
-    twin.py accepts for its append-only history log."""
-    with _STORE_LOCK:
-        recs = _load_all()
-        if not recs:
-            return
-        cutoff = time.time() - max_age_days * 86400
-        kept = [r for r in recs if r.get("fetched_at_epoch", cutoff) >= cutoff]
-        if len(kept) == len(recs):
-            return
-        # Atomic replace: opening the store with "w" truncated it first, so a
-        # process stopped mid-rewrite (Cloud Run scaling to zero) lost every
-        # stored article, and a concurrent reader could see half a file.
-        _atomic_write_text(
-            _store_path(), "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in kept))
-        persist.sync_file(_store_path(), mode="replace")
+    unboundedly across months of periodic refreshes. The rewrite is atomic
+    locally (temp file + os.replace) and compare-and-swap in the bucket."""
+    p = _store_path()
+    if p.exists() or persist.enabled():
+        persist.rewrite_lines(p, _prune_transform(max_age_days))
 
 
 # ----------------------------- refresh (the batch job) -----------------------------

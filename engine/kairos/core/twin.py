@@ -312,9 +312,7 @@ def save(twin: TwinState) -> Path:
         "code_version": twin.provenance.get("code_version"),
         "data_through": twin.macro.get("data_through"),
     }
-    with history_path(twin.sector).open("a") as fh:
-        fh.write(json.dumps(entry) + "\n")
-    persist.sync_file(history_path(twin.sector))
+    persist.append_lines(history_path(twin.sector), [json.dumps(entry)])
     return path
 
 
@@ -1018,9 +1016,7 @@ def watch_once(sector: str = "M", quarter: str | None = None,
                 "to_snapshot_id": new.snapshot_id,
                 "interpretation": d["interpretation"],
             }
-            with alerts_path(sector).open("a") as fh:
-                fh.write(json.dumps(event) + "\n")
-            persist.sync_file(alerts_path(sector))
+            persist.append_lines(alerts_path(sector), [json.dumps(event)])
             if webhook_url:
                 _post_webhook(webhook_url, event)
     return {"twin": new, "changed": changed, "alert_event": event}

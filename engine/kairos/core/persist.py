@@ -50,7 +50,7 @@ class ObjectStore(Protocol):
     def get(self, key: str) -> tuple[bytes | None, int]: ...
     def put(self, key: str, data: bytes, if_generation_match: int) -> int: ...
     def keys(self, prefix: str) -> Iterable[str]: ...
-    def delete(self, key: str) -> None: ...
+    def delete(self, key: str, if_generation_match: int | None = None) -> None: ...
 
 
 class GcsStore:
@@ -88,12 +88,14 @@ class GcsStore:
         for blob in self._client.list_blobs(self._bucket, prefix=self._prefix + prefix):
             yield blob.name[len(self._prefix):]
 
-    def delete(self, key: str) -> None:
-        from google.api_core.exceptions import NotFound  # type: ignore
+    def delete(self, key: str, if_generation_match: int | None = None) -> None:
+        from google.api_core.exceptions import NotFound, PreconditionFailed as _PF  # type: ignore
         try:
-            self._blob(key).delete()
+            self._blob(key).delete(if_generation_match=if_generation_match)
         except NotFound:
             pass
+        except _PF as e:
+            raise PreconditionFailed(key) from e
 
 
 class MemoryStore:
@@ -122,8 +124,12 @@ class MemoryStore:
         with self._lock:
             return [k for k in self.objects if k.startswith(prefix)]
 
-    def delete(self, key: str) -> None:
+    def delete(self, key: str, if_generation_match: int | None = None) -> None:
         with self._lock:
+            if if_generation_match is not None:
+                _, cur = self.objects.get(key, (None, 0))
+                if cur != if_generation_match:
+                    raise PreconditionFailed(key)
             self.objects.pop(key, None)
 
 
@@ -224,40 +230,132 @@ def restore() -> int:
     return n
 
 
+_locks: dict[str, threading.RLock] = {}
+_locks_guard = threading.Lock()
+
+
+def file_lock(path: Path) -> threading.RLock:
+    """One process-local lock per state file. It serialises the *local* half of a
+    write (append / rewrite / read-merge-replace) between threads. It does not
+    replace the generation checks below, which are what protect against other
+    Cloud Run instances."""
+    k = str(Path(path).resolve())
+    with _locks_guard:
+        return _locks.setdefault(k, threading.RLock())
+
+
+def _cas_put(key: str, store: ObjectStore, produce) -> bytes:
+    """Read-modify-write against the newest remote object, retried on conflict.
+
+    ``produce(remote_bytes_or_None)`` returns the bytes to store, or None when no
+    write is needed. A conflicting writer makes the precondition fail; we then
+    re-read the newest content and apply ``produce`` again, so no concurrent
+    update is overwritten."""
+    for _ in range(_MAX_ATTEMPTS):
+        remote, gen = store.get(key)
+        payload = produce(remote)
+        if payload is None or payload == remote:
+            return remote if remote is not None else b""
+        try:
+            store.put(key, payload, if_generation_match=gen)
+            return payload
+        except PreconditionFailed:
+            continue
+        except Exception as e:  # noqa: BLE001
+            _log.exception("state upload failed", extra=fields(key=key))
+            raise PersistError(f"state upload failed for {key}: {type(e).__name__}") from e
+    raise PersistError(f"state upload for {key} kept conflicting; not saved")
+
+
+def append_lines(path: Path, lines: Iterable[str]) -> None:
+    """Append lines to an append-only log, locally and durably.
+
+    Only the *new* lines are merged into the newest remote content, so an append
+    from another instance is kept and a line another instance pruned is never
+    brought back by this one. The local file is closed before upload and replaced
+    by the stored result while the file lock is held."""
+    path = Path(path)
+    chunk = "".join(l.rstrip("\n") + "\n" for l in lines)
+    if not chunk:
+        return
+    with file_lock(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(chunk)
+        store, key = _get_store(), _key(path)
+        if store is None or key is None:
+            return
+        new = chunk.encode("utf-8")
+        local = path.read_bytes()
+
+        def produce(remote: bytes | None) -> bytes:
+            if remote is None:
+                return local                       # first upload: seed with the whole local log
+            have = set(remote.splitlines())
+            fresh = [l for l in new.splitlines() if l not in have]
+            return remote + b"".join(l + b"\n" for l in fresh)
+
+        stored = _cas_put(key, store, produce)
+        if stored != local:
+            _write_local(path, stored)
+
+
+def rewrite_lines(path: Path, transform) -> bool:
+    """Rewrite a log through ``transform(bytes) -> bytes`` (e.g. age pruning).
+
+    The transform is applied to the newest stored content and re-applied if
+    another writer got in first, so a concurrent append is neither lost nor is a
+    pruned line resurrected. ``transform`` must be a pure function of its input."""
+    path = Path(path)
+    with file_lock(path):
+        store, key = _get_store(), _key(path)
+        local = path.read_bytes() if path.exists() else b""
+        if store is None or key is None:
+            new = transform(local)
+            if new == local:
+                return False
+            _write_local(path, new)
+            return True
+        changed = {"v": False}
+
+        def produce(remote: bytes | None) -> bytes | None:
+            base = remote if remote is not None else local
+            new = transform(base)
+            changed["v"] = new != base
+            if remote is None:
+                return new or None               # nothing stored yet: seed from local if non-empty
+            return new if new != remote else None
+
+        stored = _cas_put(key, store, produce)
+        if stored != local:
+            _write_local(path, stored)
+        return changed["v"] or stored != local
+
+
 def sync_file(path: Path, mode: str = "auto") -> bool:
     """Upload one state file; return True when it was uploaded.
 
-    ``mode``: "auto" merges ``*.jsonl`` logs and replaces everything else;
-    "replace" always replaces (deliberate rewrites such as pruning).
-    """
+    Used for whole-object state (Twin snapshots, news state). ``mode``: "auto"
+    merges ``*.jsonl`` logs and replaces everything else; "replace" always
+    replaces. Append-only logs should use ``append_lines`` and pruned logs
+    ``rewrite_lines`` instead; this stays for callers that have no delta."""
     store = _get_store()
     if store is None:
         return False
     key = _key(path)
     if key is None:
         return False
-    local = Path(path).read_bytes()
-    merge = mode == "auto" and key.endswith(".jsonl")
-    payload = local
-    for _ in range(_MAX_ATTEMPTS):
-        remote, gen = store.get(key)
-        if merge and remote:
-            payload = merge_jsonl(remote, local)
-        else:
-            payload = local
-        if remote == payload:
-            return True
-        try:
-            store.put(key, payload, if_generation_match=gen)
-        except PreconditionFailed:
-            continue
-        except Exception as e:  # noqa: BLE001
-            _log.exception("state upload failed", extra=fields(key=key))
-            raise PersistError(f"state upload failed for {key}: {type(e).__name__}") from e
-        if merge and payload != local:
-            _write_local(Path(path), payload)
+    with file_lock(path):
+        local = Path(path).read_bytes()
+        merge = mode == "auto" and key.endswith(".jsonl")
+
+        def produce(remote: bytes | None) -> bytes:
+            return merge_jsonl(remote, local) if (merge and remote) else local
+
+        stored = _cas_put(key, store, produce)
+        if merge and stored != local:
+            _write_local(Path(path), stored)
         return True
-    raise PersistError(f"state upload for {key} kept conflicting; not saved")
 
 
 def _write_local(path: Path, data: bytes) -> None:
