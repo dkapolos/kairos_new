@@ -187,7 +187,14 @@ app.add_middleware(RequestLogMiddleware)
 # expensive routes (below) bounds total load whatever the callers claim.
 _PROXY_SIGNING_KEY = os.getenv("KAIROS_PROXY_SIGNING_KEY", "")
 _CALLER_MAX_SKEW_S = 300
-_CALLER_ID_OK = re.compile(r"^[0-9a-f]{32}$")
+_CALLER_ID_OK = re.compile(r"^[0-9a-f]{32}\Z")
+# Header values arrive as arbitrary latin-1 text. Accept only plain ASCII digits
+# / lowercase hex of bounded length *before* any int() or HMAC comparison, so a
+# malformed header (e.g. "²", which str.isdigit() accepts but int() rejects, or a
+# non-ASCII signature, which hmac.compare_digest() rejects) falls back to the
+# connecting address instead of raising a 500.
+_CALLER_TS_OK = re.compile(r"^[0-9]{1,12}\Z")
+_CALLER_SIG_OK = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 def _signed_caller(request: Request) -> str | None:
@@ -196,7 +203,7 @@ def _signed_caller(request: Request) -> str | None:
     cid = request.headers.get("x-kairos-caller", "")
     ts = request.headers.get("x-kairos-caller-ts", "")
     sig = request.headers.get("x-kairos-caller-sig", "")
-    if not (_CALLER_ID_OK.match(cid) and ts.isdigit() and sig):
+    if not (_CALLER_ID_OK.match(cid) and _CALLER_TS_OK.match(ts) and _CALLER_SIG_OK.match(sig)):
         return None
     if abs(time.time() - int(ts)) > _CALLER_MAX_SKEW_S:
         return None

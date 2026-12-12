@@ -125,3 +125,40 @@ def test_api_key_generation_counters(monkeypatch):
     monkeypatch.setattr(api, "_API_KEY_PREVIOUS", None)
     with pytest.raises(Exception):
         api.require_api_key("old-key")
+
+
+# ---- malformed identity headers must fall back, never 500 (review finding)
+def _raw(headers):
+    """Header values as the ASGI server delivers them: latin-1 bytes."""
+    return Request({"type": "http", "headers": [(k.encode(), v.encode("latin-1")) for k, v in headers.items()],
+                    "client": ("10.0.0.1", 1), "method": "GET", "path": "/", "query_string": b""})
+
+
+@pytest.mark.parametrize("field,value", [
+    ("x-kairos-caller-ts", "²"),                 # str.isdigit() accepts it, int() raises
+    ("x-kairos-caller-ts", "9" * 5000),          # oversized
+    ("x-kairos-caller-ts", "12 "),
+    ("x-kairos-caller-ts", "-5"),
+    ("x-kairos-caller-sig", "é" * 64),           # non-ASCII: compare_digest(str, str) raises TypeError
+    ("x-kairos-caller-sig", "A" * 64),           # uppercase hex is not what the proxy sends
+    ("x-kairos-caller-sig", "f" * 5000),
+    ("x-kairos-caller", "é" * 32),
+    ("x-kairos-caller", "a" * 33),
+    ("x-kairos-caller", "a" * 31 + "\n"),
+])
+def test_malformed_identity_header_falls_back_without_raising(field, value):
+    h = _signed()
+    h[field] = value
+    assert api._rate_limit_key(_raw(h)) == "addr:10.0.0.1"
+
+
+def test_malformed_identity_headers_do_not_cause_a_500_over_http(monkeypatch):
+    from starlette.testclient import TestClient
+    api.limiter.reset()
+    monkeypatch.setattr(api, "_API_KEY", None)
+    c = TestClient(api.app, raise_server_exceptions=False)
+    for field, value in [("x-kairos-caller-ts", "²"), ("x-kairos-caller-sig", "é" * 64)]:
+        h = _signed()
+        h[field] = value
+        r = c.get("/jobs/does-not-exist", headers=[(k.encode(), v.encode("latin-1")) for k, v in h.items()])
+        assert r.status_code == 404, (field, r.status_code)
