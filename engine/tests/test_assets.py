@@ -122,3 +122,55 @@ def test_unreachable_bucket_or_credentials_fail_closed_without_leaking(dirs, mon
             assets.restore()
         assert "secret-token" not in str(ei.value) and "RuntimeError" in str(ei.value)
     assert "secret-token" not in str(assets.status())
+
+
+def _formatted(exc):
+    import traceback
+    return "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+
+
+def test_failed_restore_leaks_no_credential_text_in_the_exception_chain(dirs, monkeypatch, caplog):
+    """The complete formatted chain (what a start-up traceback prints), not just str(exc)."""
+    def boom(name):
+        try:
+            raise KeyError("client_secret=abc123-private")
+        except KeyError as inner:
+            raise RuntimeError("auth failed token=abc123-private") from inner
+    monkeypatch.setattr(assets, "_open_bucket", boom)
+    monkeypatch.setenv("KAIROS_REQUIRE_DATA", "1")
+    with caplog.at_level("DEBUG"), pytest.raises(assets.AssetError) as ei:
+        assets.restore()
+    text = _formatted(ei.value)
+    assert "abc123" not in text and "client_secret" not in text and "auth failed" not in text
+    assert ei.value.__cause__ is None and ei.value.__context__ is None
+    assert "abc123" not in caplog.text and "abc123" not in str(assets.status())
+    assert "RuntimeError" in text                       # the type is kept for diagnosis
+
+
+def test_failed_download_chain_is_clean_too(dirs, monkeypatch):
+    class Bad(_Bucket):
+        def list_blobs(self, prefix=""):
+            raise PermissionError("403 for service-account key AKIA-SECRET")
+    storage = types.SimpleNamespace(Client=lambda: types.SimpleNamespace(bucket=lambda n: Bad([])))
+    google = types.ModuleType("google"); cloud = types.ModuleType("google.cloud")
+    cloud.storage = storage; google.cloud = cloud
+    monkeypatch.setitem(sys.modules, "google", google); monkeypatch.setitem(sys.modules, "google.cloud", cloud)
+    with pytest.raises(assets.AssetError) as ei:
+        assets.restore()
+    assert "AKIA-SECRET" not in _formatted(ei.value) and ei.value.__context__ is None
+
+
+def test_state_restore_failure_chain_is_clean(tmp_path, monkeypatch):
+    from kairos.core import persist
+
+    class Bad(persist.MemoryStore):
+        def keys(self, prefix):
+            raise OSError("token=zzz-private rejected")
+    monkeypatch.setattr(CFG, "out_dir", tmp_path)
+    persist.set_store(Bad())
+    try:
+        with pytest.raises(persist.PersistError) as ei:
+            persist.restore()
+        assert "zzz-private" not in _formatted(ei.value) and ei.value.__context__ is None
+    finally:
+        persist.reset()

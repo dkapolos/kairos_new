@@ -100,6 +100,7 @@ def restore() -> None:
     require = os.getenv("KAIROS_REQUIRE_DATA") == "1"
     bucket = os.getenv("KAIROS_DATA_BUCKET", "").strip()
     _status["error"] = None
+    failure = None
     if bucket:
         CFG.data_dir.mkdir(parents=True, exist_ok=True)
         CFG.out_dir.mkdir(parents=True, exist_ok=True)
@@ -109,9 +110,14 @@ def restore() -> None:
             _status["data_files"] = _download(b, "data/", CFG.data_dir)
             _status["model_files"] = _download(b, "models/", CFG.out_dir)
         except AssetError as e:
-            raise _fail(str(e)) from e
+            failure = str(e)                    # our own message: file names only
         except Exception as e:  # noqa: BLE001  (missing bucket, no credentials, network, 403 ...)
-            raise _fail(f"could not read dataset bucket {bucket!r}: {type(e).__name__}") from e
+            failure = f"could not read dataset bucket {bucket!r}: {type(e).__name__}"
+    if failure:
+        # Raised outside the except blocks, so the new error carries no __cause__
+        # or __context__: the original exception (whose text may include
+        # credential material) never appears in a formatted traceback or log.
+        raise _fail(failure)
     missing = [n for n in REQUIRED_DATA if not (CFG.data_dir / n).exists()]
     _status["required_missing"] = missing
     _log.info("assets restored", extra=fields(

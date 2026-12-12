@@ -207,6 +207,7 @@ def restore() -> int:
     if store is None:
         return 0
     n = 0
+    err = None
     try:
         for key in store.keys(""):
             top = key.split("/", 1)[0]
@@ -222,9 +223,13 @@ def restore() -> int:
             dest.write_bytes(data)
             n += 1
     except Exception as e:  # noqa: BLE001
-        _status["restore_error"] = type(e).__name__
-        _log.exception("state restore failed")
-        raise PersistError(f"state restore failed: {type(e).__name__}") from e
+        err = type(e).__name__
+    if err:
+        # Outside the except block: no exception chain, so a credential-bearing
+        # original error is not formatted into the start-up traceback.
+        _status["restore_error"] = err
+        _log.error("state restore failed", extra=fields(error_type=err))
+        raise PersistError(f"state restore failed: {err}")
     _status["restored_files"] = n
     _log.info("state restored", extra=fields(files=n))
     return n
@@ -262,42 +267,70 @@ def _cas_put(key: str, store: ObjectStore, produce) -> bytes:
         except PreconditionFailed:
             continue
         except Exception as e:  # noqa: BLE001
-            _log.exception("state upload failed", extra=fields(key=key))
-            raise PersistError(f"state upload failed for {key}: {type(e).__name__}") from e
+            err = type(e).__name__
+        # Raised outside the except block: no exception chain, so the original
+        # (possibly credential-bearing) error text is never formatted into logs.
+        _log.error("state upload failed", extra=fields(key=key, error_type=err))
+        raise PersistError(f"state upload failed for {key}: {err}")
     raise PersistError(f"state upload for {key} kept conflicting; not saved")
 
 
-def append_lines(path: Path, lines: Iterable[str]) -> None:
-    """Append lines to an append-only log, locally and durably.
+def append_lines(path: Path, lines: Iterable[str], key=None) -> int:
+    """Append lines to an append-only log, locally and durably; return how many
+    were actually added.
 
-    Only the *new* lines are merged into the newest remote content, so an append
+    Only the *new* lines are merged into the newest stored content, so an append
     from another instance is kept and a line another instance pruned is never
-    brought back by this one. The local file is closed before upload and replaced
-    by the stored result while the file lock is held."""
+    brought back by this one. ``key(line_bytes) -> str | None`` gives a stable
+    identity (e.g. an article id): a line whose identity is already present in the
+    newest stored content is dropped, so two concurrent writers cannot both add
+    "the same" record. The check runs on the newest content inside the retry loop
+    and under the file lock. The local file is replaced by the stored result while
+    the lock is held (and is closed before any upload)."""
     path = Path(path)
-    chunk = "".join(l.rstrip("\n") + "\n" for l in lines)
-    if not chunk:
-        return
+    new = [l.rstrip("\n").encode("utf-8") for l in lines if l.strip()]
+    if not new:
+        return 0
+    store, k = _get_store(), _key(path)
+
+    def fresh_lines(base: bytes) -> list[bytes]:
+        if key is None:
+            return list(new)              # no identity: identical lines are legitimate, keep them all
+        seen = {key(l) for l in base.splitlines()} - {None}
+        out = []
+        for l in new:
+            ident = key(l)
+            if ident is not None and ident in seen:
+                continue
+            if ident is not None:
+                seen.add(ident)
+            out.append(l)
+        return out
+
     with file_lock(path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(chunk)
-        store, key = _get_store(), _key(path)
-        if store is None or key is None:
-            return
-        new = chunk.encode("utf-8")
-        local = path.read_bytes()
+        local = path.read_bytes() if path.exists() else b""
+        if store is None or k is None:
+            add = fresh_lines(local)
+            if add:
+                with path.open("ab") as fh:
+                    fh.write(b"".join(l + b"\n" for l in add))
+            return len(add)
+        added = {"n": 0}
 
-        def produce(remote: bytes | None) -> bytes:
-            if remote is None:
-                return local                       # first upload: seed with the whole local log
-            have = set(remote.splitlines())
-            fresh = [l for l in new.splitlines() if l not in have]
-            return remote + b"".join(l + b"\n" for l in fresh)
+        def produce(remote: bytes | None) -> bytes | None:
+            base = remote if remote is not None else local     # first upload seeds from local
+            add = fresh_lines(base)
+            added["n"] = len(add)
+            payload = base + b"".join(l + b"\n" for l in add)
+            if remote is not None and not add:
+                return None
+            return payload or None
 
-        stored = _cas_put(key, store, produce)
+        stored = _cas_put(k, store, produce)
         if stored != local:
             _write_local(path, stored)
+        return added["n"]
 
 
 def rewrite_lines(path: Path, transform) -> bool:
