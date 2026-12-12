@@ -56,15 +56,29 @@ def fake(monkeypatch):
     return f
 
 
-def test_helper_applies_the_timeout_and_restores_the_default(fake):
-    eurostat_io.get_data_df(fake, "ei_bssi_m_r2", timeout=20)
-    assert fake.seen_timeout == [20] and fake.args == {"timeout": 120.0}
+def test_helper_never_touches_the_shared_request_settings(fake):
+    calls = []
+    fake.set_requests_args = lambda **kw: calls.append(kw)       # any mutation would be recorded
+    eurostat_io.get_data_df(fake, "ei_bssi_m_r2")
+    assert calls == [] and fake.args == {"timeout": 120.0}
 
 
-def test_helper_restores_the_timeout_even_when_the_download_fails(fake):
-    with pytest.raises(KeyError):
-        eurostat_io.get_data_df(fake, "no_such_dataset")
-    assert fake.args == {"timeout": 120.0}
+def test_concurrent_fetches_cannot_change_the_default(fake):
+    """Regression for the save/restore interleaving (A saves 120 and sets 20, B saves 20 ...)."""
+    import threading
+    errs = []
+
+    def worker():
+        try:
+            for _ in range(200):
+                eurostat_io.get_data_df(fake, "ei_bssi_m_r2")
+                eurostat_io.get_data_df(fake, "namq_10_a10")
+        except Exception as e:  # noqa: BLE001
+            errs.append(e)
+    ts = [threading.Thread(target=worker) for _ in range(8)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert not errs and fake.args == {"timeout": 120.0}
+    assert set(fake.seen_timeout) == {120.0}
 
 
 def test_sentiment_fetcher_returns_data(fake):
