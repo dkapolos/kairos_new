@@ -73,12 +73,25 @@ a Google OIDC token from `kairos-invoker` (audience = the service URL the job wa
 * Queue limit: `KAIROS_JOBS_MAX_ACTIVE` (default 20) pending+running jobs, then HTTP 429 with
   `Retry-After: 60`. The limit is enforced by **slot objects** (`jobs-active/slot-NNN`, created with
   `if_generation_match=0`, so exactly one concurrent request gets each slot); there is no count-then-add.
+* Each slot records `job_id` and `reserved_at`. `create()` reserves the slot *before* writing the job record,
+  so the sweeper leaves a slot without a record alone for `RESERVATION_GRACE_S` (120 s) and then reclaims it
+  with a generation-checked delete (never a slot that has since changed hands); `create()` re-checks that it
+  still holds its slot after writing and refuses to run the job otherwise.
 * A job whose Cloud Tasks dispatch fails is **not** lost and does not return a 500: the job keeps its
   slot and id (`dispatch_failed`), the caller gets the id, and the next poll or sweep re-dispatches it
   immediately (task names are deterministic and the lease admits one runner, so a retry cannot run the
   analysis twice). After 5 failed dispatches it becomes `error` and frees its slot.
 * A worker that loses its lease raises `JobCancelled` from its progress callback, checked on every call;
-  long handlers such as the showcase must let it propagate (they do) and stop at the next stage boundary. Cloud Tasks runs at most 4 jobs at once.
+  long handlers must let it propagate. The showcase does, and so does the news refresh (checkpoints before
+  each fetch, before each LLM extraction and immediately before the append, prune and state writes) and the
+  Twin sync (before each sector). Cancellation is cooperative: work already inside one fetch, one LLM call or
+  one sector finishes, and a write issued in the instant between the last check and the lease being taken
+  cannot be recalled (there is no fencing token on the bucket writes).
+* News downloads (RSS, Google News, GDELT) have a hard **total** deadline (`_FEED_TIMEOUT_S`, 20 s) and an
+  8 MB cap, enforced on a helper thread; a source that trickles bytes yields "no articles". News records are
+  deduplicated by article id against the newest stored content inside the serialized append.
+* Error handling on start-up paths (`assets.restore`, `persist.restore`, state uploads) raises a fresh error
+  outside the `except` block, so no credential-bearing original exception is chained into logs or tracebacks. Cloud Tasks runs at most 4 jobs at once.
 * Keep `--max-instances 1` while Twin reads are served from instance-local disk.
 * Jobs are retained 7 days (bucket lifecycle rule).
 
