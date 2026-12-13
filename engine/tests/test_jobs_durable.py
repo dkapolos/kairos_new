@@ -207,8 +207,10 @@ def client(env, monkeypatch):
     return TestClient(api.app)
 
 
-def test_http_async_flow_matches_existing_contract(client, env):
+def test_http_async_flow_matches_existing_contract(client, env, monkeypatch):
     store, q = env
+    # a candidate revision URL is used only because the operator allowlisted it
+    monkeypatch.setenv("KAIROS_ALLOWED_SERVICE_URLS", "https://kairos-x.europe-west1.run.app")
     r = client.post("/ask/async", json={"question": "hello there", "sector": "M"},
                     headers={"host": "kairos-x.europe-west1.run.app"})
     assert r.status_code == 202
@@ -269,10 +271,11 @@ def test_scheduled_twin_sync_uses_watch_once_and_reports(monkeypatch):
     assert progress[-1] == (2, 2, "C")
 
 
-def test_stalled_job_is_resumed_on_the_url_that_notices_it(env):
+def test_stalled_job_is_resumed_on_the_url_that_notices_it(env, monkeypatch):
     """A job created on a revision that was later removed is re-queued to the
-    live URL of whoever polls it, not to the dead one."""
+    live URL of whoever polls it (an allowlisted one), not to the dead one."""
     store, q = env
+    monkeypatch.setenv("KAIROS_ALLOWED_SERVICE_URLS", "https://live.run.app")
     jid = jd.create("t", {}, "https://dead-revision.run.app")
     rec, gen = jd._read(jid)
     rec.update(status="running", lease_until=time.time() - 1, attempts=1, updated_at=1)
@@ -581,3 +584,143 @@ def test_finalize_failure_cleans_up_only_this_jobs_resources(env, monkeypatch):
     assert jd._read(other)[0] is not None and jd._active_count() == 1       # the other job is untouched
     assert len([k for k in store.objects if k.startswith("jobs/")]) == 1    # our record was removed
     assert len(q.tasks) == 1                                                # nothing dispatched for the failed one
+
+
+# ------------- review: the Host header must never choose a task target or OIDC audience
+EVIL_HOSTS = [
+    "attacker.example.com",
+    "attacker.run.app",                     # looks like Cloud Run, belongs to someone else
+    "evil-svc-abc123-ew.a.run.app",
+    "svc.run.app.attacker.com",             # trusted name as a prefix
+    "attacker.com/svc.run.app",
+    "svc.run.app@attacker.run.app",
+    "attacker.run.app:443",
+    "",                                     # missing/blank
+    "localhost",
+]
+
+
+@pytest.fixture
+def audiences(client, monkeypatch):
+    """Capture every OIDC audience the engine is asked to verify against."""
+    seen = []
+    base = api._verify_google_oidc
+
+    def spy(tok, aud):
+        seen.append(aud)
+        return base(tok, aud)
+    monkeypatch.setattr(api, "_verify_google_oidc", spy)
+    return seen
+
+
+@pytest.mark.parametrize("host", EVIL_HOSTS)
+def test_untrusted_host_cannot_choose_task_target_or_oidc_audience(client, env, audiences, host):
+    store, q = env
+    r = client.post("/ask/async", json={"question": "hello there", "sector": "M"}, headers={"host": host})
+    assert r.status_code == 202
+    assert q.tasks[-1][1] == "https://svc.run.app"                       # canonical, whatever the Host said
+    jid = r.json()["job_id"]
+    client.post(f"/internal/jobs/{jid}/run", headers={"authorization": "Bearer good", "host": host})
+    assert audiences and set(audiences) == {"https://svc.run.app"}       # audience never taken from the Host
+    assert all("attacker" not in t[1] for t in q.tasks)
+
+
+def test_recovery_poll_with_an_evil_host_requeues_to_the_canonical_service(env, monkeypatch):
+    store, q = env
+    jid = _make()
+    rec, gen = jd._read(jid)
+    rec.update(status="running", lease_until=time.time() - 1, attempts=1, updated_at=1)
+    store.put(f"jobs/{jid}.json", __import__("json").dumps(rec).encode(), if_generation_match=gen)
+    from starlette.requests import Request
+    req = Request({"type": "http", "headers": [(b"host", b"attacker.run.app")], "method": "GET",
+                   "path": "/", "query_string": b"", "client": ("1.2.3.4", 1)})
+    jd.get(jid, api._service_base_url(req))
+    assert q.tasks[-1][1] == "https://svc.run.app" and jd._read(jid)[0]["base_url"] == "https://svc.run.app"
+
+
+def test_configured_canonical_url_is_used_even_when_host_is_a_different_trusted_alias(client, env, audiences):
+    store, q = env
+    r = client.post("/ask/async", json={"question": "hello there", "sector": "M"}, headers={"host": "svc.run.app"})
+    assert r.status_code == 202 and q.tasks[-1][1] == "https://svc.run.app"
+    from kairos.core import trust
+    assert trust.resolve_base_url("SVC.RUN.APP:443") == "https://svc.run.app"      # case and port do not matter
+
+
+def test_allowlisted_candidate_revision_runs_its_own_jobs(client, env, audiences, monkeypatch):
+    store, q = env
+    cand = "cand---svc-abc-ew.a.run.app"
+    monkeypatch.setenv("KAIROS_ALLOWED_SERVICE_URLS", f"https://{cand}, https://other---svc-abc-ew.a.run.app")
+    r = client.post("/ask/async", json={"question": "hello there", "sector": "M"}, headers={"host": cand})
+    assert q.tasks[-1][1] == f"https://{cand}"
+    jid = r.json()["job_id"]
+    client.post(f"/internal/jobs/{jid}/run", headers={"authorization": "Bearer good", "host": cand})
+    assert audiences[-1] == f"https://{cand}"
+    # an allowlisted URL is chosen only by an exact Host match; a look-alike is not
+    r2 = client.post("/ask/async", json={"question": "hello again", "sector": "M"},
+                     headers={"host": "cand---svc-abc-ew.a.run.app.attacker.com"})
+    assert q.tasks[-1][1] == "https://svc.run.app"
+
+
+def test_invalid_allowlist_entries_are_ignored(monkeypatch):
+    from kairos.core import trust
+    monkeypatch.setenv("KAIROS_SERVICE_URL", "https://svc.run.app")
+    monkeypatch.setenv("KAIROS_ALLOWED_SERVICE_URLS",
+                       "http://plain.run.app, https://*.run.app, https://u:p@x.run.app, https://x.run.app/path, "
+                       "https://x.run.app:8443, not a url, https://ok---svc.run.app")
+    assert trust.trusted_base_urls() == ["https://svc.run.app", "https://ok---svc.run.app"]
+    assert not trust.is_trusted("https://attacker.run.app") and trust.is_trusted("https://ok---svc.run.app/")
+
+
+def test_no_configured_url_fails_closed(client, env, monkeypatch):
+    store, q = env
+    monkeypatch.delenv("KAIROS_SERVICE_URL", raising=False)
+    monkeypatch.delenv("KAIROS_ALLOWED_SERVICE_URLS", raising=False)
+    n_tasks = len(q.tasks)
+    r = client.post("/ask/async", json={"question": "hello there", "sector": "M"}, headers={"host": "attacker.run.app"})
+    assert r.status_code == 503 and len(q.tasks) == n_tasks              # no task, nothing dispatched
+    assert not [k for k in store.objects if k.startswith(("jobs/", "jobs-active/"))]   # no job or slot left behind
+    called = []
+    monkeypatch.setattr(api, "_verify_google_oidc", lambda tok, aud: called.append(aud) or {})
+    r2 = client.post("/internal/jobs/abc/run", headers={"authorization": "Bearer good", "host": "attacker.run.app"})
+    assert r2.status_code == 503 and called == []                        # no token verified against a Host-derived audience
+
+
+class _Session:
+    def __init__(self):
+        self.posts = []
+
+    def post(self, url, json=None, timeout=None):
+        self.posts.append((url, json))
+        return type("R", (), {"status_code": 200})()
+
+
+def test_cloud_tasks_client_refuses_untrusted_targets_and_uses_trusted_audience(monkeypatch):
+    monkeypatch.setenv("KAIROS_SERVICE_URL", "https://svc.run.app")
+    monkeypatch.delenv("KAIROS_ALLOWED_SERVICE_URLS", raising=False)
+    monkeypatch.setenv("KAIROS_TASKS_QUEUE", "projects/p/locations/l/queues/q")
+    monkeypatch.setenv("KAIROS_INVOKER_SA", SA)
+    sess = _Session()
+    tq = jd.TaskQueue()
+    monkeypatch.setattr(tq, "_http", lambda: sess)
+    for evil in ("https://attacker.run.app", "http://svc.run.app", "https://svc.run.app.attacker.com", ""):
+        with pytest.raises(Exception, match="untrusted"):
+            tq.enqueue("job1", evil, "s0")
+    assert sess.posts == []                                              # no task, hence no OIDC token, for any of them
+    tq.enqueue("job1", "https://SVC.run.app/", "s0")
+    (url, body), = sess.posts
+    req = body["task"]["httpRequest"]
+    assert req["url"] == "https://svc.run.app/internal/jobs/job1/run"
+    assert req["oidcToken"] == {"serviceAccountEmail": SA, "audience": "https://svc.run.app"}
+
+
+def test_job_created_on_a_since_removed_candidate_is_redispatched_to_the_canonical_service(env, monkeypatch):
+    store, q = env
+    monkeypatch.setenv("KAIROS_ALLOWED_SERVICE_URLS", "https://cand---svc.run.app")
+    jid = jd.create("t", {}, "https://cand---svc.run.app")
+    assert q.tasks[-1][1] == "https://cand---svc.run.app"
+    monkeypatch.delenv("KAIROS_ALLOWED_SERVICE_URLS")                    # candidate removed from the allowlist
+    rec, gen = jd._read(jid)
+    rec.update(status="running", lease_until=time.time() - 1, attempts=1, updated_at=1)
+    store.put(f"jobs/{jid}.json", __import__("json").dumps(rec).encode(), if_generation_match=gen)
+    jd.get(jid)
+    assert q.tasks[-1][1] == "https://svc.run.app"

@@ -55,7 +55,7 @@ def _prune_expired() -> None:
 def create_job(kind: str | None = None, payload: dict | None = None,
                base_url: str | None = None) -> str:
     if kind is not None and durable():
-        return jobs_durable.create(kind, payload or {}, base_url or os.getenv("KAIROS_SERVICE_URL", ""))
+        return jobs_durable.create(kind, payload or {}, base_url or "")
     job_id = uuid.uuid4().hex
     with _lock:
         _prune_expired()

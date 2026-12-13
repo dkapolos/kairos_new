@@ -37,7 +37,7 @@ import time
 import uuid
 from typing import Any, Callable
 
-from . import persist
+from . import persist, trust
 from .cancel import JobCancelled
 from .obs import fields, get_logger
 
@@ -82,7 +82,12 @@ class TaskQueue:
         return self._session
 
     def enqueue(self, job_id: str, base_url: str, attempt_tag: str) -> None:
-        url = f"{base_url.rstrip('/')}/internal/jobs/{job_id}/run"
+        # Last line of defence: never create a task (which carries an invoker-account
+        # OIDC token) for a URL that is not in the server-controlled trusted set.
+        if not trust.is_trusted(base_url):
+            raise trust.NoTrustedTarget("refusing to dispatch to an untrusted service URL")
+        base_url = trust.normalize(base_url)
+        url = f"{base_url}/internal/jobs/{job_id}/run"
         body = {"task": {
             # A deterministic name makes re-enqueueing the same attempt idempotent.
             "name": f"{self.queue}/tasks/{job_id}-{attempt_tag}",
@@ -91,7 +96,7 @@ class TaskQueue:
                 "httpMethod": "POST", "url": url,
                 "headers": {"Content-Type": "application/json"},
                 "body": base64.b64encode(b"{}").decode(),
-                "oidcToken": {"serviceAccountEmail": self.invoker, "audience": base_url.rstrip("/")},
+                "oidcToken": {"serviceAccountEmail": self.invoker, "audience": base_url},
             }}}
         r = self._http().post(f"https://cloudtasks.googleapis.com/v2/{self.queue}/tasks", json=body, timeout=30)
         if r.status_code == 409:      # same task name already queued/finished recently
@@ -223,8 +228,20 @@ def _release(job_id: str, rec: dict | None = None) -> None:
 
 
 # ---------------------------------------------------------------- public API
+def _trusted_target(base_url: str | None) -> str:
+    """``base_url`` if it is a trusted service URL, else the canonical one; raises
+    ``NoTrustedTarget`` (fail closed) when nothing is configured."""
+    if base_url and trust.is_trusted(base_url):
+        return trust.normalize(base_url)
+    canonical = trust.resolve_base_url(None)
+    if not canonical:
+        raise trust.NoTrustedTarget("no trusted service URL is configured (KAIROS_SERVICE_URL)")
+    return canonical
+
+
 def create(kind: str, payload: dict, base_url: str) -> str:
     max_active = int(os.getenv("KAIROS_JOBS_MAX_ACTIVE", DEFAULT_MAX_ACTIVE))
+    base_url = _trusted_target(base_url)               # before any slot is reserved
     job_id = uuid.uuid4().hex
     slot = _reserve_slot(job_id, max_active)          # raises QueueFull; atomic
     rec = {"job_id": job_id, "kind": kind, "payload": payload, "base_url": base_url,
@@ -257,7 +274,9 @@ def create(kind: str, payload: dict, base_url: str) -> str:
 
 def _enqueue(job_id: str, rec: dict) -> None:
     seq = rec.get("enqueue_seq", 0)
-    _get_queue().enqueue(job_id, rec["base_url"], f"s{seq}")
+    # A stored URL that is no longer trusted (e.g. a candidate revision removed from
+    # the allowlist) is replaced by the canonical service URL, so recovery still works.
+    _get_queue().enqueue(job_id, _trusted_target(rec.get("base_url")), f"s{seq}")
 
 
 def _dispatch(job_id: str, rec: dict) -> bool:

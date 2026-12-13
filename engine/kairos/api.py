@@ -361,23 +361,25 @@ def _chart_to_json(chart: Any) -> dict[str, Any] | None:
         return None
 
 
-_RUN_APP_HOST = re.compile(r"^[a-z0-9.-]+\.run\.app$")
-
-
 def _service_base_url(request: Request) -> str:
-    """The https URL this request reached, used as the target and OIDC
-    audience of queued tasks, so a tagged candidate revision runs its own jobs.
-    Only *.run.app hosts are accepted; anything else uses the configured URL."""
-    host = (request.headers.get("host") or "").split(":")[0].lower()
-    if _RUN_APP_HOST.match(host):
-        return f"https://{host}"
-    return os.getenv("KAIROS_SERVICE_URL", "").rstrip("/")
+    """The trusted service URL for this request: the target and OIDC audience of
+    queued tasks and of incoming invoker tokens. Never derived from the Host header
+    itself — it may only *select* among the operator-configured URLs
+    (KAIROS_SERVICE_URL plus KAIROS_ALLOWED_SERVICE_URLS), so a tagged candidate
+    revision on an allowlisted URL runs its own jobs and any other host resolves
+    to the canonical URL. Empty when nothing is configured (callers fail closed)."""
+    from .core import trust
+    return trust.resolve_base_url(request.headers.get("host")) or ""
 
 
 def _create_job_or_429(kind: str, payload: dict[str, Any], request: Request) -> str:
     from .core.jobs_durable import QueueFull
+    from .core.trust import NoTrustedTarget
     try:
         return jobs.create_job(kind, payload, base_url=_service_base_url(request))
+    except NoTrustedTarget as e:
+        # fail closed: no task is created and no job is left behind
+        raise HTTPException(status_code=503, detail="job service URL is not configured") from e
     except QueueFull as e:
         raise HTTPException(status_code=429, detail=str(e) + "; try again shortly",
                             headers={"Retry-After": "60"}) from e
@@ -397,8 +399,11 @@ def require_invoker(request: Request, authorization: str | None = Header(None)) 
     scheme, _, token = (authorization or "").partition(" ")
     if not sa or scheme.lower() != "bearer" or not token:
         raise HTTPException(status_code=401, detail="invoker credentials required")
+    audience = _service_base_url(request)
+    if not audience:
+        raise HTTPException(status_code=503, detail="service URL is not configured")
     try:
-        claims = _verify_google_oidc(token, _service_base_url(request))
+        claims = _verify_google_oidc(token, audience)
     except Exception:  # noqa: BLE001
         raise HTTPException(status_code=401, detail="invalid invoker token") from None
     if claims.get("email") != sa or not claims.get("email_verified"):
