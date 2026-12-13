@@ -549,8 +549,13 @@ def extract_sectors(question: str) -> list[str]:
     """Pull NACE sectors from a question. Recognizes single letters mentioned as
     'sector X' / 'sectors M, J' and friendly words like 'manufacturing'."""
     import re
+    from .sector_request import mask_codes, parse_sector_mentions
+    # explicit codes first, read as WHOLE codes in every dash spelling: "R–S" is the band R-S (never
+    # sectors R and S) and "C10–C12" is never "C"; the text is then masked so their letters are not re-read
+    coded = [c for c in parse_sector_mentions(question)["sectors"] if c in _SUBSECTOR_CODES]
+    question = mask_codes(question)
     q = question.lower()
-    found = []
+    found = list(coded)
     # explicit 'sector M' or 'sectors M, J and K'. Each letter is anchored with
     # \b so it must be a standalone token — without it, "sector manufacturing"
     # matched as sector M (grabbing just the word's first letter), and "sector
@@ -584,10 +589,7 @@ def extract_sectors(question: str) -> list[str]:
     # explicit EU KLEMS sub-sector codes typed verbatim ("C10-C12", "J62-J63")
     # — checked against the whitelist so this stays a precise match, not a
     # free regex that could grab unrelated alphanumeric tokens.
-    qu = question.upper()
-    for code in _SUBSECTOR_CODES:
-        if code in qu and code not in found:
-            found.insert(0, code)
+    # (whole codes, in the order typed, were read above; the masked text holds no code any more)
     # friendly sub-sector/product words (checked BEFORE the coarser
     # single-letter words below, so "furniture" resolves to C31-C33, not
     # just generic "C" Manufacturing, when both would otherwise match).
@@ -685,6 +687,14 @@ def route(question: str, exclude: frozenset[str] = frozenset()) -> dict:
         return {"skill_id": "resilience_all",
                 "rationale": "Resilience question covering all sectors -> all-sectors workflow "
                              "(one analysis per supported sector, then a cross-sector synthesis).",
+                "source": "rule"}
+    # A resilience question that NAMES several sectors by code ("C10–C12, R–S and M") is the multi-sector
+    # workflow over exactly those sectors — never a single-sector run on the first or on a stray letter.
+    from .sector_request import multi_sector_request
+    if "resilience_all" not in exclude and multi_sector_request(question):
+        return {"skill_id": "resilience_all",
+                "rationale": "Resilience question naming several sectors -> multi-sector workflow "
+                             "over exactly the sectors named.",
                 "source": "rule"}
     llm = get_llm()
     if llm.available:
@@ -829,6 +839,22 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
         skill = SKILL_BY_ID["resilience_all"]
         decision = {**decision, "skill_id": skill.id,
                     "rationale": "All-sectors resilience request -> all-sectors workflow."}
+    named_request = None
+    if skill.id in ("resilience", "resilience_all") and not sector_locked and forced != "resilience_all":
+        from .sector_request import clarification_text, multi_sector_request
+        named_request = multi_sector_request(question)
+        if named_request and named_request["unsupported"]:
+            # an unsupported / ambiguous code: ask, never run a different sector in its place
+            return {"question": question, "skill_id": "clarify", "skill_title": "Clarification needed",
+                    "rationale": "A sector code in the question is not supported.",
+                    "needs_clarification": True, "slot": "sector_codes", "intended_skill": "resilience_all",
+                    "clarification": clarification_text(named_request),
+                    "router_critic": router_critic, "rerouted_from": rerouted_from}
+        if named_request:
+            skill = SKILL_BY_ID["resilience_all"]
+            decision = {**decision, "skill_id": skill.id,
+                        "rationale": "Resilience question naming several sectors -> multi-sector workflow "
+                                     "over exactly the sectors named."}
     if (sector is None and not extract_sectors(question)
             and skill.id not in _SECTOR_AGNOSTIC_SKILLS
             and not _asks_which_sector(question)):
@@ -891,7 +917,8 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
         # have defaulted to "M" above) is deliberately NOT used here.
         from ..core.resilience_all import run_all_sectors
         opts = multi_sector or {}
-        ra = run_all_sectors(opts.get("sectors"), scope=opts.get("scope", "sections"), on_progress=on_progress)
+        wanted = opts.get("sectors") or (named_request["sectors"] if named_request else None)
+        ra = run_all_sectors(wanted, scope=opts.get("scope", "sections"), on_progress=on_progress)
         extra["resilience_all"] = ra
         extra["sectors_used"] = list(ra["requested_sectors"])
         state = {}
