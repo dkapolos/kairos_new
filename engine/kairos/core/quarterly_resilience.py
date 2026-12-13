@@ -19,6 +19,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from . import eurostat_io
 from .live_cache import cached_fetch
 
 # NACE A*10 sector code in namq_10_a10 -> our sector letter
@@ -70,10 +71,8 @@ def fetch_quarterly_va(sector: str = "C") -> pd.DataFrame | None:
         return None
     nace = NACE_A10.get(sector, sector)
     try:
-        # explicit timeout: the eurostat package defaults to 120s per call
-        # when none is given, which would let one slow/unresponsive endpoint
-        # stall this fetcher for minutes with no user-visible progress.
-        df = eurostat.get_data_df("namq_10_a10", timeout=20)
+        # eurostat 1.x takes no per-call timeout; see eurostat_io.
+        df = eurostat_io.get_data_df(eurostat, "namq_10_a10")
     except Exception:  # noqa: BLE001
         return None
     if df is None or df.empty:

@@ -10,12 +10,14 @@ Usage:
     get_job(job_id)  # -> {"status": ..., "progress": ..., "result": ..., "error": ...}
 """
 from __future__ import annotations
+import os
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
+from . import jobs_durable
 from .obs import fields, get_logger
 
 _log = get_logger("jobs")
@@ -27,24 +29,47 @@ _lock = threading.Lock()
 _jobs: dict[str, dict[str, Any]] = {}
 
 
+# kind -> handler(payload, on_progress) -> result. Durable jobs are re-run from
+# (kind, payload) in another process, so the work cannot be a closure.
+_HANDLERS: dict[str, Callable[[dict, Callable[[int, int, str], None]], dict]] = {}
+
+
+def register(kind: str, handler: Callable[[dict, Callable[[int, int, str], None]], dict]) -> None:
+    _HANDLERS[kind] = handler
+
+
+def handler_for(kind: str):
+    return _HANDLERS[kind]
+
+
+def durable() -> bool:
+    return jobs_durable.enabled()
+
+
 def _prune_expired() -> None:
     cutoff = time.time() - _JOB_TTL_SECONDS
     for job_id in [j for j, v in _jobs.items() if v["created_at"] < cutoff]:
         del _jobs[job_id]
 
 
-def create_job() -> str:
+def create_job(kind: str | None = None, payload: dict | None = None,
+               base_url: str | None = None) -> str:
+    if kind is not None and durable():
+        return jobs_durable.create(kind, payload or {}, base_url or "")
     job_id = uuid.uuid4().hex
     with _lock:
         _prune_expired()
         _jobs[job_id] = {
             "status": "pending", "progress": None, "result": None,
             "error": None, "created_at": time.time(),
+            "kind": kind, "payload": payload,
         }
     return job_id
 
 
 def update_progress(job_id: str, step: int, total: int, name: str) -> None:
+    if durable():
+        return        # durable workers report progress through their own callback
     with _lock:
         job = _jobs.get(job_id)
         if job is not None:
@@ -52,7 +77,15 @@ def update_progress(job_id: str, step: int, total: int, name: str) -> None:
             job["progress"] = {"step": step, "total": total, "name": name}
 
 
-def submit(job_id: str, fn: Callable[[], dict]) -> None:
+def submit(job_id: str, fn: Callable[[], dict] | None = None) -> None:
+    if durable():
+        return        # create_job() already queued the task
+    if fn is None:
+        with _lock:
+            job = _jobs[job_id]
+            kind, payload = job["kind"], job["payload"]
+        fn = lambda: _HANDLERS[kind](payload or {}, lambda i, n, name: update_progress(job_id, i, n, name))  # noqa: E731
+
     def _run() -> None:
         with _lock:
             job = _jobs.get(job_id)
@@ -83,16 +116,22 @@ def submit(job_id: str, fn: Callable[[], dict]) -> None:
     _executor.submit(_run)
 
 
-def get_job(job_id: str) -> dict[str, Any] | None:
+def get_job(job_id: str, base_url: str | None = None) -> dict[str, Any] | None:
+    if durable():
+        return jobs_durable.get(job_id, base_url)
     with _lock:
         job = _jobs.get(job_id)
-        return dict(job) if job is not None else None
+        if job is None:
+            return None
+        return {k: v for k, v in job.items() if k not in ("kind", "payload")}
 
 
 def stats() -> dict[str, int]:
     """Counts by status, for operational diagnostics. Also drops expired
     jobs, so an idle instance does not keep an hour-old result (a full answer
     with its table) in memory until the next job happens to be created."""
+    if durable():
+        return jobs_durable.stats()
     with _lock:
         _prune_expired()
         out = {"total": len(_jobs), "pending": 0, "running": 0, "done": 0, "error": 0}

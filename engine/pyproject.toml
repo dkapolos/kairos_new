@@ -30,6 +30,7 @@ dev = ["pytest>=8.0"]
 nowcast = ["eurostat>=1.0", "pytrends>=4.9", "requests>=2.31", "yfinance>=0.2.0"]
 news = ["feedparser>=6.0", "requests>=2.31"]
 xai = ["shap>=0.44"]
+gcp = ["google-cloud-storage>=3.0", "google-auth>=2.30"]
 dashboard = ["streamlit>=1.30",
     "fastapi>=0.110",
     "uvicorn>=0.27", "plotly>=5.18", "slowapi>=0.1.9"]

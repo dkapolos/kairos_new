@@ -62,6 +62,7 @@ import numpy as np
 import pandas as pd
 
 from .config import CFG
+from . import persist
 
 TWIN_VERSION = 1
 ALERT_THRESHOLD = 0.55          # same cut agent_nowcasting uses for alert_countries
@@ -297,6 +298,7 @@ def save(twin: TwinState) -> Path:
     """
     path = twin_path(twin.sector, twin.quarter)
     _atomic_write_text(path, json.dumps(twin.to_dict(), indent=2, default=str))
+    persist.sync_file(path)
 
     prev = _last_history_entry(twin.sector, twin.quarter)
     entry = {
@@ -310,8 +312,7 @@ def save(twin: TwinState) -> Path:
         "code_version": twin.provenance.get("code_version"),
         "data_through": twin.macro.get("data_through"),
     }
-    with history_path(twin.sector).open("a") as fh:
-        fh.write(json.dumps(entry) + "\n")
+    persist.append_lines(history_path(twin.sector), [json.dumps(entry)])
     return path
 
 
@@ -1015,8 +1016,7 @@ def watch_once(sector: str = "M", quarter: str | None = None,
                 "to_snapshot_id": new.snapshot_id,
                 "interpretation": d["interpretation"],
             }
-            with alerts_path(sector).open("a") as fh:
-                fh.write(json.dumps(event) + "\n")
+            persist.append_lines(alerts_path(sector), [json.dumps(event)])
             if webhook_url:
                 _post_webhook(webhook_url, event)
     return {"twin": new, "changed": changed, "alert_event": event}

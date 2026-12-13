@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import CFG
+from . import persist
 
 # ----------------------------- sources -----------------------------
 # ECB is the only institution whose own press RSS answered a plain,
@@ -194,24 +195,101 @@ def _sector_query(sector: str) -> str:
 # run, matching the never-crash-on-a-down-source convention used throughout
 # nowcasting.py/leading_indicators.py.
 
-_FEED_TIMEOUT_S = 20
+_FEED_TIMEOUT_S = 20           # overall deadline for one download (seconds)
+_FEED_MAX_BYTES = 8 * 1024 * 1024
+_READ_SLICE_S = 5              # per-recv socket timeout, so the worker notices the deadline quickly
+
+
+_CLEANUP_S = 3                 # how long the caller waits for the helper to wind down after interrupting it
+
+
+def _interrupt(resp) -> None:
+    """Break a read that is blocked on ``resp`` from another thread.
+
+    Checking a deadline between chunks cannot interrupt a read that is still
+    waiting for the rest of its chunk while a server trickles bytes, so the
+    socket itself is shut down (urllib3 >= 2.3 ``HTTPResponse.shutdown()``, pinned
+    in constraints.txt), which makes the blocked recv return, then closed."""
+    if resp is None:
+        return
+    try:
+        resp.raw.shutdown()
+    except Exception:  # noqa: BLE001  (older urllib3 / already closed)
+        try:
+            import socket
+            resp.raw._connection.sock.shutdown(socket.SHUT_RDWR)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        resp.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _download(url: str, headers: dict | None = None, total_s: float | None = None,
+              max_bytes: int = _FEED_MAX_BYTES) -> bytes:
+    """GET ``url`` with a hard *total* deadline, leaving nothing running after it.
+
+    requests' ``timeout`` bounds the connect and each individual read, not the
+    whole download, so a server that trickles bytes can hold a refresh forever. The
+    body is streamed on a helper thread. At ``total_s`` the caller raises
+    ``TimeoutError`` and first *interrupts* the helper's response (socket shutdown
+    + close), then waits up to ``_CLEANUP_S`` for it to exit, so no thread or
+    connection is abandoned. Size is capped too. Residual limit: while the server
+    is still sending the response *headers* there is no response object to
+    interrupt yet; that phase is bounded only by the connect/read timeouts and the
+    helper exits as soon as it returns. Every fetcher turns an exception into
+    "no articles"."""
+    import requests
+    total_s = _FEED_TIMEOUT_S if total_s is None else total_s
+    deadline = time.monotonic() + total_s
+    out: dict[str, Any] = {}
+    state: dict[str, Any] = {"resp": None, "abort": False}
+
+    def work() -> None:
+        try:
+            with requests.get(url, headers=headers, stream=True,
+                              timeout=(min(5, total_s), min(_READ_SLICE_S, total_s))) as r:
+                state["resp"] = r
+                if state["abort"]:
+                    raise TimeoutError(f"download exceeded {total_s}s")
+                r.raise_for_status()
+                buf = bytearray()
+                for chunk in r.iter_content(chunk_size=4096):
+                    if state["abort"] or time.monotonic() > deadline:
+                        raise TimeoutError(f"download exceeded {total_s}s")
+                    buf += chunk
+                    if len(buf) > max_bytes:
+                        raise ValueError("response too large")
+                out["data"] = bytes(buf)
+        except BaseException as e:  # noqa: BLE001
+            out["err"] = e
+
+    t = threading.Thread(target=work, daemon=True, name="kairos-news-download")
+    t.start()
+    t.join(total_s)
+    if t.is_alive():
+        state["abort"] = True
+        _interrupt(state["resp"])
+        t.join(_CLEANUP_S)
+        raise TimeoutError(f"download exceeded {total_s}s")
+    if "err" in out:
+        raise out["err"]
+    return out["data"]
 
 
 def _parse_feed(url: str):
-    """Download a feed with a bounded timeout, then hand the bytes to
+    """Download a feed with a bounded total time, then hand the bytes to
     feedparser. `feedparser.parse(url)` opens the URL itself with NO timeout,
     so one unresponsive publisher could hold a refresh job (and its worker
-    thread) forever. Same parser, same entries; only the download is bounded,
-    matching the 20s every other fetcher in this module uses. Raises on a
-    failed download, which every caller already turns into "no articles"."""
+    thread) forever. Same parser, same entries; only the download is bounded.
+    Raises on a failed download, which every caller already turns into
+    "no articles"."""
     import feedparser
-    import requests
-    r = requests.get(url, timeout=_FEED_TIMEOUT_S, headers={
+    return feedparser.parse(_download(url, headers={
         "User-Agent": getattr(feedparser, "USER_AGENT", "Mozilla/5.0"),
         "Accept": "application/atom+xml, application/rss+xml, application/xml;q=0.9, */*;q=0.8",
-    })
-    r.raise_for_status()
-    return feedparser.parse(r.content)
+    }))
 
 
 def fetch_rss(url: str, name: str) -> list[dict]:
@@ -264,14 +342,10 @@ def fetch_gdelt_articles(query: str, max_records: int = 20, timespan: str = "3d"
     r.json() and is caught below like any other unavailable source. Callers
     (refresh()) are responsible for spacing repeated calls."""
     try:
-        import requests
         url = ("https://api.gdeltproject.org/api/v2/doc/doc"
                f"?query={urllib.parse.quote(query)}&mode=artlist"
                f"&maxrecords={max_records}&format=json&sort=hybridrel&timespan={timespan}")
-        r = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
-        if r.status_code != 200:
-            return []
-        data = r.json()
+        data = json.loads(_download(url, headers={"User-Agent": "Mozilla/5.0"}))
         arts = data.get("articles", []) if isinstance(data, dict) else []
         out = []
         for a in arts:
@@ -413,39 +487,61 @@ def _load_ids() -> set[str]:
     return {r["id"] for r in _load_all() if "id" in r}
 
 
-# A refresh job and an on-demand fetch can run as two threads of this one
-# process. _prune() reads the whole store and writes it back, so an append
-# landing in between used to be silently dropped; this lock makes the two
-# take turns.
-_STORE_LOCK = threading.Lock()
+# A refresh job and an on-demand fetch can run as two threads of this process,
+# and Cloud Run may run several instances. Appends and the age-pruning rewrite
+# both go through persist.append_lines / persist.rewrite_lines: a per-file lock
+# orders the local file operations, and generation-checked read-modify-write
+# against the stored copy orders them across instances (an append is never lost
+# and a pruned article is never brought back).
+
+def _record_id(line: bytes) -> str | None:
+    try:
+        rid = json.loads(line).get("id")
+    except Exception:  # noqa: BLE001
+        return None
+    return rid if isinstance(rid, str) and rid else None
 
 
-def _append_records(records: list[dict]) -> None:
+def _append_records(records: list[dict]) -> int:
+    """Append records, skipping any whose article id is already stored. The id
+    check runs on the newest stored content inside persist's serialized, retried
+    append, so two concurrent refreshes (threads or instances) that fetched the
+    same article cannot both add it with different timestamps. Returns the
+    number actually added."""
     if not records:
-        return
-    with _STORE_LOCK, _store_path().open("a", encoding="utf-8") as f:
-        for r in records:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        return 0
+    return persist.append_lines(
+        _store_path(), [json.dumps(r, ensure_ascii=False) for r in records], key=_record_id)
+
+
+def _prune_transform(max_age_days: int):
+    def transform(data: bytes) -> bytes:
+        cutoff = time.time() - max_age_days * 86400
+        out: list[bytes] = []
+        dropped = False
+        for raw in data.splitlines():
+            if not raw.strip():
+                continue
+            try:
+                rec = json.loads(raw)
+            except Exception:  # noqa: BLE001
+                out.append(raw)
+                continue
+            if rec.get("fetched_at_epoch", cutoff) >= cutoff:
+                out.append(raw)
+            else:
+                dropped = True
+        return b"".join(l + b"\n" for l in out) if dropped else data
+    return transform
 
 
 def _prune(max_age_days: int = 180) -> None:
     """Drop records older than max_age_days so the store doesn't grow
-    unboundedly across months of periodic refreshes. Rewrites the whole file
-    — fine at this scale (a few hundred articles/month), same tradeoff
-    twin.py accepts for its append-only history log."""
-    with _STORE_LOCK:
-        recs = _load_all()
-        if not recs:
-            return
-        cutoff = time.time() - max_age_days * 86400
-        kept = [r for r in recs if r.get("fetched_at_epoch", cutoff) >= cutoff]
-        if len(kept) == len(recs):
-            return
-        # Atomic replace: opening the store with "w" truncated it first, so a
-        # process stopped mid-rewrite (Cloud Run scaling to zero) lost every
-        # stored article, and a concurrent reader could see half a file.
-        _atomic_write_text(
-            _store_path(), "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in kept))
+    unboundedly across months of periodic refreshes. The rewrite is atomic
+    locally (temp file + os.replace) and compare-and-swap in the bucket."""
+    p = _store_path()
+    if p.exists() or persist.enabled():
+        persist.rewrite_lines(p, _prune_transform(max_age_days))
 
 
 # ----------------------------- refresh (the batch job) -----------------------------
@@ -475,7 +571,8 @@ def _dedupe_new(raw: list[dict], existing_ids: set[str]) -> list[dict]:
     return new_articles
 
 
-def _build_records(new_articles: list[dict], extract: bool) -> tuple[list[dict], int]:
+def _build_records(new_articles: list[dict], extract: bool,
+                   checkpoint=None) -> tuple[list[dict], int]:
     """New articles -> store records: LLM-extract (or skip) + credibility tier
     + fetch timestamp. Shared by refresh() (many articles, a batch sweep) and
     fetch_now() (few, from one on-demand query) so the extraction/record shape
@@ -485,6 +582,8 @@ def _build_records(new_articles: list[dict], extract: bool) -> tuple[list[dict],
     n_extracted = 0
     records = []
     for a in new_articles:
+        if checkpoint is not None:
+            checkpoint("extract")              # may raise JobCancelled: stop before each LLM call
         extracted = _extract_with_llm(a) if extract else dict(
             _EXTRACT_DEFAULTS, summary=a.get("title", "")[:160],
             sectors=[a["sector_hint"]] if a.get("sector_hint") else [])
@@ -513,53 +612,79 @@ def _build_records(new_articles: list[dict], extract: bool) -> tuple[list[dict],
 
 def refresh(sectors: list[str] | None = None, per_query_limit: int = 12,
             gdelt_queries: int = 2, extract: bool = True,
-            max_new_articles: int = 80) -> dict[str, Any]:
+            max_new_articles: int = 80,
+            on_progress=None) -> dict[str, Any]:
     """The batch job: fetch from every source, dedupe against the persisted
     store, LLM-extract only the new articles (bounded by max_new_articles so
     one run can't trigger an unbounded number of LLM calls), append, and
     prune old records. Meant to run periodically — see module docstring —
-    never inline in a chat request."""
+    never inline in a chat request.
+
+    ``on_progress(step, total, name)`` is the durable worker's callback. It
+    raises ``JobCancelled`` once the worker has lost its lease; that is allowed
+    to propagate, and it is called before every fetch, before every LLM
+    extraction and immediately before each persistence write, so a stale worker
+    stops fetching, extracting and writing."""
     sectors = sectors or DEFAULT_SECTORS
+    n_gdelt = len(MACRO_QUERIES[:max(0, gdelt_queries)])
+    fetch_steps = len(FEEDS) + len(INSTITUTION_QUERIES) + len(sectors) + n_gdelt
+    total = [fetch_steps + 3]                    # + append, prune, state; extraction added later
+    step = [0]
+
+    def checkpoint(name: str) -> None:
+        step[0] += 1
+        if on_progress is not None:
+            on_progress(min(step[0], total[0]), total[0], name)
+
     existing_ids = _load_ids()
     raw: list[dict] = []
 
     for feed in FEEDS:
+        checkpoint("fetch feeds")
         raw.extend(_tag(fetch_rss(feed["url"], feed["name"]), "institution", None))
 
     for _name, q in INSTITUTION_QUERIES:
+        checkpoint("fetch institutions")
         raw.extend(_tag(fetch_google_news(q, per_query_limit), "institution", None))
 
     for sec in sectors:
+        checkpoint("fetch sectors")
         raw.extend(_tag(fetch_google_news(_sector_query(sec), per_query_limit),
                         "sector_press", sec))
 
     for i, q in enumerate(MACRO_QUERIES[:max(0, gdelt_queries)]):
         if i:
             time.sleep(6)  # GDELT's public endpoint rate-limits above ~1 req/5s
+        checkpoint("fetch macro")
         raw.extend(_tag(fetch_gdelt_articles(q, max_records=per_query_limit),
                         "macro_press", None))
 
     new_articles = _dedupe_new(raw, existing_ids)
     truncated = len(new_articles) > max_new_articles
     new_articles = new_articles[:max_new_articles]
+    total[0] += len(new_articles)
 
     from .llm import get_llm
     llm = get_llm()
-    records, n_extracted = _build_records(new_articles, extract)
+    records, n_extracted = _build_records(new_articles, extract, checkpoint)
 
-    _append_records(records)
+    checkpoint("store articles")                 # last check before the first write
+    added = _append_records(records)
+    checkpoint("prune")
     _prune()
     state = {
         "last_refresh": datetime.now(timezone.utc).isoformat(),
         "n_fetched_raw": len(raw),
-        "n_new": len(records),
+        "n_new": added,
         "n_new_truncated": truncated,
         "n_extracted": n_extracted,
         "n_total_stored": len(_load_ids()),
         "sectors": sectors,
         "llm_available": bool(llm.available),
     }
+    checkpoint("save state")
     _atomic_write_text(_state_path(), json.dumps(state, indent=2))
+    persist.sync_file(_state_path())
     return state
 
 

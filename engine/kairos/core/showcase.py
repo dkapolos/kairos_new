@@ -13,6 +13,8 @@ from typing import Callable
 from .config import CFG
 from .state import current_quarter
 
+from .cancel import JobCancelled
+
 TOTAL_BLOCKS = 18  # number of _safe(...) calls below — keep in sync if you add/remove one
 
 
@@ -29,10 +31,14 @@ def run_showcase(sector: str = "M", quarter: str = current_quarter(), live: bool
         if on_progress is not None:
             try:
                 on_progress(_step["i"], TOTAL_BLOCKS, name)
-            except Exception:  # noqa: BLE001
+            except JobCancelled:
+                raise          # the worker lost its lease: stop, do not run further blocks
+            except Exception:  # noqa: BLE001  (a progress-reporting failure is not fatal)
                 pass
         try:
             out["blocks"][name] = {"ok": True, "result": fn()}
+        except JobCancelled:
+            raise
         except Exception as e:  # noqa: BLE001
             out["blocks"][name] = {"ok": False, "error": str(e)[:160]}
 

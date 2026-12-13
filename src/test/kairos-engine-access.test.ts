@@ -46,3 +46,37 @@ describe("Kairos engine connection on the published runtime", () => {
     expect(response.headers.get("Location")).toBeNull();
   });
 });
+
+describe("Kairos per-visitor rate-limit identity", () => {
+  const ask = (headers: Record<string, string>) => new Request("https://kairos.test/api/kairos/ask/async", {
+    method: "POST", headers: { origin: "https://kairos.test", ...headers }, body: JSON.stringify({ question: "Hello there" }),
+  });
+  const forwarded = async (headers: Record<string, string>) => {
+    const remote = vi.fn().mockResolvedValue(Response.json({ job_id: "j" }, { status: 202 }));
+    vi.stubGlobal("fetch", remote);
+    await proxyEngine(ask(headers), "ask/async");
+    return new Headers((remote.mock.calls[0]?.[1] as RequestInit).headers);
+  };
+  it("signs a pseudonymous per-visitor id from the platform-supplied address", async () => {
+    vi.stubEnv("KAIROS_API_KEY", "k"); vi.stubEnv("KAIROS_PROXY_SIGNING_KEY", "signing-secret");
+    const a = await forwarded({ "cf-connecting-ip": "203.0.113.7" });
+    const b = await forwarded({ "cf-connecting-ip": "203.0.113.8" });
+    const again = await forwarded({ "cf-connecting-ip": "203.0.113.7" });
+    expect(a.get("X-Kairos-Caller")).toMatch(/^[0-9a-f]{32}$/);
+    expect(a.get("X-Kairos-Caller")).not.toBe(b.get("X-Kairos-Caller"));
+    expect(a.get("X-Kairos-Caller")).toBe(again.get("X-Kairos-Caller"));
+    expect(a.get("X-Kairos-Caller")).not.toContain("203.0.113");
+    expect(a.get("X-Kairos-Caller-Sig")).toMatch(/^[0-9a-f]{64}$/);
+  });
+  it("ignores caller headers supplied by the browser", async () => {
+    vi.stubEnv("KAIROS_API_KEY", "k"); vi.stubEnv("KAIROS_PROXY_SIGNING_KEY", "signing-secret");
+    const h = await forwarded({ "cf-connecting-ip": "203.0.113.7", "X-Kairos-Caller": "forged", "X-Kairos-Caller-Sig": "forged" });
+    expect(h.get("X-Kairos-Caller")).not.toBe("forged");
+    expect(h.get("X-Kairos-Caller-Sig")).not.toBe("forged");
+  });
+  it("sends no caller identity when no signing key is configured", async () => {
+    vi.stubEnv("KAIROS_API_KEY", "k");
+    const h = await forwarded({ "cf-connecting-ip": "203.0.113.7" });
+    expect(h.get("X-Kairos-Caller")).toBeNull();
+  });
+});

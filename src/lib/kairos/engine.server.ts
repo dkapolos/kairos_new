@@ -14,6 +14,25 @@ function publicClient() {
   });
 }
 
+async function hmacHex(key: string, message: string): Promise<string> {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(message));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// The engine's rate limits are per caller. Every visitor reaches it through this one
+// server, so identify the visitor here: a keyed, pseudonymous id derived from the
+// platform-supplied client address (never a browser-supplied header), signed so the
+// engine can tell it came from this proxy and not from a client with the shared key.
+async function callerHeaders(request: Request): Promise<Record<string, string>> {
+  const signingKey = process.env['KAIROS_PROXY_SIGNING_KEY'];
+  const address = request.headers.get("cf-connecting-ip");
+  if (!signingKey || !address) return {};
+  const id = (await hmacHex(signingKey, `caller:${address}`)).slice(0, 32);
+  const ts = String(Math.floor(Date.now() / 1000));
+  return { "X-Kairos-Caller": id, "X-Kairos-Caller-Ts": ts, "X-Kairos-Caller-Sig": await hmacHex(signingKey, `${id}.${ts}`) };
+}
+
 export async function proxyEngine(request: Request, path: string): Promise<Response> {
   if (!enginePathSchema.safeParse(path).success) return Response.json({ detail: "Unknown Kairos endpoint." }, { status: 404 });
   const url = new URL(request.url);
@@ -64,6 +83,7 @@ export async function proxyEngine(request: Request, path: string): Promise<Respo
   const headers = new Headers({ "Content-Type": "application/json", "ngrok-skip-browser-warning": "1" });
   const engineKey = process.env['KAIROS_API_KEY'];
   if (engineKey) headers.set("X-API-Key", engineKey);
+  for (const [name, value] of Object.entries(await callerHeaders(request))) headers.set(name, value);
   if (!engineKey && (request.method !== "GET" || path.startsWith("jobs/"))) {
     return Response.json({ detail: "Kairos analysis is waiting for the app owner to connect the engine key securely." }, { status: 503 });
   }

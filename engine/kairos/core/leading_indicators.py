@@ -20,6 +20,7 @@ import io
 import numpy as np
 import pandas as pd
 
+from . import eurostat_io
 from .live_cache import cached_fetch
 
 
@@ -33,13 +34,10 @@ def fetch_eurostat_esi(geo: str = "EU27_2020") -> pd.Series | None:
         return None
     for code in ("EI_BSSI_M_R2", "ei_bssi_m_r2"):
         try:
-            # The eurostat package defaults to a 120s timeout per HTTP call
-            # when none is given; with 2 candidate codes tried sequentially,
-            # an unresponsive (not just erroring) Eurostat endpoint could
-            # otherwise stall this one fetcher for minutes. 20s matches the
-            # explicit timeout every raw requests.get() call in this codebase
-            # already uses (see nowcasting.py).
-            df = eurostat.get_data_df(code, timeout=20)
+            # Uses the eurostat package's own request timeout (see eurostat_io:
+            # eurostat 1.x takes no per-call timeout, and changing the shared
+            # setting from concurrent threads is not safe).
+            df = eurostat_io.get_data_df(eurostat, code)
             if df is None or df.empty:
                 continue
 
