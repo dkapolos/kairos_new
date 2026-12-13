@@ -413,6 +413,19 @@ def _summarize(result: dict) -> dict:
             out["chart"] = ("recovery_score", tab[["country", "recovery_score"]])
         return out
 
+    if sid == "resilience_all":
+        ra = result.get("resilience_all", {})
+        out["text"] = (ra.get("synthesis") or {}).get("text", "")
+        rows = (ra.get("comparison") or {}).get("table") or []
+        if rows:
+            tab = pd.DataFrame(rows)[["sector", "name", "mean_drawdown", "r2", "n_regression",
+                                      "n_countries", "n_crises_covered"]]
+            out["table"] = tab
+            out["chart"] = ("mean_drawdown", tab[["sector", "mean_drawdown"]])
+        out["cross_sector"] = ra          # the full structured result (every sector, complete tables)
+        out["cross_sector_qa"] = ra       # what a narrative about it is validated against
+        return out
+
     if sid == "resilience":
         rb = result.get("resilience", {})
         rank = rb.get("ranking", {}); voc = rb.get("voc", {})
@@ -1077,6 +1090,10 @@ def validate_narrative(question: str, text: str, summary: dict) -> list[str]:
     out = (QA.check_scripts(text, lang) + QA.check_sentences(text)
            + QA.check_prompt_leak(text) + check_nace_facts(text)
            + (check_glossary(text) if lang == "el" else []))
+    cs = summary.get("cross_sector_qa")
+    if cs:
+        from .resilience_all import check_consistency
+        out += check_consistency(text, cs)
     ctx = summary.get("qa_context")
     if ctx:
         out += VD.check_verdict_consistency(text, ctx["verdict"])

@@ -167,6 +167,17 @@ SKILLS: list[Skill] = [
           ["resilien", "withstand", "survive", "robust", "voc", "varieties",
            "institution", "drawdown", "which countries", "ανθεκτικ", "θεσμ",
            "αντέχ", "επιβι"]),
+    Skill("resilience_all", "Institutional resilience across ALL sectors",
+          "Runs the institutional-resilience analysis once for every supported NACE "
+          "sector and returns comparable per-sector results (resilience level, VoC R², "
+          "sample, specification, full country table) plus a cross-sector interpretation "
+          "and an explanatory diagram. Use when the question asks about resilience across "
+          "all/every sector rather than one sector.",
+          ["setup"],
+          ["resilience across all sectors", "resilience in all sectors", "resilience of all sectors",
+           "resilience in every sector", "all-sector resilience", "all sectors resilience",
+           "cross-sector resilience", "sector-by-sector resilience",
+           "ανθεκτικότητα σε όλους τους τομείς", "ανθεκτικότητα όλων των τομέων"]),
     Skill("source_diagnostic", "Source contribution (does each source add signal?)",
           "For the live nowcast, measure whether each data source adds INDEPENDENT "
           "information or just duplicates another: coverage, correlation with the "
@@ -634,6 +645,10 @@ def _keyword_route(question: str, exclude: frozenset[str] = frozenset()) -> tupl
     return best.id, f"Matched keywords for '{best.title}' (weight {score:.0f})."
 
 
+# words that make a question a resilience question (as opposed to e.g. investment across all sectors)
+_RESILIENCE_INTENT = ("resilien", "ανθεκτικ", "withstand", "varieties of capitalism", "voc ")
+
+
 def route(question: str, exclude: frozenset[str] = frozenset()) -> dict:
     """Return {skill_id, rationale, source} for a question.
 
@@ -661,6 +676,15 @@ def route(question: str, exclude: frozenset[str] = frozenset()) -> dict:
                              "full_recommendation surfaces real FDI-flow data "
                              "and the honest caveat that no public source "
                              "publishes a greenfield-vs-M&A split.",
+                "source": "rule"}
+    # A resilience question about ALL/every sector must reach the all-sectors workflow, not the
+    # single-sector one (which would silently analyse one sector, usually M).
+    from .resilience_all import wants_all_sectors
+    if ("resilience_all" not in exclude and wants_all_sectors(question)
+            and any(kw in question.lower() for kw in _RESILIENCE_INTENT)):
+        return {"skill_id": "resilience_all",
+                "rationale": "Resilience question covering all sectors -> all-sectors workflow "
+                             "(one analysis per supported sector, then a cross-sector synthesis).",
                 "source": "rule"}
     llm = get_llm()
     if llm.available:
@@ -718,6 +742,7 @@ def run_skill(skill_id: str, sector: str = "M", quarter: str = current_quarter()
 _SECTOR_AGNOSTIC_SKILLS = frozenset({
     "dgp_benchmark", "dgp_novelty", "source_diagnostic", "leading_diagnostic",
     "rl_evaluation", "news", "data_sources",
+    "resilience_all",            # covers every sector by construction: never asks for one, never defaults to one
 })
 
 # "Which sector should I invest in?" — the question asks US to pick the sector.
@@ -768,7 +793,8 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
     forced = skill_id if skill_id in SKILL_BY_ID else None
     if forced:
         decision = {"skill_id": forced, "source": "session",
-                    "rationale": "Continuing the active conversation flow (router bypassed)."}
+                    "rationale": ("All-sectors mode requested explicitly." if forced == "resilience_all"
+                                  else "Continuing the active conversation flow (router bypassed).")}
         skill = SKILL_BY_ID[forced]
         router_critic = {"verdict": "not_evaluated",
                          "reasoning": "router bypassed: clarification flow in progress"}
@@ -796,6 +822,12 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
                                  "skill_title": skill.title,
                                  "reasoning": router_critic.get("reasoning")}
                 decision, skill, router_critic = retry_decision, retry_skill, retry_critic
+    from .resilience_all import wants_all_sectors
+    if skill.id == "resilience" and wants_all_sectors(question):
+        # the single-sector workflow must never answer an all-sectors request
+        skill = SKILL_BY_ID["resilience_all"]
+        decision = {**decision, "skill_id": skill.id,
+                    "rationale": "All-sectors resilience request -> all-sectors workflow."}
     if (sector is None and not extract_sectors(question)
             and skill.id not in _SECTOR_AGNOSTIC_SKILLS
             and not _asks_which_sector(question)):
@@ -853,6 +885,14 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
         from .state import new_state
         from ..agents.analytical import agent_setup
         state = agent_setup(new_state(sector, quarter))
+    elif skill.id == "resilience_all":
+        # Every supported sector, exactly once, from the sector registry. `sector` (which may
+        # have defaulted to "M" above) is deliberately NOT used here.
+        from ..core.resilience_all import run_all_sectors
+        ra = run_all_sectors(on_progress=on_progress)
+        extra["resilience_all"] = ra
+        extra["sectors_used"] = list(ra["requested_sectors"])
+        state = {}
     elif skill.id == "dgp_benchmark":
         from ..core.dgp_select import benchmark
         sel = "llm" if get_llm().available else "rule"
