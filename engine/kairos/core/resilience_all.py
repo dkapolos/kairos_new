@@ -48,6 +48,7 @@ _log = get_logger("resilience_all")
 MAX_WORKERS_CAP = 4              # hard ceiling whatever the configuration says
 DEFAULT_WORKERS = 1              # sequential unless explicitly raised
 DEFAULT_TABLE_TOP = 3            # countries listed as most / least resilient
+MAX_OVERLAPS_LISTED = 6          # longer overlap lists stay in the structured result, not the narrative
 
 METRIC = {
     "name": "resilience_score",
@@ -581,9 +582,15 @@ def synthesize(res: dict[str, Any]) -> str:
                  else "The model specifications differ between sectors, so R² values are less directly comparable.")
         L.append("Every sector covers the same number of crises." if het["same_crisis_coverage"]
                  else "Crisis coverage differs between sectors.")
-        if het["overlapping_sectors"]:
+        ov = het["overlapping_sectors"]
+        if 0 < len(ov) <= MAX_OVERLAPS_LISTED:
             L.append("Some sectors overlap and are not independent observations: "
-                     + ", ".join(f"sector {a} and sector {b}" for a, b in het["overlapping_sectors"]) + ".")
+                     + ", ".join(f"sector {a} and sector {b}" for a, b in ov) + ".")
+        elif ov:
+            # a scope that mixes sections and bands has dozens of pairs: state the fact, keep the list structured
+            L.append(f"{len(ov)} pairs of the compared sectors overlap (a band lies within, or spans, a section or "
+                     "another band), so they are not independent observations; the pairs are listed in the "
+                     "structured comparison.")
 
         L += ["", "Per sector (fully observed):"]
         for s in obs:

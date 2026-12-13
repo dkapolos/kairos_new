@@ -700,7 +700,7 @@ def test_trio_inside_the_all_scope_keeps_distinct_outputs_and_flags_overlaps():
     pairs = res["comparison"]["heterogeneity"]["overlapping_sectors"]
     assert ["C", "C10-C12"] in pairs and ["R", "R-S"] in pairs and ["S", "R-S"] in pairs
     text = res["synthesis"]["text"]
-    assert "overlap and are not independent observations" in text and "sector C and sector C10-C12" in text
+    assert "pairs of the compared sectors overlap" in text and "not independent observations" in text
     assert RA.check_consistency(text, res) == []
 
 
@@ -906,3 +906,40 @@ def test_requests_without_the_new_fields_are_unaffected(client):
     b = client.post("/ask", headers=AUTH, json={"question": "Which countries are most resilient in sector M?",
                                                 "sector": "M", "explain": False}).json()
     assert b["skill_id"] == "resilience" and b["sector"] == "M" and "cross_sector" not in b and "sectors" not in b
+
+
+def test_many_overlaps_are_summarised_in_the_narrative_but_kept_in_the_structured_result():
+    """Found with the real workbook: scope=all compares 40 sectors and 85 overlapping pairs, which the
+    narrative used to spell out in one 85-pair sentence."""
+    res, _ = run(scope="all")
+    pairs = res["comparison"]["heterogeneity"]["overlapping_sectors"]
+    assert len(pairs) > getattr(RA, "MAX_OVERLAPS_LISTED", 6)
+    text = res["synthesis"]["text"]
+    assert f"{len(pairs)} pairs of the compared sectors overlap" in text
+    assert "sector C and sector C10-C12" not in text                      # not spelled out
+    assert ["C", "C10-C12"] in pairs                                      # but all of it is in the structured result
+    assert max(len(l) for l in text.splitlines()) < 600
+    assert RA.check_consistency(text, res) == []
+
+
+def test_async_ask_carries_the_sector_list_and_reports_progress(client):
+    import time
+    r = client.post("/ask/async", headers=AUTH, json={"question": "resilience", "sectors": TRIO, "explain": False})
+    assert r.status_code == 202
+    jid = r.json()["job_id"]
+    for _ in range(300):
+        job = client.get(f"/jobs/{jid}", headers=AUTH).json()
+        if job["status"] in ("done", "error"):
+            break
+        time.sleep(0.02)
+    assert job["status"] == "done", job
+    cs = job["result"]["cross_sector"]
+    assert [s["sector"] for s in cs["sectors"]] == TRIO and cs["status"] == "complete"
+    assert RA._default_analyze.calls == TRIO
+
+
+def test_a_few_overlaps_are_still_spelled_out():
+    res, _ = run(sectors=["C", "C10-C12", "M"])
+    text = res["synthesis"]["text"]
+    assert "overlap and are not independent observations: sector C and sector C10-C12." in text
+    assert RA.check_consistency(text, res) == []
