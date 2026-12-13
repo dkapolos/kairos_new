@@ -225,33 +225,57 @@ re-queued to the canonical URL. To test a candidate revision's own jobs, deploy 
 ## 12. All-sectors resilience (`resilience_all`)
 
 The institutional-resilience workflow answers for one sector. **All-sectors mode** runs that same,
-unchanged analysis (`resilience_ranking` + `voc_explains_resilience` + the full `cell_resilience` table) once for
-every supported sector and returns comparable results plus a cross-sector interpretation
+unchanged analysis (`resilience_ranking` + `voc_explains_resilience` + the full `cell_resilience` table) once per
+requested sector and returns comparable results plus a cross-sector interpretation
 (`kairos/core/resilience_all.py`). No calculation, resilience definition, regression specification or VoC
 classification changed.
 
-* **How to ask for it.** `POST /ask` with `"all_sectors": true` (takes precedence over `sector`; the answer's
-  `sector` is `null` and `requested_sector` echoes what was sent), or a resilience question that asks about
-  all/every sector ("…across all sectors", "…in every sector", Greek "σε όλους τους τομείς"), which the router sends
-  to the `resilience_all` skill. A single-sector request is unchanged. The skill never asks for a sector and never
-  defaults to M.
-* **Which sectors.** The registry `nace.SECTIONS` (the 19 top-level NACE sections; a test asserts it equals
-  `data.loader.NACE_SECTORS`). Each runs exactly once, sequentially by default; `KAIROS_ALLSECTORS_WORKERS` (hard cap
-  4) allows a small pool. The progress callback is called before each sector, so a durable job stops promptly when it
-  loses its lease. A sector with no source rows in the EU KLEMS workbook is **failed** rather than analysed on the
-  loader's synthetic stand-in; a sector with source rows for only some countries is analysed as before but carries a
-  warning.
-* **Response.** Additive keys `cross_sector` and `sectors`. `cross_sector.status` is `complete`, `partial` or
-  `failed`; `failed_sectors` carries a sanitized reason (never `str(exception)`); successful sectors are always kept.
-  Per sector: `resilience_level` (mean drawdown, comparable across sectors), `explanatory_power` (R², n,
-  specification), `uncertainty` (p-values; `available: false` when absent), `crises` (name, window, countries
-  covered), the complete `country_table`, most/least resilient countries and VoC groups, `warnings`. The 0-100
-  `resilience_score` is min-max normalised *within* a sector and is never compared across sectors.
-* **Narrative.** Deterministic, written only from the structured result (no model call, so nothing can drift from
-  it), with R², levels and sample/specification differences kept apart and a conceptual diagram
-  (structure/crisis → shock transmission → adaptive capacity → observed resilience; VoC affects capacity and may
-  moderate transmission). `check_consistency` validates every sector's R², mean drawdown, n, country count and
-  label in any narrative (also wired into `validate_narrative`); a translated text that fails it is replaced by the
-  English original.
-* **Limits.** Descriptive and in-sample; R² rests on 21-23 countries; the per-sector figures are the annual EU KLEMS
-  panel's (3 crises), not the quarterly module's; a question naming several (not all) sectors still analyses the first.
+**Exactly which codes run.** Every code is its own analysis (`level` = `section` or `band`):
+
+| `sector_scope` (with `all_sectors: true`) | codes executed |
+|---|---|
+| `sections` (default) | the 19 NACE sections `A`–`S` (`nace.SECTIONS`): A B C D E F G H I J K L M N O P Q R S |
+| `bands` | the 33 EU KLEMS sub-sector bands the router whitelists: C10-C12 C13-C15 C16-C18 C19 C20 C20-C21 C21 C22-C23 C24-C25 C26 C26-C27 C27 C28 C29-C30 C31-C33 D-E G45 G46 G47 H49 H50 H51 H52 H53 J58-J60 J61 J62-J63 L68A M-N O-Q Q86 Q87-Q88 R-S |
+| `all` | the 19 sections, then the 33 bands (52 analyses) |
+| `sectors: [...]` (implies the mode) | exactly the listed codes, e.g. `["C10-C12", "R-S", "M"]` runs three separate analyses |
+
+A band is never reduced to its section: `C10-C12` is not `C`, and `R-S` is not `R` or `S`. A code that is not a
+section or a whitelisted band is reported in `unsupported_sectors` (`failure_kind: unsupported_code`), is not
+analysed and not replaced, and makes the result `partial`. A supported band with no rows in the EU KLEMS workbook
+fails with `failure_kind: no_source_data`. Sections and bands overlap (`C10-C12` lies within `C`; `R-S` spans `R` and
+`S`): both are analysed, and `comparison.heterogeneity.overlapping_sectors` and the narrative say they are not
+independent observations. Each sector runs exactly once, sequentially by default (`KAIROS_ALLSECTORS_WORKERS`, hard
+cap 4); the progress callback runs before each sector so a durable job stops when it loses its lease.
+
+**How to ask.** `POST /ask` with `"all_sectors": true` (optionally `"sector_scope"`), or `"sectors": [...]`; or a
+resilience question about all/every sector, which the router sends to the skill. `all_sectors`/`sectors` take
+precedence over `sector`; the answer's `sector` is `null`. Requests without these fields are unchanged.
+
+**Data coverage (`kairos/core/data_coverage.py`).** `data.loader` silently fills any missing value-added
+observation, CPI score or ECI value with synthetic numbers. For every sector the response reports
+`data_coverage`: `source_rows`, `synthetic_rows`, `panel_rows`, `row_coverage_ratio`, `countries_with_source` and
+`country_coverage_ratio`, `synthetic_rows_in_crisis_windows`, per-covariate (CPI, ECI) synthetic countries, and
+whether synthetic values entered the drawdowns (`synthetic_in_resilience_level`) or R² (`synthetic_in_r2`). Synthetic
+rows outside the crisis windows are counted but do not enter the result. A sector is `evidence_class: observed` only
+if neither does; otherwise it is `exploratory` (with `evidence_reasons`). Exploratory sectors keep their full
+structured output and warnings but are **excluded from `comparison`, every ranking and every comparative sentence**;
+they are listed separately in `exploratory_results` and in an "Exploratory results" section of the narrative. A sector
+with no source rows at all fails instead of being analysed on synthetic data. When provenance is not available
+nothing is assumed observed.
+
+**Response.** Additive keys `cross_sector` and `sectors`. `cross_sector.status` is `complete`, `partial` or `failed`;
+`failed_sectors` carries a sanitized reason and `kind`; successful sectors are always kept. Per sector:
+`resilience_level` (mean drawdown, comparable across sectors), `explanatory_power` (R², n, specification),
+`uncertainty` (p-values; `available: false` when absent), `crises`, the complete `country_table`, extremes, VoC groups,
+`data_coverage`, `evidence_class`, `warnings`. The 0-100 `resilience_score` is min-max normalised *within* a sector and
+is never compared across sectors.
+
+**Narrative.** Deterministic, written only from the structured result, with levels, R² and sample/specification
+differences kept apart and a conceptual diagram. `check_consistency` validates every sector's R², mean drawdown, n,
+country count, source-row count and label (also wired into `validate_narrative`), rejects a ranking that includes an
+exploratory sector, and requires the synthetic-data limitation to be disclosed when it applies.
+
+**Limits.** Descriptive and in-sample; R² rests on about 23 countries; figures are the annual EU KLEMS panel's (3
+crises), not the quarterly module's. The coverage probe mirrors the loader's selection rules (verified in tests
+against `load_panel`) rather than instrumenting it, so a future loader change needs the probe updated. A question that
+names several, but not all, sectors in free text still analyses the first; use `sectors` for an explicit set.
