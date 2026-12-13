@@ -1,0 +1,32 @@
+"""Shared test fixtures."""
+import socket
+
+import pytest
+
+
+@pytest.fixture
+def no_network(monkeypatch):
+    """Make every outbound HTTP call fail immediately and identically.
+
+    The Twin's comparative context (RCA, business demography, FDI, export
+    partners) is *live external data by design*, even for ``live=False``: each
+    source that is unreachable or rate-limited simply drops out of the state, and
+    the snapshot id covers whatever arrived. A test that asserts "an unchanged
+    world re-syncs to the same id" is only meaningful when the world really is
+    unchanged, i.e. the same sources are absent both times. Without this fixture
+    such a test passed or failed depending on network conditions between its two
+    syncs (and took minutes on a cold cache)."""
+    import requests
+
+    def refuse(*args, **kwargs):
+        raise requests.ConnectionError("network disabled in this test")
+
+    monkeypatch.setattr(requests.sessions.Session, "request", refuse)
+
+    def no_dns(*args, **kwargs):
+        raise socket.gaierror("network disabled in this test")
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
+    from kairos.core import live_cache
+    live_cache._CACHE.clear()            # nothing fetched by an earlier test may leak in
+    yield
+    live_cache._CACHE.clear()

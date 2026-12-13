@@ -576,7 +576,7 @@ def test_news_state_write_is_atomic_under_concurrent_reads(tmp_path, monkeypatch
     assert errors == [], f"torn-write race reproduced: {errors[:3]}"
 
 
-def test_twin_sync_persist_and_snapshot_stability(tmp_path, monkeypatch):
+def test_twin_sync_persist_and_snapshot_stability(tmp_path, monkeypatch, no_network):
     # Redirect out_dir like test_maddpg_trains_quickly does: without it these
     # syncs would write real vintages into outputs/twin/ and append to the
     # sector's history log on every pytest run.
@@ -664,7 +664,7 @@ def test_twin_simulate_network_diffusion_spreads_idio_shock(tmp_path, monkeypatc
         assert abs(on["network_diffusion"]["propagated_delta"][neighbour]) <= 0.35 * 0.4 + 1e-9
 
 
-def test_twin_watch_once_logs_and_notifies_new_alert(tmp_path, monkeypatch):
+def test_twin_watch_once_logs_and_notifies_new_alert(tmp_path, monkeypatch, no_network):
     # watch_once() re-syncs and, only when a country newly crosses into alert
     # relative to the PREVIOUS vintage for the same quarter, must (a) append
     # one line to alerts_<sector>.jsonl and (b) best-effort POST it to a
@@ -909,7 +909,7 @@ def test_supply_chain_recent_events_are_informational_only(tmp_path, monkeypatch
     assert with_sector["bottlenecks"] == without_sector["bottlenecks"]
 
 
-def test_twin_diff_includes_news_context(tmp_path, monkeypatch):
+def test_twin_diff_includes_news_context(tmp_path, monkeypatch, no_network):
     monkeypatch.setattr(CFG, "out_dir", tmp_path)
     from kairos.core import twin as TW
     from kairos.core import news_aggregator as NA
@@ -1290,3 +1290,34 @@ def test_compare_attention_vs_dfm_shape(tmp_path, monkeypatch):
         assert len(d["per_crisis"]) == 3
         if d["detection_rate"] is not None:
             assert 0.0 <= d["detection_rate"] <= 1.0
+
+
+def test_twin_snapshot_id_covers_the_live_comparative_context(tmp_path, monkeypatch, no_network):
+    """Root cause of the intermittent snapshot-stability failure, made deterministic.
+
+    live=False still reads Eurostat/FDI comparative context (by design); a source
+    that answers one sync but not the next changes the state, hence the id. With
+    the same sources both times the id is stable; with a source dropping out it is
+    not — exactly what a rate-limited network did to two back-to-back syncs."""
+    monkeypatch.setattr(CFG, "out_dir", tmp_path)
+    from kairos.core import comparative_advantage as CA, twin as TW
+
+    country = next(iter(TW.sync("M", "2022Q1", live=False, persist=False).cells))   # a real panel country
+    answer = {"by_country": {country: {"rca": 1.25, "sector_va_year": 2021}}}
+    monkeypatch.setattr(CA, "sector_specialization", lambda *a, **k: answer)
+    a = TW.sync("M", "2022Q1", live=False)
+    b = TW.sync("M", "2022Q1", live=False)
+    assert a.snapshot_id == b.snapshot_id and a.cells[country]["rca"] == 1.25      # stable world -> same id
+
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise RuntimeError("rate limited")                                  # second sync: source gone
+        return answer
+    monkeypatch.setattr(CA, "sector_specialization", flaky)
+    c = TW.sync("M", "2022Q1", live=False)
+    d = TW.sync("M", "2022Q1", live=False)
+    assert "rca" in c.cells[country] and "rca" not in d.cells[country]
+    assert c.snapshot_id != d.snapshot_id                                       # a source dropping out changes the id
