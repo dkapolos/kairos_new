@@ -37,17 +37,18 @@ def isolated(no_network, monkeypatch, tmp_path):
     monkeypatch.setattr(CFG, "out_dir", tmp_path)
 
 
-def fake_raw(sector, r2=0.3, n_countries=23, with_pvalues=True, regression=True, base_dd=0.05):
+def fake_raw(sector, r2=0.3, n_countries=23, with_pvalues=True, regression=True, base_dd=0.05, n_reg="default",
+             countries=None):
     """The shape returned by the existing per-sector functions, with synthetic values."""
     rows = []
-    for i, c in enumerate(COUNTRIES[:n_countries]):
+    for i, c in enumerate(countries or COUNTRIES[:n_countries]):
         dd = round(base_dd + 0.002 * i, 4)
         rows.append({"country": c, "voc": VOCS[i % 3], "CPI": 60.0 + i, "ECI": 0.5 + i / 50,
                      "drawdown_2009": dd, "drawdown_2012": dd / 2, "drawdown_2020": dd * 1.5,
                      "mean_drawdown": dd, "resilience_score": round(100 - i * 4.0, 1)})
     reg = {}
     if regression:
-        reg = {"r2": r2, "n": n_countries - 1,
+        reg = {"r2": r2, "n": n_countries - 1 if n_reg == "default" else n_reg,
                "coefficients": {"const": 1.0, "CPI": 0.2, "ECI": 0.1, "voc_MME": -3.0, "voc_DME": -5.0}}
         if with_pvalues:
             reg["pvalues"] = {"const": 0.5, "CPI": 0.04, "ECI": 0.3, "voc_MME": 0.2, "voc_DME": 0.1}
@@ -374,7 +375,7 @@ def test_narrative_separates_levels_r2_and_sample_differences():
     assert "It measures fit. It is not a resilience level, not a percentage increase and not causal evidence" in text
     assert "does not mean a more resilient sector" in text
     assert "normalised within each sector" in text
-    assert "small and unequal samples" in text            # n differs between the sectors
+    assert "small and unequal samples" not in text        # no hardcoded small/unequal claim
     assert "do not establish causal mechanisms" in text
     # the R² ordering is only ever given together with what R² means
     assert text.index("Explanatory power (R²)") < text.index("The fit is highest")
@@ -943,3 +944,62 @@ def test_a_few_overlaps_are_still_spelled_out():
     text = res["synthesis"]["text"]
     assert "overlap and are not independent observations: sector C and sector C10-C12." in text
     assert RA.check_consistency(text, res) == []
+
+
+# ------------------------------------------------ sample-size wording
+def sample_text(overrides, sectors=("C10-C12", "R-S", "M")):
+    return run(Recorder(overrides), sectors=list(sectors))[0]["synthesis"]["text"]
+
+
+def sample_line(text):
+    return " ".join(l for l in text.splitlines() if "sample size" in l)
+
+
+CAVEAT = "No confidence intervals for R² are reported."
+
+
+def test_equal_sample_sizes_three_sector_case_is_not_called_unequal():
+    ov = {c: {"r2": r, "n_reg": 23} for c, r in EXAMPLE_R2.items()}
+    res = run(Recorder(ov), sectors=list(EXAMPLE_R2))[0]
+    text = res["synthesis"]["text"]
+    assert ("All sector regressions have the same sample size (n = 23). " + CAVEAT) in text
+    assert "unequal" not in text and "23 countries in every sector" not in text
+    assert "R² is the share of cross-country variation" in text and "not causal evidence" in text
+    assert RA.check_consistency(text, res) == []
+
+
+def test_equal_sizes_with_identical_country_tables_may_say_same_countries():
+    assert "same countries" in sample_text({c: {"n_reg": 23} for c in EXAMPLE_R2})
+
+
+def test_unequal_sample_sizes_report_actual_values():
+    ov = {"C10-C12": {"n_reg": 22}, "R-S": {"n_reg": 20}, "M": {"n_reg": 22}}
+    line = sample_line(sample_text(ov))
+    assert "differ" in line
+    assert "C10-C12 n = 22" in line and "R-S n = 20" in line and "M n = 22" in line
+    assert "20 to 22" in line
+    assert "same sample size" not in line and "small" not in line
+
+
+def test_missing_sample_sizes_infer_nothing():
+    text = sample_text({c: {"n_reg": None} for c in EXAMPLE_R2})
+    line = sample_line(text)
+    assert "not available" in line
+    assert "same sample size" not in text and "differ" not in line and "unequal" not in text
+    assert "same countries" not in text
+
+
+def test_partially_missing_sample_sizes_do_not_claim_equality():
+    ov = {"C10-C12": {"n_reg": 23}, "R-S": {"n_reg": None}, "M": {"n_reg": 23}}
+    line = sample_line(sample_text(ov))
+    assert "same sample size" not in line
+    assert "C10-C12 n = 23" in line and "R-S" in line and "not available" in line
+
+
+def test_equal_sizes_with_different_country_identities_are_not_called_the_same_countries():
+    other = [f"X{i:02d}" for i in range(23)]
+    ov = {"C10-C12": {"n_reg": 23}, "R-S": {"n_reg": 23, "countries": other}, "M": {"n_reg": 23}}
+    text = sample_text(ov)
+    assert "same sample size (n = 23)" in text
+    assert "do not mean the same countries" in text
+    assert "same countries." not in text.replace("do not mean the same countries.", "")
