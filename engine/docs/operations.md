@@ -279,3 +279,12 @@ exploratory sector, and requires the synthetic-data limitation to be disclosed w
 crises), not the quarterly module's. The coverage probe mirrors the loader's selection rules (verified in tests
 against `load_panel`) rather than instrumenting it, so a future loader change needs the probe updated. A question that
 names several, but not all, sectors in free text still analyses the first; use `sectors` for an explicit set.
+
+**Validation against the real EU KLEMS workbook (2026-12-13, owner's local copy, read-only, aggregates only).**
+`sectors: ["C10-C12","R-S","M"]` ran as three separate analyses in about 17 s; all three were `observed` (621 of 621
+panel rows real, 23 of 23 countries, 3 of 3 crises, regression n = 23). `sector_scope: "all"` (52 analyses) completed in
+about 68 s sequentially (about 55 s with 3 workers, identical results apart from the recorded worker count), peak
+memory about 0.6 GB: 40 sectors `observed`, 12 `exploratory` (each missing real value-added rows for one or two
+countries inside the crisis windows; CPI and ECI were complete). The full run is slow enough for `/ask/async`
+(its progress callback reports one step per sector); use that, not `/ask`, for `all`. When many sectors are compared the
+narrative states the number of overlapping pairs and leaves the list in `comparison.heterogeneity.overlapping_sectors`.
