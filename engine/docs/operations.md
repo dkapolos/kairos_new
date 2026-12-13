@@ -221,3 +221,37 @@ and `/internal/*` return 503 without verifying a token. `TaskQueue.enqueue` inde
 before any Cloud Tasks call. A stalled job whose stored URL is no longer trusted (e.g. a removed candidate) is
 re-queued to the canonical URL. To test a candidate revision's own jobs, deploy it with its tag URL in
 `KAIROS_ALLOWED_SERVICE_URLS`; production's scheduler audience and targets already equal `KAIROS_SERVICE_URL`.
+
+## 12. All-sectors resilience (`resilience_all`)
+
+The institutional-resilience workflow answers for one sector. **All-sectors mode** runs that same,
+unchanged analysis (`resilience_ranking` + `voc_explains_resilience` + the full `cell_resilience` table) once for
+every supported sector and returns comparable results plus a cross-sector interpretation
+(`kairos/core/resilience_all.py`). No calculation, resilience definition, regression specification or VoC
+classification changed.
+
+* **How to ask for it.** `POST /ask` with `"all_sectors": true` (takes precedence over `sector`; the answer's
+  `sector` is `null` and `requested_sector` echoes what was sent), or a resilience question that asks about
+  all/every sector ("…across all sectors", "…in every sector", Greek "σε όλους τους τομείς"), which the router sends
+  to the `resilience_all` skill. A single-sector request is unchanged. The skill never asks for a sector and never
+  defaults to M.
+* **Which sectors.** The registry `nace.SECTIONS` (the 19 top-level NACE sections; a test asserts it equals
+  `data.loader.NACE_SECTORS`). Each runs exactly once, sequentially by default; `KAIROS_ALLSECTORS_WORKERS` (hard cap
+  4) allows a small pool. The progress callback is called before each sector, so a durable job stops promptly when it
+  loses its lease. A sector with no source rows in the EU KLEMS workbook is **failed** rather than analysed on the
+  loader's synthetic stand-in; a sector with source rows for only some countries is analysed as before but carries a
+  warning.
+* **Response.** Additive keys `cross_sector` and `sectors`. `cross_sector.status` is `complete`, `partial` or
+  `failed`; `failed_sectors` carries a sanitized reason (never `str(exception)`); successful sectors are always kept.
+  Per sector: `resilience_level` (mean drawdown, comparable across sectors), `explanatory_power` (R², n,
+  specification), `uncertainty` (p-values; `available: false` when absent), `crises` (name, window, countries
+  covered), the complete `country_table`, most/least resilient countries and VoC groups, `warnings`. The 0-100
+  `resilience_score` is min-max normalised *within* a sector and is never compared across sectors.
+* **Narrative.** Deterministic, written only from the structured result (no model call, so nothing can drift from
+  it), with R², levels and sample/specification differences kept apart and a conceptual diagram
+  (structure/crisis → shock transmission → adaptive capacity → observed resilience; VoC affects capacity and may
+  moderate transmission). `check_consistency` validates every sector's R², mean drawdown, n, country count and
+  label in any narrative (also wired into `validate_narrative`); a translated text that fails it is replaced by the
+  English original.
+* **Limits.** Descriptive and in-sample; R² rests on 21-23 countries; the per-sector figures are the annual EU KLEMS
+  panel's (3 crises), not the quarterly module's; a question naming several (not all) sectors still analyses the first.
