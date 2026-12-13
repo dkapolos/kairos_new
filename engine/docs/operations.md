@@ -60,7 +60,7 @@ hard-coded in `core/fx.py`); they are migrated for fidelity.
 
 `POST /ask/async` and `POST /news/refresh` create a job object and a Cloud Tasks task
 (`kairos-jobs` queue) that calls `POST /internal/jobs/{id}/run` on this service, authenticated by
-a Google OIDC token from `kairos-invoker` (audience = the service URL the job was created on).
+a Google OIDC token from `kairos-invoker` (audience = the trusted service URL the task is sent to).
 `GET /jobs/{id}` is unchanged for the frontend: `{status, progress, result, error, created_at}`.
 
 * One worker holds a **lease** (90 s, renewed every 20 s by heartbeat). A second task for the same
@@ -203,3 +203,21 @@ partners) always reads public Eurostat/FDI sources, each silently dropping out w
 and the snapshot id covers whatever arrived. Tests that assert snapshot stability use the `no_network` fixture
 (`tests/conftest.py`) so every source is absent both times; `test_twin_snapshot_id_covers_the_live_comparative_context`
 demonstrates the mechanism deterministically. Production behaviour is unchanged.
+
+## 11. Trusted service URLs (task targets and OIDC audiences)
+
+The target of a queued task and the audience of incoming invoker tokens come only from server configuration,
+never from the request's `Host` header (a name ending in `.run.app` can belong to anyone, and a task carries an
+invoker-account OIDC token):
+
+* `KAIROS_SERVICE_URL` — the canonical service URL (required for durable jobs).
+* `KAIROS_ALLOWED_SERVICE_URLS` — optional comma-separated extra URLs, e.g. a tagged candidate revision that
+  should run its own jobs (`https://<tag>---<service-host>`). Entries must be plain `https://host` origins
+  (no path, port, credentials or wildcard); anything else is ignored with a warning.
+
+A request's `Host` can only *select among* these URLs. Any other host resolves to the canonical URL. With nothing
+configured the service fails closed: `/ask/async` and `/news/refresh` return 503 (no job, slot or task is created)
+and `/internal/*` return 503 without verifying a token. `TaskQueue.enqueue` independently refuses an untrusted URL
+before any Cloud Tasks call. A stalled job whose stored URL is no longer trusted (e.g. a removed candidate) is
+re-queued to the canonical URL. To test a candidate revision's own jobs, deploy it with its tag URL in
+`KAIROS_ALLOWED_SERVICE_URLS`; production's scheduler audience and targets already equal `KAIROS_SERVICE_URL`.
