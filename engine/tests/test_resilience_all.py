@@ -90,9 +90,34 @@ class Recorder:
                 self.active -= 1
 
 
-def run(rec=None, sectors=None, **kw):
+def cov(source_rows=621, panel_rows=621, countries=23, in_windows=0, cpi_missing=(), eci_missing=()):
+    """Synthetic data-coverage record, shaped like data_coverage.make_probe()'s output."""
+    n = 23
+    return {
+        "source_rows": source_rows, "synthetic_rows": panel_rows - source_rows, "panel_rows": panel_rows,
+        "row_coverage_ratio": round(source_rows / panel_rows, 4), "panel_years": [1995, 2021],
+        "countries_in_panel": n, "countries_with_source": countries,
+        "country_coverage_ratio": round(countries / n, 4), "countries_fully_observed": countries,
+        "crisis_window_years": [2008, 2009, 2010, 2011, 2012, 2013, 2014, 2019, 2020, 2021],
+        "synthetic_rows_in_crisis_windows": in_windows,
+        "countries_with_synthetic_in_crisis_windows": ["C00"] * min(in_windows, 1),
+        "covariates": {"CPI": {"countries_with_source": n - len(cpi_missing), "synthetic_countries": list(cpi_missing)},
+                       "ECI": {"countries_with_source": n - len(eci_missing), "synthetic_countries": list(eci_missing)}},
+        "synthetic_in_resilience_level": bool(in_windows),
+        "synthetic_in_r2": bool(in_windows or cpi_missing or eci_missing),
+    }
+
+
+def probe_for(overrides=None):
+    """A fake coverage probe: every sector fully observed unless overridden."""
+    overrides = overrides or {}
+    return lambda sector: overrides.get(sector, cov())
+
+
+def run(rec=None, sectors=None, coverage=None, **kw):
     rec = rec or Recorder()
-    return RA.run_all_sectors(sectors, analyze=rec, probe=None, **kw), rec
+    kw.setdefault("probe", probe_for(coverage))
+    return RA.run_all_sectors(sectors, analyze=rec, **kw), rec
 
 
 def by_code(res):
@@ -126,11 +151,28 @@ def test_no_fallback_to_sector_m():
     assert rec2.calls.count("M") == 1 and len(res2["sectors"]) == 19
 
 
-def test_unknown_sector_is_an_error_not_ignored():
-    with pytest.raises(ValueError, match="unsupported sector"):
-        RA.run_all_sectors(["M", "ZZ"], analyze=Recorder(), probe=None)
+def test_unsupported_codes_are_reported_not_analysed_or_substituted():
+    res, rec = run(sectors=["M", "ZZ", "C10-C99"])
+    assert rec.calls == ["M"]                                     # nothing dispatched for the unsupported codes
+    assert res["requested_sectors"] == ["M", "ZZ", "C10-C99"] and res["status"] == "partial"
+    assert [f["sector"] for f in res["unsupported_sectors"]] == ["ZZ", "C10-C99"]
+    assert all(f["kind"] == "unsupported_code" for f in res["unsupported_sectors"])
+    assert res["sector_coverage"]["unsupported"] == ["ZZ", "C10-C99"] and res["sector_coverage"]["executed"] == ["M"]
+    sec = by_code(res)
+    assert sec["ZZ"]["status"] == "failed" and sec["ZZ"]["level"] == "unsupported" and sec["ZZ"]["country_table"] == []
+    assert "unsupported sector code" in res["synthesis"]["text"] and "PARTIAL" in res["synthesis"]["text"]
+
+
+def test_hostile_codes_are_neutralised():
+    res, rec = run(sectors=["M", "'; drop table--", "x" * 50])
+    assert rec.calls == ["M"] and [f["sector"] for f in res["unsupported_sectors"]] == ["<invalid>"]
+
+
+def test_empty_request_and_bad_scope_are_errors():
     with pytest.raises(ValueError):
         RA.run_all_sectors([], analyze=Recorder(), probe=None)
+    with pytest.raises(ValueError):
+        RA.run_all_sectors(None, scope="everything", analyze=Recorder(), probe=None)
 
 
 def test_subsector_bands_are_accepted_when_requested_explicitly():
@@ -198,7 +240,8 @@ def test_partial_failure_keeps_successes_and_marks_the_response_partial():
     sec = by_code(res)
     assert sec["H"]["status"] == "failed" and sec["M"]["status"] == "completed"
     assert res["failed_sectors"] == [{"sector": "H", "name": nace.SECTIONS["H"],
-                                      "reason": "analysis error (RuntimeError)"}]
+                                      "reason": "analysis error (RuntimeError)",
+                                      "kind": "analysis_error"}]
     text = res["synthesis"]["text"]
     assert "PARTIAL" in text and "not a complete all-sector analysis" in text
     assert "sector H" in text and RA.check_consistency(text, res) == []
@@ -228,24 +271,15 @@ def test_every_sector_failing_is_failed_not_partial():
     assert "No requested sector could be analysed" in res["synthesis"]["text"]
 
 
-def test_sector_without_source_data_is_failed_rather_than_synthetic(monkeypatch):
-    from kairos.data import loader
-    monkeypatch.setattr(loader, "_klems_sector_frame", lambda p, s: None)
+def test_sector_without_source_rows_is_failed_not_analysed_on_synthetic_data():
     seen = []
-    res = RA.run_all_sectors(["M", "C"], analyze=lambda s: seen.append(s) or fake_raw(s), probe=True)
-    assert seen == [] and res["status"] == "failed"
-    assert {f["reason"] for f in res["failed_sectors"]} == {"no source data for this sector"}
-
-
-def test_partly_synthetic_panel_is_flagged(monkeypatch):
-    import pandas as pd
-    from kairos.data import loader
-    frame = pd.DataFrame({"country": COUNTRIES[:20], "year": 2000, "VA_Q": 1.0})
-    monkeypatch.setattr(loader, "_klems_sector_frame", lambda p, s: frame)
-    monkeypatch.setattr(loader, "DEFAULT_COUNTRIES", COUNTRIES)
-    res = RA.run_all_sectors(["M"], analyze=fake_raw, probe=True)
-    w = by_code(res)["M"]["warnings"]
-    assert any("20 of 23" in x and "synthetic" in x for x in w)
+    res = RA.run_all_sectors(["M", "C10-C12"], analyze=lambda s: seen.append(s) or fake_raw(s),
+                             probe=probe_for({"C10-C12": cov(source_rows=0, countries=0)}))
+    assert seen == ["M"]                                           # never analysed
+    f = by_code(res)["C10-C12"]
+    assert f["status"] == "failed" and f["failure_kind"] == "no_source_data" and "no source data" in f["error"]
+    assert f["data_coverage"]["source_rows"] == 0 and f["country_table"] == []
+    assert res["status"] == "partial"
 
 
 # ------------------------------------------------- missing fields / determinism
@@ -455,7 +489,7 @@ def router_env(monkeypatch):
     from kairos.core import router
     monkeypatch.setattr(router, "critique_skill_choice", lambda *a, **k: {"verdict": "not_evaluated"})
     monkeypatch.setattr(RA, "_default_analyze", Recorder())
-    monkeypatch.setattr(RA, "_has_source_data", lambda s: (True, 23, 23))
+    monkeypatch.setattr(RA, "_default_probe", lambda: probe_for())
     return router
 
 
@@ -600,3 +634,275 @@ def test_default_analysis_wraps_the_existing_functions_without_changing_their_nu
         assert s["crises"][0]["n_countries"] == 23
     json.dumps(res)
     assert RA.check_consistency(res["synthesis"]["text"], res) == []
+
+
+# ======================================================================
+# Sector coverage: sections, bands, and the C10-C12 / R-S / M trio
+# ======================================================================
+TRIO = ["C10-C12", "R-S", "M"]
+
+
+def trio_result(**kw):
+    rec = Recorder({"C10-C12": {"r2": 0.206, "base_dd": 0.08}, "R-S": {"r2": 0.284, "base_dd": 0.05},
+                    "M": {"r2": 0.364, "base_dd": 0.03}})
+    return run(rec, sectors=TRIO, **kw)
+
+
+def test_default_scope_is_exactly_the_19_sections_and_bands_are_separate():
+    sections, unsupported = RA.resolve_requested(None, "sections")
+    assert sections == list("ABCDEFGHIJKLMNOPQRS") == list(nace.SECTIONS) and unsupported == []
+    bands, _ = RA.resolve_requested(None, "bands")
+    from kairos.core.router import _SUBSECTOR_CODES
+    assert bands == sorted(_SUBSECTOR_CODES) and {"C10-C12", "R-S"} <= set(bands) and "M" not in bands
+    both, _ = RA.resolve_requested(None, "all")
+    assert both == sections + bands and len(set(both)) == len(both)
+
+
+@pytest.mark.parametrize("scope, expected", [("sections", 19), ("bands", None), ("all", None)])
+def test_each_scope_dispatches_every_code_exactly_once(scope, expected):
+    res, rec = run(scope=scope)
+    want = RA.resolve_requested(None, scope)[0]
+    assert rec.calls == want and len(set(rec.calls)) == len(rec.calls) == (expected or len(want))
+    assert res["scope"] == scope and res["status"] == "complete"
+    sc = res["sector_coverage"]
+    assert sc["sections"] + sc["bands"] == want and sc["executed"] == want and sc["unsupported"] == []
+
+
+def test_c10_c12_r_s_and_m_are_separate_analyses_with_their_own_outputs():
+    res, rec = trio_result()
+    assert rec.calls == TRIO                                                  # three separate dispatches
+    sec = by_code(res)
+    assert [s["sector"] for s in res["sectors"]] == TRIO
+    assert [sec[c]["level"] for c in TRIO] == ["band", "band", "section"]
+    assert [sec[c]["covers_sections"] for c in TRIO] == [["C"], ["R", "S"], ["M"]]
+    assert [sec[c]["explanatory_power"]["r2"] for c in TRIO] == [0.206, 0.284, 0.364]
+    assert {r["sector"]: r["r2"] for r in res["comparison"]["table"]} == EXAMPLE_R2
+    # not the top-level sector, not each other: names, tables and levels are each their own
+    assert sec["C10-C12"]["name"].startswith("C10-C12 (within C") and sec["R-S"]["name"].startswith("R-S (within R")
+    assert sec["M"]["name"] == nace.SECTIONS["M"]
+    dds = [sec[c]["resilience_level"]["mean_drawdown"] for c in TRIO]
+    assert len(set(dds)) == 3
+    assert all(len(sec[c]["country_table"]) == 23 for c in TRIO)
+    assert res["sector_coverage"]["bands"] == ["C10-C12", "R-S"] and res["sector_coverage"]["sections"] == ["M"]
+    text = res["synthesis"]["text"]
+    for code, r2 in EXAMPLE_R2.items():
+        line = next(l for l in text.splitlines() if l.startswith(f"- sector {code} ("))
+        assert f"R²={r2:.3f}" in line
+    assert RA.check_consistency(text, res) == []
+
+
+def test_trio_inside_the_all_scope_keeps_distinct_outputs_and_flags_overlaps():
+    res, rec = run(Recorder({"C10-C12": {"r2": 0.206}, "R-S": {"r2": 0.284}, "M": {"r2": 0.364}, "C": {"r2": 0.111}}),
+                   scope="all")
+    sec = by_code(res)
+    assert sec["C10-C12"]["explanatory_power"]["r2"] == 0.206 and sec["C"]["explanatory_power"]["r2"] == 0.111
+    assert sec["R-S"]["explanatory_power"]["r2"] == 0.284 and sec["M"]["explanatory_power"]["r2"] == 0.364
+    pairs = res["comparison"]["heterogeneity"]["overlapping_sectors"]
+    assert ["C", "C10-C12"] in pairs and ["R", "R-S"] in pairs and ["S", "R-S"] in pairs
+    text = res["synthesis"]["text"]
+    assert "overlap and are not independent observations" in text and "sector C and sector C10-C12" in text
+    assert RA.check_consistency(text, res) == []
+
+
+def test_covered_sections_of_bands():
+    assert RA.covered_sections("C10-C12") == ["C"] and RA.covered_sections("R-S") == ["R", "S"]
+    assert RA.covered_sections("O-Q") == ["O", "P", "Q"] and RA.covered_sections("L68A") == ["L"]
+    assert RA.covered_sections("M") == ["M"] and RA.covered_sections("D-E") == ["D", "E"]
+
+
+def test_a_band_without_workbook_rows_is_reported_not_substituted_by_its_section():
+    res, rec = run(sectors=TRIO, coverage={"R-S": cov(source_rows=0, countries=0)})
+    assert rec.calls == ["C10-C12", "M"]                         # R-S neither analysed nor swapped for R or S
+    f = by_code(res)["R-S"]
+    assert f["status"] == "failed" and f["failure_kind"] == "no_source_data" and f["level"] == "band"
+    assert "R" not in rec.calls and "S" not in rec.calls
+    assert res["status"] == "partial" and "sector R-S" in res["synthesis"]["text"]
+
+
+# ======================================================================
+# Synthetic-filled observations
+# ======================================================================
+def test_every_sector_reports_source_rows_synthetic_rows_and_country_coverage():
+    res, _ = run(sectors=["M"], coverage={"M": cov(source_rows=600, panel_rows=621, countries=22)})
+    c = by_code(res)["M"]["data_coverage"]
+    assert c["source_rows"] == 600 and c["synthetic_rows"] == 21 and c["panel_rows"] == 621
+    assert c["row_coverage_ratio"] == round(600 / 621, 4)
+    assert c["countries_with_source"] == 22 and c["countries_in_panel"] == 23
+    assert c["country_coverage_ratio"] == round(22 / 23, 4)
+    assert {"synthetic_in_resilience_level", "synthetic_in_r2", "covariates"} <= set(c)
+
+
+def test_synthetic_rows_outside_the_crisis_windows_are_counted_but_do_not_enter_the_result():
+    res, _ = run(sectors=["M"], coverage={"M": cov(source_rows=600, panel_rows=621, in_windows=0)})
+    m = by_code(res)["M"]
+    assert m["data_coverage"]["synthetic_rows"] == 21 and m["data_coverage"]["synthetic_in_r2"] is False
+    assert m["evidence_class"] == "observed" and res["comparison"]["table"][0]["sector"] == "M"
+    assert any("21 synthetic-filled" in w for w in m["warnings"])           # still disclosed
+
+
+@pytest.mark.parametrize("c, why", [
+    (cov(source_rows=590, panel_rows=621, countries=22, in_windows=3), "synthetic-filled value-added rows in the crisis"),
+    (cov(cpi_missing=["C01"]), "synthetic CPI value"),
+    (cov(eci_missing=["C02", "C03"]), "synthetic ECI value"),
+])
+def test_partly_synthetic_sectors_are_exploratory_with_their_output_preserved(c, why):
+    res, _ = run(sectors=["M", "R-S", "C10-C12"], coverage={"R-S": c})
+    rs = by_code(res)["R-S"]
+    assert rs["status"] == "completed" and rs["evidence_class"] == "exploratory"
+    assert any(why in r for r in rs["evidence_reasons"])
+    assert len(rs["country_table"]) == 23 and rs["explanatory_power"]["r2"] == 0.3        # preserved
+    assert any(w.startswith("exploratory:") for w in rs["warnings"])
+    # excluded from every comparison and ranking, listed separately
+    assert [r["sector"] for r in res["comparison"]["table"]] == ["M", "C10-C12"]
+    assert "R-S" not in {r["sector"] for r in res["comparison"]["ranked_by_r2"]}
+    assert "R-S" not in {r["sector"] for r in res["comparison"]["ranked_by_resilience_level"]}
+    assert res["evidence"]["exploratory"][0]["sector"] == "R-S" and res["exploratory_results"][0]["sector"] == "R-S"
+    assert res["evidence"]["observed"] == ["M", "C10-C12"]
+
+
+def test_narrative_keeps_exploratory_sectors_out_of_the_comparison_and_says_why():
+    # R-S has the best drawdown and the highest R²: it must still not appear in any comparison
+    rec = Recorder({"R-S": {"r2": 0.900, "base_dd": 0.001}, "M": {"r2": 0.364, "base_dd": 0.03},
+                    "C10-C12": {"r2": 0.206, "base_dd": 0.08}})
+    res, _ = run(rec, sectors=TRIO, coverage={"R-S": cov(source_rows=590, panel_rows=621, in_windows=3)})
+    text = res["synthesis"]["text"]
+    assert "1 rest partly on synthetic-filled values" in text and "2 sectors rest entirely on real source" in text
+    assert "smallest mean drawdown is in sector M" in text and "largest in sector C10-C12" in text
+    assert "fit is highest in sector M" in text
+    head, _, tail = text.partition("Exploratory results")
+    assert "sector R-S" in tail and "exploratory" in tail and "excluded from every comparison" in text
+    comparative = head.split("Per sector (fully observed):")[0]
+    assert "sector R-S" not in comparative and "R²=0.900" not in comparative
+    assert "synthetic-filled value-added rows in the crisis windows" in tail
+    assert RA.check_consistency(text, res) == []
+
+
+def test_ranking_an_exploratory_sector_or_hiding_the_limitation_is_rejected():
+    rec = Recorder({"R-S": {"r2": 0.900}, "M": {"r2": 0.364}})
+    res, _ = run(rec, sectors=["M", "R-S"], coverage={"R-S": cov(source_rows=590, panel_rows=621, in_windows=3)})
+    text = res["synthesis"]["text"]
+    assert RA.check_consistency(text, res) == []
+    bad = RA.check_consistency(text + "\nSector R-S is the most resilient sector overall.", res)
+    assert any("uses exploratory sector R-S" in v for v in bad)
+    stripped = text.replace("exploratory", "separate").replace("synthetic", "filled")
+    assert any("does not disclose" in v for v in RA.check_consistency(stripped, res))
+
+
+def test_without_provenance_nothing_is_assumed_observed():
+    res = RA.run_all_sectors(["M", "C"], analyze=Recorder(), probe=None)
+    assert {s["evidence_class"] for s in res["sectors"]} == {"exploratory"}
+    assert res["sectors"][0]["evidence_reasons"] == ["data provenance was not assessed"]
+    assert res["comparison"]["table"] == []
+    assert "No sector rests entirely on observed data, so no comparative conclusion is drawn." in res["synthesis"]["text"]
+    assert RA.check_consistency(res["synthesis"]["text"], res) == []
+
+
+def test_a_single_observed_sector_is_not_compared_with_anything():
+    res, _ = run(sectors=["M", "R-S"], coverage={"R-S": cov(cpi_missing=["C01"])})
+    text = res["synthesis"]["text"]
+    assert "Only sector M is fully observed" in text and "no comparison between sectors is made" in text
+    assert "fit is highest" not in text and RA.check_consistency(text, res) == []
+
+
+def test_source_row_counts_in_the_text_are_validated():
+    res, _ = run(sectors=["M"], coverage={"M": cov(source_rows=600, panel_rows=621)})
+    text = res["synthesis"]["text"]
+    assert "source rows 600 of 621" in text and RA.check_consistency(text, res) == []
+    assert any("wrong source-row count" in v for v in RA.check_consistency(text.replace("600 of 621", "620 of 621"), res))
+
+
+# --- the real probe, checked against what load_panel actually does -------------------
+def test_data_coverage_probe_matches_what_the_panel_loader_really_substitutes(monkeypatch):
+    import pandas as pd
+    from kairos.core import data_coverage as DC
+    from kairos.core.config import CFG
+    from kairos.data import loader as L
+    ctry = ["AAA", "BBB", "CCC"]
+    rows = [{"country": "AAA", "year": y, "VA_Q": 1.0, "EMP": 1.0} for y in range(1995, 2022)]
+    rows += [{"country": "BBB", "year": y, "VA_Q": 1.0, "EMP": 1.0} for y in range(1995, 2022) if y not in (2011, 2012, 2013)]
+    frame = pd.DataFrame(rows)                                    # CCC: no rows at all
+    monkeypatch.setattr(L, "_klems_sector_frame", lambda path, sector: frame)
+    monkeypatch.setattr(L, "DEFAULT_COUNTRIES", ctry)
+    monkeypatch.setattr(L, "_load_cpi", lambda d, year: {"AAA": 50.0, "BBB": 55.0})
+    eci = pd.DataFrame({"iso3": ctry, "year": [2021, 2021, 2020], "eci_hs12": [1.0, 1.1, 1.2]})
+    monkeypatch.setattr(L, "_read_csv", lambda path: eci if "eci" in str(path) else None)
+
+    c = DC.make_probe()("X")
+    panel = L.load_panel("X", countries=ctry)
+    really_real = int((panel["VA_Q"] == 1.0).sum())                 # synthetic values are ~1e4, real ones are 1.0
+    assert c["panel_rows"] == len(panel) == 81
+    assert c["source_rows"] == really_real == 51 and c["synthetic_rows"] == 30
+    assert c["row_coverage_ratio"] == round(51 / 81, 4)
+    assert c["countries_with_source"] == 2 and c["country_coverage_ratio"] == round(2 / 3, 4)
+    assert c["countries_fully_observed"] == 1
+    # crisis windows 2008-2014 and 2019-2021: BBB lacks 2011-2013, CCC lacks all 10 years
+    assert c["synthetic_rows_in_crisis_windows"] == 13
+    assert c["countries_with_synthetic_in_crisis_windows"] == ["BBB", "CCC"]
+    assert c["covariates"]["CPI"]["synthetic_countries"] == ["CCC"]
+    assert c["covariates"]["ECI"]["synthetic_countries"] == ["CCC"]       # CCC's only ECI row is 2020, panel ends 2021
+    assert c["synthetic_in_resilience_level"] is True and c["synthetic_in_r2"] is True
+    assert DC.classify(c)[0] == "exploratory"
+
+
+def test_data_coverage_of_a_fully_observed_panel_is_observed(monkeypatch):
+    import pandas as pd
+    from kairos.core import data_coverage as DC
+    from kairos.data import loader as L
+    ctry = ["AAA", "BBB"]
+    frame = pd.DataFrame([{"country": c, "year": y, "VA_Q": 1.0} for c in ctry for y in range(1995, 2022)])
+    monkeypatch.setattr(L, "_klems_sector_frame", lambda path, sector: frame)
+    monkeypatch.setattr(L, "DEFAULT_COUNTRIES", ctry)
+    monkeypatch.setattr(L, "_load_cpi", lambda d, year: {"AAA": 50.0, "BBB": 55.0})
+    monkeypatch.setattr(L, "_read_csv", lambda path: pd.DataFrame(
+        {"iso3": ctry, "year": [2021, 2021], "eci_hs12": [1.0, 1.1]}) if "eci" in str(path) else None)
+    c = DC.make_probe()("X")
+    assert c["synthetic_rows"] == 0 and c["row_coverage_ratio"] == 1.0 and c["synthetic_in_r2"] is False
+    assert DC.classify(c) == ("observed", [])
+
+
+# --- API surface ---------------------------------------------------------------------
+def test_ask_with_an_explicit_sector_list_runs_the_trio_separately(client):
+    r = client.post("/ask", headers=AUTH, json={"question": "resilience", "sectors": TRIO, "explain": False})
+    assert r.status_code == 200, r.text
+    b = r.json()
+    cs = b["cross_sector"]
+    assert RA._default_analyze.calls == TRIO and b["sectors"] == TRIO and b["sector"] is None
+    assert cs["requested_sectors"] == TRIO and cs["scope"] == "explicit" and cs["status"] == "complete"
+    assert [s["level"] for s in cs["sectors"]] == ["band", "band", "section"]
+    assert cs["sector_coverage"] == {"sections": ["M"], "bands": ["C10-C12", "R-S"], "unsupported": [],
+                                     "executed": TRIO}
+
+
+def test_ask_scope_all_runs_sections_and_bands(client):
+    b = client.post("/ask", headers=AUTH, json={"question": "resilience", "all_sectors": True,
+                                                "sector_scope": "all", "explain": False}).json()
+    want = RA.resolve_requested(None, "all")[0]
+    assert RA._default_analyze.calls == want and b["cross_sector"]["scope"] == "all"
+    assert len(want) > 19 and {"C10-C12", "R-S", "M"} <= set(b["sectors"])
+
+
+def test_ask_reports_an_unsupported_code_explicitly(client):
+    b = client.post("/ask", headers=AUTH, json={"question": "resilience", "sectors": ["M", "Z9"],
+                                                "explain": False}).json()
+    cs = b["cross_sector"]
+    assert RA._default_analyze.calls == ["M"] and cs["status"] == "partial"
+    assert cs["unsupported_sectors"][0]["sector"] == "Z9" and "PARTIAL" in b["text"]
+
+
+@pytest.mark.parametrize("payload", [
+    {"question": "q", "sector_scope": "all"},                       # scope without the mode
+    {"question": "q", "all_sectors": True, "sector_scope": "nonsense"},
+    {"question": "q", "sectors": []},
+    {"question": "q", "sectors": ["M"] * 61},
+])
+def test_invalid_scope_requests_are_rejected_not_defaulted(client, payload):
+    assert client.post("/ask", headers=AUTH, json=payload).status_code == 422
+
+
+def test_requests_without_the_new_fields_are_unaffected(client):
+    from kairos import api
+    req = api.AskRequest(question="x")
+    assert req.all_sectors is False and req.sectors is None and req.sector_scope == "sections"
+    b = client.post("/ask", headers=AUTH, json={"question": "Which countries are most resilient in sector M?",
+                                                "sector": "M", "explain": False}).json()
+    assert b["skill_id"] == "resilience" and b["sector"] == "M" and "cross_sector" not in b and "sectors" not in b

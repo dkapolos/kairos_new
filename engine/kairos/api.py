@@ -60,13 +60,13 @@ import time
 import uuid
 from collections import deque
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 import pandas as pd
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -315,6 +315,22 @@ class AskRequest(BaseModel):
                                                  "to a default sector. A resilience question that asks about "
                                                  "all sectors is routed here automatically.")
 
+    sectors: list[str] | None = Field(None, min_length=1, max_length=60,
+                                      description="Only with all-sectors mode (implies it): the exact sector codes "
+                                                  "to analyse, each as its own analysis. Sections ('M') and EU KLEMS "
+                                                  "sub-sector bands ('C10-C12', 'R-S') are both accepted; a code that "
+                                                  "is not supported is reported as failed, never substituted.")
+    sector_scope: Literal["sections", "bands", "all"] = Field(
+        "sections", description="Only with all-sectors mode: which codes `all_sectors` runs when `sectors` is "
+                                "not given. 'sections' (default) = the 19 top-level NACE sections, 'bands' = every "
+                                "supported sub-sector band, 'all' = both.")
+
+    @model_validator(mode="after")
+    def _scope_needs_all_sectors(self):
+        if self.sector_scope != "sections" and not (self.all_sectors or self.sectors):
+            raise ValueError("sector_scope only applies together with all_sectors")
+        return self
+
     @field_validator("question")
     @classmethod
     def _question_not_blank(cls, v: str) -> str:
@@ -543,7 +559,7 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
     from .core.conversation import converse, is_non_answer, rescue
     set_live(req.live)
     set_model_override(req.model)
-    if req.all_sectors:
+    if req.all_sectors or req.sectors:
         result, sess = _all_sectors_turn(req, on_progress)
     else:
         result, sess = converse(req.question, req.session, quarter=req.quarter, on_progress=on_progress,
@@ -579,7 +595,8 @@ def _all_sectors_turn(req: AskRequest, on_progress=None) -> tuple[dict, dict]:
     from .core.session import Session
     sess = Session(original_question=req.question, turns=1)
     result = router_answer(req.question, sector=None, quarter=req.quarter, on_progress=on_progress,
-                           home_country=req.home_country, skill_id="resilience_all", sector_locked=True)
+                           home_country=req.home_country, skill_id="resilience_all", sector_locked=True,
+                           multi_sector={"sectors": req.sectors, "scope": req.sector_scope})
     return result, sess.to_dict()
 
 

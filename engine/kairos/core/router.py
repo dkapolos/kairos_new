@@ -775,7 +775,8 @@ def _clarification_text(question: str) -> str:
 def answer(question: str, sector: str | None = None, quarter: str = current_quarter(),
            on_progress=None, home_country: str | None = None,
            skill_id: str | None = None, sector_locked: bool = False,
-           no_home: bool = False, product_text: str | None = None) -> dict:
+           no_home: bool = False, product_text: str | None = None,
+           multi_sector: dict | None = None) -> dict:
     """Full router pass: choose skill, run it, return result + transparency.
 
     `sector=None` means the caller didn't pick one: the sector must then come
@@ -889,7 +890,8 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
         # Every supported sector, exactly once, from the sector registry. `sector` (which may
         # have defaulted to "M" above) is deliberately NOT used here.
         from ..core.resilience_all import run_all_sectors
-        ra = run_all_sectors(on_progress=on_progress)
+        opts = multi_sector or {}
+        ra = run_all_sectors(opts.get("sectors"), scope=opts.get("scope", "sections"), on_progress=on_progress)
         extra["resilience_all"] = ra
         extra["sectors_used"] = list(ra["requested_sectors"])
         state = {}
