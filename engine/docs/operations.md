@@ -75,8 +75,10 @@ a Google OIDC token from `kairos-invoker` (audience = the service URL the job wa
   `if_generation_match=0`, so exactly one concurrent request gets each slot); there is no count-then-add.
 * Each slot records `job_id` and `reserved_at`. `create()` reserves the slot *before* writing the job record,
   so the sweeper leaves a slot without a record alone for `RESERVATION_GRACE_S` (120 s) and then reclaims it
-  with a generation-checked delete (never a slot that has since changed hands); `create()` re-checks that it
-  still holds its slot after writing and refuses to run the job otherwise.
+  with a generation-checked delete (never a slot that has since changed hands). `create()` then *finalizes*
+  the reservation with its own generation-checked write before dispatching, which bumps the slot's
+  generation: a sweeper that inspected the slot before the record existed can no longer delete it. If the slot
+  is gone or taken, only that job's own record is removed and the request is refused (`QueueFull`).
 * A job whose Cloud Tasks dispatch fails is **not** lost and does not return a 500: the job keeps its
   slot and id (`dispatch_failed`), the caller gets the id, and the next poll or sweep re-dispatches it
   immediately (task names are deterministic and the lease admits one runner, so a retry cannot run the
@@ -88,7 +90,11 @@ a Google OIDC token from `kairos-invoker` (audience = the service URL the job wa
   one sector finishes, and a write issued in the instant between the last check and the lease being taken
   cannot be recalled (there is no fencing token on the bucket writes).
 * News downloads (RSS, Google News, GDELT) have a hard **total** deadline (`_FEED_TIMEOUT_S`, 20 s) and an
-  8 MB cap, enforced on a helper thread; a source that trickles bytes yields "no articles". News records are
+  8 MB cap. At the deadline the caller shuts down and closes the response socket (urllib3 >= 2.3
+  `HTTPResponse.shutdown()`, pinned) so the helper thread's blocked read ends, then waits up to 3 s for it to
+  exit; a source that trickles bytes yields "no articles" and leaves no thread or connection behind. Residual
+  limit: while a server is still sending the response *headers* there is no response object to interrupt; that
+  phase is bounded only by the connect/read timeouts. News records are
   deduplicated by article id against the newest stored content inside the serialized append.
 * Error handling on start-up paths (`assets.restore`, `persist.restore`, state uploads) raises a fresh error
   outside the `except` block, so no credential-bearing original exception is chained into logs or tracebacks. Cloud Tasks runs at most 4 jobs at once.
@@ -189,3 +195,11 @@ kept. It does not use the buckets, so rolling back leaves state in the bucket un
   automation extension).
 * The old Cloud Build source-upload zips in `run-sources-kairos-api-aa6ab8-europe-west1` contain `public.env`
   (never read). Delete them only after the old key is retired; the private backup bucket is not to be deleted.
+
+## 10. Tests that touch the Twin
+
+`TW.sync(..., live=False)` is **not offline**: the comparative context (RCA, business demography, FDI, export
+partners) always reads public Eurostat/FDI sources, each silently dropping out when unreachable or rate-limited,
+and the snapshot id covers whatever arrived. Tests that assert snapshot stability use the `no_network` fixture
+(`tests/conftest.py`) so every source is absent both times; `test_twin_snapshot_id_covers_the_live_comparative_context`
+demonstrates the mechanism deterministically. Production behaviour is unchanged.
