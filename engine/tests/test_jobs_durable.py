@@ -507,3 +507,77 @@ def test_create_refuses_to_run_a_job_whose_slot_was_reclaimed(env, monkeypatch):
     with pytest.raises(jd.QueueFull):
         _make()
     assert q.tasks == [] and not [k for k in store.objects if k.startswith("jobs/")]
+
+
+# ------------------- review: stale sweeper delete after create() dispatched the job
+def test_stale_sweeper_delete_cannot_remove_a_finalized_dispatched_slot(env, monkeypatch):
+    """Exact interleaving, driven by barriers (no sleeps):
+       1 create() reserves the slot            2 the sweeper reads the slot, sees NO job record
+       3 create() writes the record, finalizes 4 the job is dispatched
+       5 only now does the sweeper make its delayed delete (carrying the generation it saw in 2)."""
+    store, q = env
+    monkeypatch.setenv("KAIROS_JOBS_MAX_ACTIVE", "1")
+    monkeypatch.setattr(jd, "RESERVATION_GRACE_S", 0)               # the reservation counts as old
+
+    reserved, write_now = threading.Event(), threading.Event()
+    observed, resume_sweeper = threading.Event(), threading.Event()
+    real_write, real_read = jd._write, jd._read
+    sweeper = {}
+
+    def gated_write(job_id, rec, gen):
+        reserved.set()                                              # (1) slot reserved, record not written
+        assert write_now.wait(10)
+        return real_write(job_id, rec, gen)
+
+    def gated_read(job_id):
+        out = real_read(job_id)
+        if threading.current_thread() is sweeper.get("t") and out[0] is None:
+            observed.set()                                          # (2) sweeper saw the missing record ...
+            assert resume_sweeper.wait(10)                          # ... and is held before it deletes
+        return out
+    monkeypatch.setattr(jd, "_write", gated_write)
+    monkeypatch.setattr(jd, "_read", gated_read)
+
+    owned_at_dispatch = []
+    real_enqueue = q.enqueue
+
+    def checked_enqueue(job_id, base_url, tag):
+        slot = [k for k in store.objects if k.startswith("jobs-active/")]
+        owned_at_dispatch.append(bool(slot) and jd._slot_info(store.objects[slot[0]][0])[0] == job_id)
+        return real_enqueue(job_id, base_url, tag)
+    q.enqueue = checked_enqueue
+
+    out = {}
+    creator = threading.Thread(target=lambda: out.update(jid=jd.create("t", {}, "https://svc.run.app")))
+    creator.start()
+    assert reserved.wait(10)
+    sweeper["t"] = threading.Thread(target=lambda: jd.sweep("https://svc.run.app"))
+    sweeper["t"].start()
+    assert observed.wait(10)
+    write_now.set(); creator.join(10)                               # (3)+(4) record written, finalized, dispatched
+    assert not creator.is_alive() and q.tasks and q.tasks[0][0] == out["jid"]
+    resume_sweeper.set(); sweeper["t"].join(10)                     # (5) the stale delete is attempted now
+    monkeypatch.setattr(jd, "_read", real_read)
+
+    assert owned_at_dispatch == [True]                              # dispatched while holding a valid slot
+    assert jd._active_count() == 1                                  # the dispatched job kept its slot
+    assert jd._slot_info(store.get(next(k for k in store.objects if k.startswith("jobs-active/")))[0])[0] == out["jid"]
+    with pytest.raises(jd.QueueFull):                               # capacity is not exceeded
+        jd._reserve_slot("another-job", 1)
+    with pytest.raises(jd.QueueFull):
+        _make()
+    assert len(q.tasks) == 1
+
+
+def test_finalize_failure_cleans_up_only_this_jobs_resources(env, monkeypatch):
+    store, q = env
+    monkeypatch.setenv("KAIROS_JOBS_MAX_ACTIVE", "2")
+    other = _make()                                                  # an unrelated job with its own slot and record
+    def boom(slot, job_id):
+        raise RuntimeError("storage unavailable")
+    monkeypatch.setattr(jd, "_finalize_slot", boom)
+    with pytest.raises(RuntimeError):
+        _make()
+    assert jd._read(other)[0] is not None and jd._active_count() == 1       # the other job is untouched
+    assert len([k for k in store.objects if k.startswith("jobs/")]) == 1    # our record was removed
+    assert len(q.tasks) == 1                                                # nothing dispatched for the failed one

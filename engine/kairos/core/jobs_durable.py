@@ -145,8 +145,8 @@ def _active_count() -> int:
     return sum(1 for _ in _store().keys(_ACTIVE))
 
 
-def _slot_payload(job_id: str) -> bytes:
-    return json.dumps({"job_id": job_id, "reserved_at": _now()}).encode()
+def _slot_payload(job_id: str, finalized: bool = False) -> bytes:
+    return json.dumps({"job_id": job_id, "reserved_at": _now(), "finalized": finalized}).encode()
 
 
 def _slot_info(data: bytes | None) -> tuple[str | None, float]:
@@ -185,6 +185,21 @@ def _reserve_slot(job_id: str, max_active: int) -> str:
     raise QueueFull(f"{max_active} analyses are already queued or running")
 
 
+def _finalize_slot(key: str, job_id: str) -> bool:
+    """Compare-and-swap the slot to its finalized form; True while it is still ours."""
+    store = _store()
+    for _ in range(3):
+        data, gen = store.get(key)
+        if data is None or _slot_info(data)[0] != job_id:
+            return False
+        try:
+            store.put(key, _slot_payload(job_id, finalized=True), if_generation_match=gen)
+            return True
+        except persist.PreconditionFailed:
+            continue                     # slot changed under us: re-read and re-check ownership
+    return False
+
+
 def _release_key(key: str, job_id: str) -> None:
     """Free a slot, but only if it still belongs to this job (idempotent)."""
     store = _store()
@@ -221,10 +236,19 @@ def create(kind: str, payload: dict, base_url: str) -> str:
     except Exception:
         _release_key(slot, job_id)
         raise
-    # Between reserving and recording, a sweep may (after RESERVATION_GRACE_S)
-    # have treated the slot as orphaned. Never run a job that no longer holds one.
-    data, _ = _store().get(slot)
-    if _slot_info(data)[0] != job_id:
+    # Between reserving and recording, a sweep may (after RESERVATION_GRACE_S) have
+    # judged the slot orphaned. Finalize the reservation with a generation-checked
+    # write: that bumps the slot's generation, so a sweeper that inspected the slot
+    # before the job record existed can no longer delete it (its delete carries the
+    # old generation and fails). If the slot is already gone or taken, the job never
+    # ran: remove only this job's own record and refuse.
+    try:
+        owned = _finalize_slot(slot, job_id)
+    except Exception:
+        _store().delete(f"{_PREFIX}{job_id}.json")      # our own record, never anyone else's
+        _release_key(slot, job_id)                       # and only if the slot is still ours
+        raise
+    if not owned:
         _store().delete(f"{_PREFIX}{job_id}.json")
         raise QueueFull("the job queue is busy; please retry")
     _dispatch(job_id, rec)
