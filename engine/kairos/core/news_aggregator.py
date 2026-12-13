@@ -200,30 +200,63 @@ _FEED_MAX_BYTES = 8 * 1024 * 1024
 _READ_SLICE_S = 5              # per-recv socket timeout, so the worker notices the deadline quickly
 
 
+_CLEANUP_S = 3                 # how long the caller waits for the helper to wind down after interrupting it
+
+
+def _interrupt(resp) -> None:
+    """Break a read that is blocked on ``resp`` from another thread.
+
+    Checking a deadline between chunks cannot interrupt a read that is still
+    waiting for the rest of its chunk while a server trickles bytes, so the
+    socket itself is shut down (urllib3 >= 2.3 ``HTTPResponse.shutdown()``, pinned
+    in constraints.txt), which makes the blocked recv return, then closed."""
+    if resp is None:
+        return
+    try:
+        resp.raw.shutdown()
+    except Exception:  # noqa: BLE001  (older urllib3 / already closed)
+        try:
+            import socket
+            resp.raw._connection.sock.shutdown(socket.SHUT_RDWR)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        resp.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _download(url: str, headers: dict | None = None, total_s: float | None = None,
               max_bytes: int = _FEED_MAX_BYTES) -> bytes:
-    """GET ``url`` with a hard *total* deadline.
+    """GET ``url`` with a hard *total* deadline, leaving nothing running after it.
 
     requests' ``timeout`` bounds the connect and each individual read, not the
-    whole download, so a server that trickles one byte every few seconds can hold
-    a refresh forever. The body is streamed on a helper thread that checks a
-    monotonic deadline between chunks, while the caller waits at most ``total_s``
-    and then gives up (the helper stops itself within one read slice). Size is
-    capped too. Raises ``TimeoutError`` / requests errors; every fetcher already
-    turns an exception into "no articles"."""
+    whole download, so a server that trickles bytes can hold a refresh forever. The
+    body is streamed on a helper thread. At ``total_s`` the caller raises
+    ``TimeoutError`` and first *interrupts* the helper's response (socket shutdown
+    + close), then waits up to ``_CLEANUP_S`` for it to exit, so no thread or
+    connection is abandoned. Size is capped too. Residual limit: while the server
+    is still sending the response *headers* there is no response object to
+    interrupt yet; that phase is bounded only by the connect/read timeouts and the
+    helper exits as soon as it returns. Every fetcher turns an exception into
+    "no articles"."""
     import requests
     total_s = _FEED_TIMEOUT_S if total_s is None else total_s
     deadline = time.monotonic() + total_s
     out: dict[str, Any] = {}
+    state: dict[str, Any] = {"resp": None, "abort": False}
 
     def work() -> None:
         try:
             with requests.get(url, headers=headers, stream=True,
                               timeout=(min(5, total_s), min(_READ_SLICE_S, total_s))) as r:
+                state["resp"] = r
+                if state["abort"]:
+                    raise TimeoutError(f"download exceeded {total_s}s")
                 r.raise_for_status()
                 buf = bytearray()
-                for chunk in r.iter_content(chunk_size=65536):
-                    if time.monotonic() > deadline:
+                for chunk in r.iter_content(chunk_size=4096):
+                    if state["abort"] or time.monotonic() > deadline:
                         raise TimeoutError(f"download exceeded {total_s}s")
                     buf += chunk
                     if len(buf) > max_bytes:
@@ -236,6 +269,9 @@ def _download(url: str, headers: dict | None = None, total_s: float | None = Non
     t.start()
     t.join(total_s)
     if t.is_alive():
+        state["abort"] = True
+        _interrupt(state["resp"])
+        t.join(_CLEANUP_S)
         raise TimeoutError(f"download exceeded {total_s}s")
     if "err" in out:
         raise out["err"]

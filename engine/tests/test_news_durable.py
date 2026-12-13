@@ -197,17 +197,66 @@ def _serve(handler):
     return srv, f"http://127.0.0.1:{srv.server_address[1]}/"
 
 
-def test_trickling_download_hits_the_total_deadline(monkeypatch):
+class _Endless(http.server.BaseHTTPRequestHandler):
+    """Trickles one byte every 0.1 s for up to two minutes; it never stops on its own
+    within the test. ``disconnected`` is set when the client side goes away."""
+    disconnected = threading.Event()
+    stop = threading.Event()
+    sent = [0]
+
+    def do_GET(self):
+        self.send_response(200); self.send_header("Content-Type", "application/xml"); self.end_headers()
+        end = time.monotonic() + 120
+        try:
+            while time.monotonic() < end and not self.stop.is_set():
+                self.wfile.write(b" "); self.wfile.flush(); self.sent[0] += 1
+                time.sleep(0.1)
+        except OSError:
+            self.disconnected.set()
+
+    def log_message(self, *a):
+        pass
+
+
+def _download_threads():
+    return [t for t in threading.enumerate() if t.name == "kairos-news-download" and t.is_alive()]
+
+
+def test_trickling_download_returns_on_time_and_leaves_no_thread_or_connection(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    monkeypatch.setattr(NA, "_FEED_TIMEOUT_S", 1.5)
-    srv, url = _serve(_Trickle)
+    _Endless.disconnected.clear(); _Endless.stop.clear(); _Endless.sent[0] = 0
+    srv, url = _serve(_Endless)
     try:
         t0 = time.monotonic()
-        with pytest.raises(Exception):
-            NA._parse_feed(url)            # per-read timeouts alone never fire: a byte arrives every 0.2 s
-        assert time.monotonic() - t0 < 3.5
+        with pytest.raises(TimeoutError):
+            NA._download(url, total_s=1.5)          # bytes keep arriving faster than any socket timeout
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.5 + 1.0                  # the caller returned at the deadline
+        # the helper was interrupted, not left blocked in a 4 KiB read that would take ~7 minutes to fill
+        deadline = time.monotonic() + getattr(NA, "_CLEANUP_S", 3)
+        while _download_threads() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert _download_threads() == []
+        # the connection was really closed: the server saw the client vanish although it
+        # was prepared to keep sending for two minutes (it did not stop on its own)
+        assert _Endless.disconnected.wait(3)
+        assert not _Endless.stop.is_set() and _Endless.sent[0] < 1000
     finally:
-        srv.shutdown()
+        _Endless.stop.set(); srv.shutdown()
+
+
+def test_trickling_feed_parse_is_bounded_end_to_end(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(NA, "_FEED_TIMEOUT_S", 1.2)
+    _Endless.disconnected.clear(); _Endless.stop.clear()
+    srv, url = _serve(_Endless)
+    try:
+        t0 = time.monotonic()
+        assert NA.fetch_rss(url, "n") == []         # a stalled publisher just yields no articles
+        assert time.monotonic() - t0 < 3
+        assert _Endless.disconnected.wait(3)
+    finally:
+        _Endless.stop.set(); srv.shutdown()
 
 
 def test_fetchers_turn_a_stalled_source_into_no_articles(monkeypatch):
