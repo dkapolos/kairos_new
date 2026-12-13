@@ -277,8 +277,17 @@ exploratory sector, and requires the synthetic-data limitation to be disclosed w
 
 **Limits.** Descriptive and in-sample; R² rests on about 23 countries; figures are the annual EU KLEMS panel's (3
 crises), not the quarterly module's. The coverage probe mirrors the loader's selection rules (verified in tests
-against `load_panel`) rather than instrumenting it, so a future loader change needs the probe updated. A question that
-names several, but not all, sectors in free text still analyses the first; use `sectors` for an explicit set.
+against `load_panel`) rather than instrumenting it, so a future loader change needs the probe updated.
+
+**Free-text sector lists (`core/sector_request.py`).** A resilience question that names two or more sector codes
+("…across C10–C12, R–S and M…") becomes the same request as `sectors: ["C10-C12","R-S","M"]` — exactly those
+sectors, in the user's order, through the same workflow (router rule in `route()`, and a switch in `answer()` for a
+single-sector pick). Every dash spelling (`-`, `–`, `—`, `‑`, `−`) is a range separator; `R–S` is one band and
+`C10–C12` is never `C`; `R&D`, `R²`, `U.S.` and quarter ranges such as `Q1–Q2` are not sectors; `I`/`A` count only
+inside an explicit list. A code-shaped mention that is not supported (`X99`, `C10–C13`, `R–T`) produces a
+clarification (slot `sector_codes`) and runs nothing — no neighbouring sector is substituted. Without resilience
+intent the question is routed as before. Sectors named only by words ("manufacturing and finance") are not read as a
+list; use codes or `sectors`. The clarification text is English only.
 
 **Validation against the real EU KLEMS workbook (2026-12-13, owner's local copy, read-only, aggregates only).**
 `sectors: ["C10-C12","R-S","M"]` ran as three separate analyses in about 17 s; all three were `observed` (621 of 621

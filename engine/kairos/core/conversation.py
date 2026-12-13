@@ -328,6 +328,10 @@ def _run(s: Session, quarter: str, on_progress, answer_fn, notes: list[str]) -> 
                       no_home=bool(s.fail_counts.get("no_home")), product_text=s.product_text or None)
         if not r.get("needs_clarification"):
             break
+        if r.get("slot") == "sector_codes":
+            # unsupported code in a multi-sector question: the clarification is final text (no slot to
+            # fill); the user re-sends the question with supported codes as a NEW question
+            return {**r, "conversation_notes": notes}, s.to_dict()
         s.skill_id = r.get("intended_skill") or s.skill_id
         if r.get("slot") == "home_country":
             return {**_ask_home(s), "conversation_notes": notes}, s.to_dict()
