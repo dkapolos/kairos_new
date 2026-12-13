@@ -60,13 +60,13 @@ import time
 import uuid
 from collections import deque
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 import pandas as pd
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -308,6 +308,28 @@ class AskRequest(BaseModel):
     model: str | None = Field(None, description="Ollama model to use for this request, e.g. "
                                                   "'qwen3.5:35b-a3b' (see GET /models for what's "
                                                   "pulled). Defaults to the server's configured model.")
+    all_sectors: bool = Field(False, description="Run the institutional-resilience analysis once for EVERY "
+                                                 "supported sector and return comparable per-sector results "
+                                                 "plus a cross-sector synthesis (see `cross_sector` in the "
+                                                 "response). Takes precedence over `sector`; never falls back "
+                                                 "to a default sector. A resilience question that asks about "
+                                                 "all sectors is routed here automatically.")
+
+    sectors: list[str] | None = Field(None, min_length=1, max_length=60,
+                                      description="Only with all-sectors mode (implies it): the exact sector codes "
+                                                  "to analyse, each as its own analysis. Sections ('M') and EU KLEMS "
+                                                  "sub-sector bands ('C10-C12', 'R-S') are both accepted; a code that "
+                                                  "is not supported is reported as failed, never substituted.")
+    sector_scope: Literal["sections", "bands", "all"] = Field(
+        "sections", description="Only with all-sectors mode: which codes `all_sectors` runs when `sectors` is "
+                                "not given. 'sections' (default) = the 19 top-level NACE sections, 'bands' = every "
+                                "supported sub-sector band, 'all' = both.")
+
+    @model_validator(mode="after")
+    def _scope_needs_all_sectors(self):
+        if self.sector_scope != "sections" and not (self.all_sectors or self.sectors):
+            raise ValueError("sector_scope only applies together with all_sectors")
+        return self
 
     @field_validator("question")
     @classmethod
@@ -329,6 +351,20 @@ def _clean_float(v: Any) -> Any:
     if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
         return None
     return v
+
+
+def _json_safe(v: Any) -> Any:
+    """Recursively make a structured result JSON-safe: NaN/inf -> None, numpy scalars -> Python."""
+    if isinstance(v, dict):
+        return {str(k): _json_safe(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_json_safe(x) for x in v]
+    if hasattr(v, "item") and not isinstance(v, (str, bytes)):
+        try:
+            v = v.item()
+        except Exception:  # noqa: BLE001
+            pass
+    return _clean_float(v)
 
 
 def _df_to_json(df: pd.DataFrame | None) -> dict[str, Any] | None:
@@ -523,8 +559,11 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
     from .core.conversation import converse, is_non_answer, rescue
     set_live(req.live)
     set_model_override(req.model)
-    result, sess = converse(req.question, req.session, quarter=req.quarter, on_progress=on_progress,
-                            sector=req.sector, home_country=req.home_country)
+    if req.all_sectors or req.sectors:
+        result, sess = _all_sectors_turn(req, on_progress)
+    else:
+        result, sess = converse(req.question, req.session, quarter=req.quarter, on_progress=on_progress,
+                                sector=req.sector, home_country=req.home_country)
     notes = result.get("conversation_notes") or []
     if result.get("needs_clarification"):
         text = "\n\n".join([*notes, result["clarification"]])
@@ -550,6 +589,17 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
     return out
 
 
+def _all_sectors_turn(req: AskRequest, on_progress=None) -> tuple[dict, dict]:
+    """Explicit all-sectors mode: straight to the all-sectors workflow, no sector slot, no default."""
+    from .core.router import answer as router_answer
+    from .core.session import Session
+    sess = Session(original_question=req.question, turns=1)
+    result = router_answer(req.question, sector=None, quarter=req.quarter, on_progress=on_progress,
+                           home_country=req.home_country, skill_id="resilience_all", sector_locked=True,
+                           multi_sector={"sectors": req.sectors, "scope": req.sector_scope})
+    return result, sess.to_dict()
+
+
 def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, Any]:
     summary = summarize(result)
     text = summary.get("text", "") or ""
@@ -561,7 +611,8 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
     # translation-only pass (no added narrative), same "match the
     # question's language" rule explain() itself follows.
     _NO_EXPLAIN_SKILLS = ("showcase", "data_sources", "source_diagnostic",
-                         "rl_evaluation", "news", "leading_diagnostic")
+                         "rl_evaluation", "news", "leading_diagnostic",
+                         "resilience_all")      # deterministic synthesis; validated below, never rewritten by an LLM
     qa: dict[str, Any] | None = None
     if req.explain and result.get("skill_id") not in _NO_EXPLAIN_SKILLS:
         try:
@@ -585,6 +636,20 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
         except Exception:  # noqa: BLE001
             _log.warning("answer translation failed", exc_info=True,
                          extra=fields(skill_id=result.get("skill_id")))
+    if result.get("skill_id") == "resilience_all":
+        # every sector's numbers and labels in the final text (translated or not) must match the
+        # structured results; otherwise fall back to the English text generated from them
+        from .core.resilience_all import check_consistency
+        ra = summary.get("cross_sector") or {}
+        violations = check_consistency(text, ra) if text else []
+        if violations:
+            text = (ra.get("synthesis") or {}).get("text", "")
+            violations = check_consistency(text, ra) if text else violations
+        qa = {"kind": "cross_sector", "passed": not violations, "violations": violations,
+              "withheld": bool(violations)}
+        if violations:
+            text = ("The cross-sector narrative was withheld: it failed the automatic consistency checks. "
+                    "The structured results in `cross_sector` are unaffected.")
     text, leaked = strip_chart_residue(text)     # defence in depth: axis ticks never belong in text
     routed = result.get("rationale") or result.get("skill_id", "")
     # Several skills resolve the ACTUAL sector to analyze from the question
@@ -596,14 +661,16 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
     # the field that would have caught the "R&D" -> sector R bug at the API
     # contract level, instead of only being visible by reading the text).
     sectors_used = result.get("sectors_used")
-    actual_sector = sectors_used[0] if sectors_used else req.sector
+    all_mode = result.get("skill_id") == "resilience_all"
+    # an all-sectors answer has no single sector: never report the first one as "the" sector
+    actual_sector = None if all_mode else (sectors_used[0] if sectors_used else req.sector)
     # The critic/automatic-review verdicts (kairos/agents/critic.py) were only
     # ever surfaced in the Streamlit dashboard/chat — every React/API consumer
     # was blind to them even though it's a core part of what this session
     # added. router_critic reviews the skill choice itself (every question);
     # critic reviews individual agent decisions (model_selection/output
     # narrative), populated only when those agents actually ran.
-    return {
+    body = {
         "skill_id": result.get("skill_id"),
         "routed_to": routed,
         "sector": actual_sector,
@@ -623,6 +690,10 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
         "home_country": (result.get("home_base") or {}).get("home_country"),
         "option_evaluation": _option_evaluation_json((result.get("state") or {}).get("option_evaluation")),
     }
+    if all_mode:      # additive: present only for all-sectors answers
+        body["sectors"] = sectors_used
+        body["cross_sector"] = _json_safe(summary.get("cross_sector"))
+    return body
 
 
 # --------------------------------------------------------------------------
