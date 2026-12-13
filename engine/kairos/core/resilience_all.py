@@ -433,6 +433,40 @@ def _overlaps(codes: list[str]) -> list[list[str]]:
     return out
 
 
+def _sample_size_sentences(obs: list[dict]) -> list[str]:
+    """Describe the regression sample sizes exactly as the structured ``n_regression`` values give them.
+
+    Nothing is inferred: no size threshold, no equality or inequality for missing sizes, and no claim that
+    the countries are the same unless the sectors' country tables are verified to list the same countries
+    and each regression uses every country in its table."""
+    if not obs:
+        return []
+    ns = {s["sector"]: s["explanatory_power"]["n_regression"] for s in obs}
+    known = {k: v for k, v in ns.items() if v is not None}
+    missing = [k for k, v in ns.items() if v is None]
+    no_ci = all(s["uncertainty"].get("r2_confidence_interval") is None for s in obs)
+    ci = " No confidence intervals for R² are reported." if no_ci else ""
+    if not known:
+        return ["Regression sample sizes are not available for these sectors, so nothing is stated about whether "
+                "they are equal." + ci]
+    if missing:
+        listed = ", ".join(f"sector {k} n = {v}" for k, v in known.items())
+        return [f"Regression sample sizes are available only for some sectors ({listed}); they are not available for "
+                "sector " + ", sector ".join(missing) + ", so no statement is made about whether they are equal." + ci]
+    values = sorted(set(known.values()))
+    if len(values) > 1:
+        listed = ", ".join(f"{k} n = {v}" for k, v in known.items())
+        return [f"Regression sample sizes differ between sectors ({listed}; range {values[0]} to {values[-1]})." + ci]
+    out = f"All sector regressions have the same sample size (n = {values[0]})." + ci
+    tables = [{r["country"] for r in s["country_table"]} for s in obs]
+    if any(t != tables[0] for t in tables[1:]):
+        out += (" The sectors' country tables list different countries, so equal sample sizes do not mean "
+                "the same countries.")
+    elif all(len(t) == values[0] for t in tables):
+        out += " The sectors' country tables list the same countries."
+    return [out]
+
+
 def compare(done: list[dict]) -> dict[str, Any]:
     """Side by side, with the three concepts in separate fields. ``done`` must be the fully OBSERVED
     sectors only: nothing synthetic-filled is ever ranked here."""
@@ -573,11 +607,7 @@ def synthesize(res: dict[str, Any]) -> str:
 
         het = cmp_["heterogeneity"]
         L += ["", "Samples, crisis coverage and specifications."]
-        if het["n_regression_range"]:
-            lo, hi = het["n_regression_range"]
-            L.append("The regressions use " + (f"{lo} countries in every sector" if lo == hi
-                                               else f"between {lo} and {hi} countries depending on the sector")
-                     + ", so R² values rest on small and unequal samples.")
+        L += _sample_size_sentences(obs)
         L.append("All sectors share one model specification." if het["same_specification"] and het["specifications"]
                  else "The model specifications differ between sectors, so R² values are less directly comparable.")
         L.append("Every sector covers the same number of crises." if het["same_crisis_coverage"]
