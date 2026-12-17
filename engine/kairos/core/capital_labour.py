@@ -217,6 +217,24 @@ def _sum_assets(frame: pd.DataFrame, prefix: str, assets: tuple) -> pd.Series | 
     return block.sum(axis=1).where(block.notna().all(axis=1))        # all assets must be observed; nothing is filled
 
 
+AGGREGATION_TOLERANCE = 0.005     # the two aggregations must agree within 0.5 percentage points a year
+
+
+def _weighted_growth(f: pd.DataFrame, assets: tuple) -> float | None:
+    """Alternative aggregate: asset trend growth weighted by each asset's mean current-price share of the group
+    (Törnqvist-style). Used only as a sensitivity check on the summed chain-linked volumes."""
+    q, k = [f"Kq_{a}" for a in assets], [f"K_{a}" for a in assets]
+    if not all(c in f.columns for c in q + k):
+        return None
+    sub = f.dropna(subset=q + k)
+    sub = sub[(sub[q] > 0).all(axis=1) & (sub[k] > 0).all(axis=1)]
+    if len(sub) < MIN_YEARS:
+        return None
+    w = sub[k].div(sub[k].sum(axis=1), axis=0).mean()
+    yrs = sub["year"].to_numpy(float)
+    return float(sum(w[kk] * _trend(yrs, sub[qq].to_numpy(float)) for qq, kk in zip(q, k)))
+
+
 def _cell(frame: pd.DataFrame, period: tuple[int, int]) -> dict[str, Any] | None:
     """Trend growth rates for ONE country-sector over the years where every core series is observed."""
     lo, hi = period
@@ -241,6 +259,8 @@ def _cell(frame: pd.DataFrame, period: tuple[int, int]) -> dict[str, Any] | None
     for name, col in (("ict_capital", "_ict"), ("non_ict_capital", "_non_ict")):
         sub = f[f[col].notna() & (f[col] > 0)]
         out["g"][name] = _trend(sub["year"].to_numpy(float), sub[col].to_numpy(float)) if len(sub) >= MIN_YEARS else None
+    out["g"]["ict_capital_alt"] = _weighted_growth(f, ICT_ASSETS)
+    out["g"]["non_ict_capital_alt"] = _weighted_growth(f, NON_ICT_ASSETS)
     # ICT share of the capital stock at current prices (additive at current prices): descriptive intensity level
     kc = [f"K_{a}" for a in ICT_ASSETS]
     if "K_GFCF" in f.columns and all(c in f.columns for c in kc):
@@ -295,7 +315,7 @@ def analyse_sector(df: pd.DataFrame, code: str, period: tuple[int, int] = DEFAUL
                              f"in {period[0]}-{period[1]} ({len(cells)} of {len(countries)}); no descriptive result"],
                 "unsupported_interpretations": _UNSUPPORTED}
     keys = ("capital", "employment", "hours", "value_added", "capital_per_worker", "capital_per_hour",
-            "labour_productivity_per_hour", "ict_capital", "non_ict_capital")
+            "labour_productivity_per_hour", "ict_capital", "non_ict_capital", "ict_capital_alt", "non_ict_capital_alt")
     med = {k: _median([c["g"][k] for c in cells.values() if c["g"].get(k) is not None]) for k in keys}
     ci = {k: _boot_ci([c["g"][k] for c in cells.values() if c["g"].get(k) is not None]) for k in ("capital", "employment", "hours", "value_added")}
     cat = classify(med["capital"], med["employment"])
@@ -325,8 +345,8 @@ def analyse_sector(df: pd.DataFrame, code: str, period: tuple[int, int] = DEFAUL
         **base, "status": "completed", "evidence_class": "observed" if n_syn == 0 else "exploratory",
         "variables": {"capital": "Kq_GFCF (real capital stock)", "employment": "EMP (persons employed)",
                       "hours": "H_EMP (hours worked)", "value_added": "VA_Q (real value added)",
-                      "ict_capital": "Kq_IT + Kq_CT + Kq_Soft_DB (real, summed)",
-                      "non_ict_capital": "Kq_OMach + Kq_TraEq + Kq_OCon + Kq_Rstruc + Kq_OIPP + Kq_RD (real, summed)"},
+                      "ict_capital": "Kq_IT + Kq_CT + Kq_Soft_DB (real, summed; approximate)",
+                      "non_ict_capital": "Kq_OMach + Kq_TraEq + Kq_OCon + Kq_Rstruc + Kq_OIPP + Kq_RD (real, summed; approximate)"},
         "growth_measure": "log-linear OLS trend growth, per year, over the years where all four core series are observed; "
                           "the sector value is the median across countries",
         "sample": {"n_countries": len(cells), "countries": sorted(cells), "countries_in_workbook": len(countries),
@@ -347,6 +367,10 @@ def analyse_sector(df: pd.DataFrame, code: str, period: tuple[int, int] = DEFAUL
                         "output_decline": bool(cat.endswith("labour_down") and va_down),
                         "kind": "descriptive co-movement; not an estimated substitution elasticity and not evidence of automation"},
         "ict_capital_intensity": {"growth_per_year": med["ict_capital"], "non_ict_growth_per_year": med["non_ict_capital"],
+                                  "approximate": True,
+                                  "approximation_note": "APPROXIMATE: sums of chain-linked asset volumes, which are not exactly additive",
+                                  "growth_per_year_alt": med["ict_capital_alt"], "non_ict_growth_per_year_alt": med["non_ict_capital_alt"],
+                                  "aggregation_sensitivity": _sensitivity(med),
                                   "ict_share_of_capital_stock_median": {"start": _median([s["start"] for s in shares]),
                                                                         "end": _median([s["end"] for s in shares])} if shares else None,
                                   "label": "ICT-capital intensity and ICT-related co-movement; not automation potential"},
@@ -359,6 +383,31 @@ def analyse_sector(df: pd.DataFrame, code: str, period: tuple[int, int] = DEFAUL
         "warnings": warnings, "unsupported_interpretations": _UNSUPPORTED,
     }
     return out
+
+
+def _ict_top_three_robust(ok: list[dict]) -> bool:
+    """The top three by summed volumes must be the top three by the share-weighted aggregate (ties within the
+    tolerance count as the same), and place three must be separated from place four by more than the tolerance."""
+    if len(ok) < 4:
+        return False
+    tol = AGGREGATION_TOLERANCE
+    for key in ("growth_per_year", "growth_per_year_alt"):
+        v = sorted((r["ict_capital_intensity"][key] for r in ok), reverse=True)
+        if v[2] - v[3] <= tol:
+            return False
+    a = sorted(ok, key=lambda r: -r["ict_capital_intensity"]["growth_per_year"])[:3]
+    b = sorted(ok, key=lambda r: -r["ict_capital_intensity"]["growth_per_year_alt"])[:3]
+    return {r["sector"] for r in a} == {r["sector"] for r in b}
+
+
+def _sensitivity(med: dict) -> dict[str, Any]:
+    a, b = med.get("ict_capital"), med.get("ict_capital_alt")
+    if a is None or b is None:
+        return {"checked": False, "agrees": False, "max_abs_difference": None}
+    d = abs(a - b)
+    return {"checked": True, "agrees": d <= AGGREGATION_TOLERANCE, "max_abs_difference": d,
+            "tolerance": AGGREGATION_TOLERANCE,
+            "alternative": "asset growth weighted by mean current-price asset shares"}
 
 
 def _iqr(xs: list[float]) -> float | None:
@@ -608,10 +657,18 @@ def synthesize(res: dict[str, Any], intents: list[str] | None = None, asks_proxy
           "3. Technological automation susceptibility: not assessed. " + res["automation"]["reason"]]
     ict = [r for r in obs if r["ict_capital_intensity"]["growth_per_year"] is not None]
     if ict:
-        top = sorted(ict, key=lambda r: -r["ict_capital_intensity"]["growth_per_year"])[:3]
-        L += ["", "ICT-capital intensity (not automation potential). Real ICT capital (IT equipment, communication technology, software "
-              "and databases) grows fastest in " + ", ".join(f"sector {r['sector']} ({_g(r['ict_capital_intensity']['growth_per_year'])} a year)" for r in top)
-              + ". This is ICT-related co-movement; it does not identify which sectors are amenable to automation."]
+        ok = [r for r in ict if r["ict_capital_intensity"]["aggregation_sensitivity"]["agrees"]]
+        head = ("ICT-capital intensity (not automation potential). ICT capital (IT equipment, communication technology, software and "
+                "databases) is an APPROXIMATE aggregate: it sums chain-linked asset volumes, which are not exactly additive. ")
+        if _ict_top_three_robust(ok):
+            top = sorted(ok, key=lambda r: -r["ict_capital_intensity"]["growth_per_year"])[:3]
+            L += ["", head + "Under both the summed and a share-weighted aggregation, the same three sectors have the fastest approximate "
+                  "ICT-capital growth: " + ", ".join(f"sector {r['sector']} (about {_g(r['ict_capital_intensity']['growth_per_year'])} a year, approximate)" for r in top)
+                  + ". These are approximate magnitudes; this does not identify which sectors are amenable to automation."]
+        else:
+            L += ["", head + "The ordering of sectors by ICT-capital growth is not robust to how asset volumes are aggregated (or the "
+                  "third and fourth places cannot be told apart, or too few sectors have both aggregations), so no ICT ranking or precise ICT "
+                  "growth figure is reported. This is ICT-related co-movement only; it does not identify which sectors are amenable to automation."]
     if asks_proxy:
         L += ["", "You asked about robots, tasks or AI exposure. The data contain no such measure, so no statement about it is made."]
     cmp_ = res["comparison"]
@@ -675,6 +732,9 @@ def check_consistency(text: str, res: dict[str, Any]) -> list[str]:
         named_exp = [c for _, c in refs if c in exp]
         if named_exp and re.search(r"\b(?:rank\w*|highest|lowest|fastest|slowest)\b", s, re.I) and not re.search(r"exploratory|excluded|synthetic", s, re.I):
             out.append(f"uses exploratory sector {named_exp[0]} in a ranking: “{s[:100]}”")
+    for sent in _SENT.split(text or ""):
+        if re.search(r"\bICT\b", sent) and re.search(r"[+-]?\d+\.\d+%", sent) and not re.search(r"approximate|approximately|about", sent, re.I):
+            out.append(f"gives an ICT-capital figure without labelling it approximate: “{sent.strip()[:100]}”")
     if res.get("substitution", {}).get("status") == NOT_ESTIMABLE and text and NOT_ESTIMABLE not in text:
         out.append("does not state that substitution is not estimable")
     if exp and text and not re.search(r"exploratory", text, re.I):

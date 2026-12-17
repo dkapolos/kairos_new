@@ -414,3 +414,95 @@ def test_module_imports_no_computation_or_io_layer():
            {a.name for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Import) for a in n.names}
     assert not mods & {"requests", "urllib", "socket", "httpx", "pandas", "numpy"}
     assert not any(m.endswith(("loader", "jobs", "data_coverage", "llm", "persist")) for m in mods)
+
+
+# ------------------------------------- the real UI request path (/ask/async + job polling)
+def ui_ask(client, question, session):
+    """Exactly what src/components/kairos/App.jsx sends through the /api/kairos proxy: {question, quarter, live, session?}."""
+    body = {"question": question, "quarter": "2022Q1", "live": False, **({"session": session} if session else {})}
+    r = client.post("/ask/async", headers=AUTH, json=body)
+    assert r.status_code in (200, 202), r.text
+    j = r.json()
+    if j.get("result") is not None:                       # the UI's `result ?? await pollJob(job_id)`
+        return j, j["result"]
+    import time
+    for _ in range(200):
+        job = client.get(f"/jobs/{j['job_id']}", headers=AUTH).json()
+        if job["status"] == "done":
+            return j, job["result"]
+        assert job["status"] != "error", job
+        time.sleep(0.05)
+    pytest.fail("job did not finish")
+
+
+def test_ui_path_multi_sector_then_discussion_only_followup_recomputes_nothing(client, monkeypatch):
+    from kairos import api
+    from kairos.core import data_coverage as DC, jobs
+    from kairos.data import loader
+    from kairos.core import resilience as R
+    monkeypatch.setattr(RA, "_default_analyze", T.Recorder(overrides={s: {"r2": R2[s]} for s in SECTORS}))
+    # 1. multi-sector result through the UI's own path (a job), free text, no flags
+    j1, first = ui_ask(client, "Compare crisis resilience across C10–C12, R–S and M", None)
+    assert j1["job_id"] and first["skill_id"] == "resilience_all"
+    assert first["cross_sector"]["requested_sectors"] == SECTORS
+    session = first["session"]                                 # the UI stores `d.session` and echoes it back
+    ran_before = list(RA._default_analyze.calls)
+    assert sorted(ran_before) == sorted(SECTORS)
+
+    # 2. the exact follow-up; from here on every computational path and the job queue fail the test
+    created = []
+    real_create = api._create_job_or_429
+    monkeypatch.setattr(api, "_create_job_or_429", lambda *a, **k: created.append(a) or pytest.fail("a job was created"))
+    monkeypatch.setattr(jobs, "submit", lambda *a, **k: pytest.fail("a job was submitted"))
+    monkeypatch.setattr(jobs, "create_job", lambda *a, **k: pytest.fail("a job was created"))
+    for mod, names in ((RA, ("run_all_sectors", "_default_analyze", "_default_probe", "_run_one")),
+                       (DC, ("make_probe",)), (loader, ("load_panel", "load_cells")),
+                       (R, ("resilience_ranking", "voc_explains_resilience", "cell_resilience"))):
+        for n in names:
+            monkeypatch.setattr(mod, n, lambda *a, _n=n, **k: pytest.fail(f"{_n} must not run"))
+    from kairos.core import router
+    monkeypatch.setattr(router, "critique_skill_choice", lambda *a, **k: pytest.fail("no model call"))
+    class _TripLLM:                                    # reading the model name is fine; any generation is not
+        available = False
+        model = "stub"
+
+        def list_models(self):
+            return []
+
+        def chat(self, *a, **k):
+            pytest.fail("no analytical model call")
+
+        def json(self, *a, **k):
+            pytest.fail("no analytical model call")
+    monkeypatch.setattr(llm_mod, "_LLM", _TripLLM())
+
+    followup = ("Do not rerun the analysis. Using only the structured results above, write the deeper discussion "
+                "and three testable hypotheses.")
+    j2, second = ui_ask(client, followup, session)
+
+    assert j2["job_id"] is None and j2["inline"] is True and created == []          # no job, nothing to poll
+    assert second["skill_id"] == "resilience_discussion" and second["sector"] is None
+    assert second["discussion"]["analysis_rerun"] is False and second["discussion"]["sectors"] == SECTORS
+    assert second["qa"]["passed"] is True
+    text = second["text"]
+    assert text.startswith("Discussion of the existing resilience results") and "Cross-sector institutional resilience" not in text
+    assert "Three testable hypotheses" in text and "H1 (" in text and "H3 (" in text and "Hypothesis M.1" in text
+    # every sector/R² mapping equals the first answer's structured result
+    first_r2 = {s["sector"]: s["explanatory_power"]["r2"] for s in first["cross_sector"]["sectors"]}
+    assert numbers_by_sector(text).keys() == set(SECTORS)
+    for code, (_, r2, n) in numbers_by_sector(text).items():
+        assert r2 == pytest.approx(first_r2[code], abs=5e-4) == pytest.approx(R2[code], abs=5e-4)
+    assert RA._default_analyze is not None and second["session"]["resilience_results"]["sectors"]   # kept for the next turn
+    assert real_create is not None
+
+
+def test_ui_path_discussion_without_session_results_is_an_inline_clarification(client, monkeypatch):
+    from kairos import api
+    monkeypatch.setattr(api, "_create_job_or_429", lambda *a, **k: pytest.fail("a job was created"))
+    j, res = ui_ask(client, DISCUSSION_QUESTIONS[0], None)
+    assert j["job_id"] is None and res["needs_clarification"] and RA._default_analyze.calls == []
+
+
+def test_ordinary_async_questions_still_create_a_job(client):
+    j, res = ui_ask(client, "Compare crisis resilience across C10–C12, R–S and M", None)
+    assert j["job_id"] and "result" not in j and res["skill_id"] == "resilience_all"

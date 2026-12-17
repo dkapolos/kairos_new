@@ -80,3 +80,22 @@ describe("Kairos per-visitor rate-limit identity", () => {
     expect(h.get("X-Kairos-Caller")).toBeNull();
   });
 });
+
+describe("Kairos discussion-only follow-up through the proxy", () => {
+  it("forwards the follow-up and session verbatim to /ask/async and returns the inline discussion unchanged", async () => {
+    vi.stubEnv("KAIROS_API_KEY", "test-engine-key");
+    const followup = "Do not rerun the analysis. Using only the structured results above, write the deeper discussion and three testable hypotheses.";
+    const session = { resilience_results: { status: "complete", sectors: [{ sector: "M", r2: 0.364 }] } };
+    const inline = { job_id: null, status: "done", inline: true, result: { skill_id: "resilience_discussion", text: "Discussion of the existing resilience results" } };
+    const remote = vi.fn().mockResolvedValue(Response.json(inline, { status: 200 }));
+    vi.stubGlobal("fetch", remote);
+    const response = await proxyEngine(new Request("https://kairos.test/api/kairos/ask/async", {
+      method: "POST", headers: { origin: "https://kairos.test" },
+      body: JSON.stringify({ question: followup, quarter: "2022Q1", live: false, session }),
+    }), "ask/async");
+    expect(response.status).toBe(200);
+    expect(String(remote.mock.calls[0]?.[0])).toMatch(/\/ask\/async$/);
+    expect(JSON.parse(String((remote.mock.calls[0]?.[1] as RequestInit).body))).toEqual({ question: followup, quarter: "2022Q1", live: false, session });
+    expect(await response.json()).toEqual(inline);
+  });
+});

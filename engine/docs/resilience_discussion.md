@@ -23,4 +23,9 @@
   unlabelled or invented mechanisms, evidence claims, citations and wrong equal/unequal sample-size wording.
 
 No analysis, data loader, network client, model call or job queue is reachable from this path
-(tests arm tripwires on all of them). `/ask/async` still creates a job by its contract; use `/ask`.
+(tests arm tripwires on all of them).
+
+**UI path.** The React workspace posts every question to `/api/kairos/ask/async` (proxy -> engine `/ask/async`) and polls
+`/jobs/{id}`, echoing `session`. For a discussion-only request `/ask/async` now answers inline with no job:
+`{"job_id": null, "status": "done", "inline": true, "result": <the /jobs result body>}`. `App.jsx` uses
+`result ?? await pollJob(job_id)`. Every other question still returns `{"job_id": ...}` unchanged.

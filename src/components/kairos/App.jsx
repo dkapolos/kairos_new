@@ -434,8 +434,9 @@ export default function App() {
         } catch { /* non-JSON error body — keep the generic message */ }
         throw new Error(detail);
       }
-      const { job_id } = await res.json();
-      const d = await pollJob(job_id);
+      const { job_id, result } = await res.json();
+      // a discussion of results already in the session is answered inline (no job to poll)
+      const d = result ?? await pollJob(job_id);
       setSession(d.session || null);
       setMessages((m) => [...m, {
         role: "bot", text: d.text, table: d.table, chart: d.chart,

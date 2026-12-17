@@ -490,3 +490,53 @@ def test_real_workbook_read_only_validation():
     text = CL.synthesize(res)
     assert CL.check_consistency(text, res) == []
     assert not any(c in {"EU27", "EA19", "EU15"} for s in res["sectors"] for c in s["sample"]["countries"])
+
+
+# ------------------------------------------ approximate ICT aggregates and their sensitivity check
+def test_ict_aggregates_are_always_labelled_approximate(frame):
+    res = run(frame)
+    for r in res["sectors"]:
+        ict = r["ict_capital_intensity"]
+        assert ict["approximate"] is True and ict["approximation_note"].startswith("APPROXIMATE")
+        assert "approximate" in r["variables"]["ict_capital"] and "approximate" in r["variables"]["non_ict_capital"]
+    assert CL.audit(frame)["ict_vs_non_ict"]["aggregation"].startswith("sum of chain-linked asset volumes (an approximation")
+    text = CL.synthesize(res)
+    assert "APPROXIMATE aggregate" in text and "approximate" in text.split("ICT-capital intensity (not automation potential).")[1].lower()
+    assert CL.check_consistency(text, res) == []
+
+
+def test_an_unlabelled_ict_figure_is_rejected(frame):
+    res = run(frame)
+    assert CL.check_consistency(CL.synthesize(res) + "\nICT capital grows +6.00% in sector A.", res)
+
+
+def _frame_with_diverging_aggregations():
+    """IT capital is tiny in real volume but dominates the nominal weights, so summed and share-weighted growth differ."""
+    fr = make_frame({"A": ALL_FLAT, "B": ALL_FLAT, "C": ALL_FLAT, "D": ALL_FLAT})
+    for s in "ABCD":
+        m = fr["sector"] == s
+        t = fr.loc[m, "year"] - 2000
+        fr.loc[m, "Kq_IT"] = 1000 * np.exp(0.01 * t)           # large real volume, slow growth
+        fr.loc[m, "Kq_CT"] = 1 * np.exp(0.20 * t)              # tiny real volume, fast growth
+        fr.loc[m, "Kq_Soft_DB"] = 1 * np.exp(0.20 * t)
+        fr.loc[m, "K_IT"], fr.loc[m, "K_CT"], fr.loc[m, "K_Soft_DB"] = 1.0, 1000.0, 1000.0   # nominal weights: the opposite
+    return fr
+
+
+def test_a_ranking_that_depends_on_the_aggregation_is_not_reported():
+    fr = _frame_with_diverging_aggregations()
+    res = CL.run_capital_labour(list("ABCD"), df=fr)
+    sens = [r["ict_capital_intensity"]["aggregation_sensitivity"] for r in res["sectors"]]
+    assert all(s["checked"] and not s["agrees"] and s["max_abs_difference"] > CL.AGGREGATION_TOLERANCE for s in sens)
+    text = CL.synthesize(res)
+    assert "not robust to how asset volumes are aggregated" in text
+    assert "fastest approximate" not in text and not re.search(r"ICT[^.\n]*[+-]\d+\.\d+%", text)
+
+
+def test_a_robust_ict_ranking_is_reported_only_with_approximate_wording():
+    spec = {c: ALL_FLAT | {"ict": g} for c, g in zip("ABCD", (0.02, 0.04, 0.06, 0.08))}
+    res = CL.run_capital_labour(list("ABCD"), df=make_frame(spec))
+    assert all(r["ict_capital_intensity"]["aggregation_sensitivity"]["agrees"] for r in res["sectors"])
+    text = CL.synthesize(res)
+    assert "the same three sectors have the fastest approximate ICT-capital growth: sector D" in text
+    assert text.count("approximate") >= 4 and CL.check_consistency(text, res) == []

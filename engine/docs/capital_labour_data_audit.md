@@ -21,7 +21,11 @@ Only derived summaries are recorded here. No raw licensed data is committed or r
 | Robot, software-adoption, task or AI proxies | **no** | – | – |
 
 ICT capital is `Kq_IT + Kq_CT + Kq_Soft_DB`; non-ICT is `Kq_OMach + Kq_TraEq + Kq_OCon + Kq_Rstruc + Kq_OIPP + Kq_RD`
-(cultivated assets excluded). Chain-linked volumes are not exactly additive, so these sums are approximate.
+(cultivated assets excluded). Chain-linked volumes are not exactly additive, so these sums are APPROXIMATE and are always
+labelled so (`approximate: true`, narrative wording, validator). A share-weighted alternative aggregation is computed as a
+sensitivity check; an ICT ranking or precise ICT growth figure is reported only if the top three agree under both
+aggregations and place three is separated from place four by more than 0.5 points a year; otherwise the narrative says
+the ordering is not robust and reports none.
 
 ## Descriptive analysis (implemented)
 

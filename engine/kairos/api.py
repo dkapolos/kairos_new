@@ -1065,6 +1065,12 @@ def ask_async(request: Request, req: AskRequest, _auth: None = Depends(require_a
     _validate_sector(req)  # fail fast, before creating a job for input that can never succeed
     _validate_model(req)
     _validate_home_country(req)
+    from .core.resilience_discussion import is_discussion_request
+    if is_discussion_request(req.question):
+        # A discussion of results that already exist is deterministic and instant: answer it inline, with NO job,
+        # so the interface can use it without any recomputation. `result` is the same body /jobs/{id} would carry;
+        # `job_id` is null, so a client that does not know `result` fails visibly instead of polling a job.
+        return {"job_id": None, "status": "done", "inline": True, "result": _run_ask(req)}
     job_id = _create_job_or_429("ask", req.model_dump(), request)
     jobs.submit(job_id)
     return {"job_id": job_id}
