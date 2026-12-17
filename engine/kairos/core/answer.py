@@ -417,6 +417,21 @@ def _summarize(result: dict) -> dict:
         out["text"] = (result.get("resilience_discussion") or {}).get("text", "")
         return out
 
+    if sid == "capital_labour":
+        from . import capital_labour as CL
+        cl = result.get("capital_labour", {})
+        rq = cl.get("request") or {}
+        out["text"] = CL.synthesize(cl, rq.get("intents"), bool(rq.get("asks_unsupported_proxy")))
+        rows = [{"sector": r["sector"], "name": r["name"], "co_movement": r["co_movement"]["label"],
+                 "capital_growth": r["growth_per_year"]["capital"], "employment_growth": r["growth_per_year"]["employment"],
+                 "hours_growth": r["growth_per_year"]["hours"], "value_added_growth": r["growth_per_year"]["value_added"],
+                 "n_countries": r["sample"]["n_countries"]}
+                for r in cl.get("sectors", []) if r["status"] == "completed" and r["evidence_class"] == "observed"]
+        if rows:
+            out["table"] = pd.DataFrame(rows)
+        out["capital_labour"] = cl
+        return out
+
     if sid == "resilience_all":
         ra = result.get("resilience_all", {})
         out["text"] = (ra.get("synthesis") or {}).get("text", "")

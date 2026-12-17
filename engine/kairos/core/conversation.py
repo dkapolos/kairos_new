@@ -365,7 +365,7 @@ def _run(s: Session, quarter: str, on_progress, answer_fn, notes: list[str],
         notes.append(confirm_line(s.last_fuzzy, _home_label(s.home_country, el_), el_))
         s.hint_confirm = False
     # provenance of a sector the question itself supplied (explicit letter/label, or a product word)
-    if r.get("skill_id") not in ("resilience_all", "resilience_discussion") and not any(e["slot"] == "sector" for e in s.slot_log):
+    if r.get("skill_id") not in ("resilience_all", "resilience_discussion", "capital_labour") and not any(e["slot"] == "sector" for e in s.slot_log):
         # (an all-sectors answer has no single sector to record: never carry one into the session)
         from .router import extract_sectors
         named = extract_sectors(s.original_question or "")

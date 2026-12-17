@@ -186,6 +186,15 @@ SKILLS: list[Skill] = [
           "existing results (e.g. 'do not rerun the analysis').",
           [],
           []),
+    Skill("capital_labour", "Capital–labour co-movement and automation (descriptive)",
+          "EU KLEMS descriptive co-movement of real capital stock and employment/hours by sector (capital "
+          "up/labour down, both up, both down, capital down/labour up) beside real value added, ICT-capital "
+          "intensity, a data audit and an honest substitution status ('Not estimable with the available data' "
+          "unless a capital user cost exists). Never infers automation or causality from investment and "
+          "employment alone. Use for 'where does capital investment coincide with falling/rising employment', "
+          "'capital–labour substitution' and 'which sectors are amenable to automation'.",
+          [],
+          []),
     Skill("source_diagnostic", "Source contribution (does each source add signal?)",
           "For the live nowcast, measure whether each data source adds INDEPENDENT "
           "information or just duplicates another: coverage, correlation with the "
@@ -687,6 +696,14 @@ def route(question: str, exclude: frozenset[str] = frozenset()) -> dict:
                     "rationale": "explicit data variables named", "source": "rule"}
     except Exception:  # noqa: BLE001
         pass
+    # Capital–labour / automation questions have their own descriptive workflow; resilience questions never
+    # reach it (is_capital_labour_request excludes them) and discussion-only requests were decided above.
+    from .capital_labour import is_capital_labour_request
+    if "capital_labour" not in exclude and is_capital_labour_request(question):
+        return {"skill_id": "capital_labour",
+                "rationale": "Capital–labour / automation question -> descriptive co-movement workflow "
+                             "(substitution and automation are reported as not estimable / not assessed unless the data support them).",
+                "source": "rule"}
     if "full_recommendation" not in exclude and any(
             kw in question.lower() for kw in _BUILD_VS_BUY_WORDS):
         return {"skill_id": "full_recommendation",
@@ -770,6 +787,7 @@ _SECTOR_AGNOSTIC_SKILLS = frozenset({
     "rl_evaluation", "news", "data_sources",
     "resilience_all",            # covers every sector by construction: never asks for one, never defaults to one
     "resilience_discussion",     # works on supplied structured results: no sector, no data
+    "capital_labour",            # all sections unless sectors are named: never asks for one, never defaults to one
 })
 
 # "Which sector should I invest in?" — the question asks US to pick the sector.
@@ -956,6 +974,23 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
         ra = run_all_sectors(wanted, scope=opts.get("scope", "sections"), on_progress=on_progress)
         extra["resilience_all"] = ra
         extra["sectors_used"] = list(ra["requested_sectors"])
+        state = {}
+    elif skill.id == "capital_labour":
+        from ..core import capital_labour as CL
+        opts = multi_sector or {}
+        req_ = CL.parse_request(question)
+        if req_["unsupported"] and not opts.get("sectors"):
+            # an unsupported code: ask, never run a different sector or an unrelated analysis
+            return {"question": question, "skill_id": "clarify", "skill_title": "Clarification needed",
+                    "rationale": "A sector code in the question is not supported.",
+                    "needs_clarification": True, "slot": "sector_codes", "intended_skill": "capital_labour",
+                    "clarification": CL.clarification_text(req_),
+                    "router_critic": router_critic, "rerouted_from": rerouted_from}
+        cl = CL.run_capital_labour(opts.get("sectors") or req_["sectors"] or None,
+                                   scope=opts.get("scope", "sections"), on_progress=on_progress)
+        cl["request"] = {"intents": req_["intents"], "asks_unsupported_proxy": req_["asks_unsupported_proxy"]}
+        extra["capital_labour"] = cl
+        extra["sectors_used"] = list(cl["requested_sectors"])
         state = {}
     elif skill.id == "dgp_benchmark":
         from ..core.dgp_select import benchmark
