@@ -178,6 +178,14 @@ SKILLS: list[Skill] = [
            "resilience in every sector", "all-sector resilience", "all sectors resilience",
            "cross-sector resilience", "sector-by-sector resilience",
            "ανθεκτικότητα σε όλους τους τομείς", "ανθεκτικότητα όλων των τομέων"]),
+    Skill("resilience_discussion", "Discussion of existing resilience results (no new analysis)",
+          "Interprets the structured resilience results ALREADY in the conversation or request context: "
+          "levels vs in-sample R², labelled hypotheses with observable variables and tests, statistical "
+          "limitations and an extended empirical agenda. Never runs a sector analysis, never fetches data; "
+          "asks for the results when none are available. Used only when the user asks to discuss or interpret "
+          "existing results (e.g. 'do not rerun the analysis').",
+          [],
+          []),
     Skill("source_diagnostic", "Source contribution (does each source add signal?)",
           "For the live nowcast, measure whether each data source adds INDEPENDENT "
           "information or just duplicates another: coverage, correlation with the "
@@ -657,6 +665,14 @@ def route(question: str, exclude: frozenset[str] = frozenset()) -> dict:
     `exclude`: skill ids to not consider — used by answer()'s one-shot
     reroute after critique_skill_choice() flags the first pick "questionable",
     so the retry can't just pick the same rejected skill again."""
+    # A request to DISCUSS results that already exist ("do not rerun the analysis ...") must never reach a
+    # computational workflow, whatever else the wording mentions (all sectors, R², variable names).
+    from .resilience_discussion import is_discussion_request
+    if "resilience_discussion" not in exclude and is_discussion_request(question):
+        return {"skill_id": "resilience_discussion",
+                "rationale": "Discussion/interpretation of existing structured results -> discussion-only "
+                             "route (no analysis is rerun).",
+                "source": "rule"}
     # Hard precedence: if the question names actual workbook variable codes
     # (VA_Q, COMP, I_RD...), it's an econometrics request — route there directly,
     # so "correlation" doesn't get pulled to cross-sector spillovers.
@@ -753,6 +769,7 @@ _SECTOR_AGNOSTIC_SKILLS = frozenset({
     "dgp_benchmark", "dgp_novelty", "source_diagnostic", "leading_diagnostic",
     "rl_evaluation", "news", "data_sources",
     "resilience_all",            # covers every sector by construction: never asks for one, never defaults to one
+    "resilience_discussion",     # works on supplied structured results: no sector, no data
 })
 
 # "Which sector should I invest in?" — the question asks US to pick the sector.
@@ -786,12 +803,30 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
            on_progress=None, home_country: str | None = None,
            skill_id: str | None = None, sector_locked: bool = False,
            no_home: bool = False, product_text: str | None = None,
-           multi_sector: dict | None = None) -> dict:
+           multi_sector: dict | None = None, context: dict | None = None) -> dict:
     """Full router pass: choose skill, run it, return result + transparency.
 
     `sector=None` means the caller didn't pick one: the sector must then come
     from the question text, otherwise a `{"needs_clarification": True, ...}`
     result is returned instead of guessing a default."""
+    # Discussion-only requests are answered from `context` (structured results already in the conversation)
+    # and never reach the router critic, a sector slot, a data loader or any analysis.
+    if skill_id in (None, "resilience_discussion"):
+        from .resilience_discussion import discuss, is_discussion_request
+        if skill_id == "resilience_discussion" or is_discussion_request(question):
+            d = discuss(question, context)
+            skill = SKILL_BY_ID["resilience_discussion"]
+            base = {"question": question, "skill_id": skill.id, "skill_title": skill.title,
+                    "rationale": "Discussion of existing structured results; no analysis was rerun.",
+                    "router_source": "rule", "router_critic": {"verdict": "not_evaluated",
+                                                               "reasoning": "discussion-only route: no model call"},
+                    "rerouted_from": None}
+            if d["status"] == "needs_input":
+                return {**base, "skill_id": "clarify", "skill_title": "Clarification needed",
+                        "needs_clarification": True, "slot": "structured_results",
+                        "intended_skill": skill.id, "clarification": d["text"]}
+            return {**base, "agents_run": [], "state": {}, "resilience_discussion": d,
+                    "discussion_context": context, "sectors_used": d["sectors"]}
     # Conversation continuity (core/conversation.py): while a clarification flow is active the
     # orchestrator passes the skill chosen for the ORIGINAL question, so the router is bypassed —
     # a slot answer ("food", "Sector I") can never be re-routed to a different skill.

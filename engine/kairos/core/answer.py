@@ -413,6 +413,10 @@ def _summarize(result: dict) -> dict:
             out["chart"] = ("recovery_score", tab[["country", "recovery_score"]])
         return out
 
+    if sid == "resilience_discussion":
+        out["text"] = (result.get("resilience_discussion") or {}).get("text", "")
+        return out
+
     if sid == "resilience_all":
         ra = result.get("resilience_all", {})
         out["text"] = (ra.get("synthesis") or {}).get("text", "")
