@@ -120,7 +120,9 @@ def _ask_sector(s: Session, retry: bool = False, show_list: bool = False) -> dic
 # ---------------------------------------------------------------------------
 def _explicit_new_topic(msg: str) -> bool:
     """A clear topic change beats slot filling even when it names a country or sector."""
-    return bool(_NEW_TOPIC.search(msg)) or (msg.strip().endswith("?") and len(msg.split()) >= 6)
+    from .resilience_discussion import is_discussion_request
+    return (bool(_NEW_TOPIC.search(msg)) or is_discussion_request(msg)
+            or (msg.strip().endswith("?") and len(msg.split()) >= 6))
 
 
 def _looks_like_new_question(msg: str) -> bool:
@@ -248,8 +250,10 @@ def _ask_change_which(s: Session) -> dict:
 # one turn
 # ---------------------------------------------------------------------------
 def converse(message: str, session: dict | None, *, quarter: str, on_progress=None, answer_fn=None,
-             sector: str | None = None, home_country: str | None = None) -> tuple[dict, dict]:
-    """-> (result, session_dict). `result` is router.answer()'s dict, or a clarification dict."""
+             sector: str | None = None, home_country: str | None = None,
+             context: dict | None = None) -> tuple[dict, dict]:
+    """-> (result, session_dict). `result` is router.answer()'s dict, or a clarification dict.
+    `context` carries structured results already available (used only by discussion-only requests)."""
     if answer_fn is None:
         from .router import answer as answer_fn
     s = Session.from_dict(session)
@@ -287,7 +291,7 @@ def converse(message: str, session: dict | None, *, quarter: str, on_progress=No
             if hit:
                 s.sector, s.section = hit["sector"], hit["section"]
                 _log(s, "sector", s.sector, "extracted", "request field")
-    return _run(s, quarter, on_progress, answer_fn, notes)
+    return _run(s, quarter, on_progress, answer_fn, notes, context)
 
 
 def _resolve_home_for_new_question(s: Session, msg: str, home_arg: str | None, notes: list[str]) -> None:
@@ -316,19 +320,22 @@ def _skill_needs_sector(skill_id: str | None) -> bool:
     return bool(skill_id) and skill_id not in _SECTOR_AGNOSTIC_SKILLS
 
 
-def _run(s: Session, quarter: str, on_progress, answer_fn, notes: list[str]) -> tuple[dict, dict]:
+def _run(s: Session, quarter: str, on_progress, answer_fn, notes: list[str],
+         context: dict | None = None) -> tuple[dict, dict]:
     # Active flow + sector only hinted by a product word in the original question: ask (suggesting it).
     if (s.skill_id and s.sector is None and s.suggested_sector and not AUTO_APPLY_HINT_IN_FLOW
             and _skill_needs_sector(s.skill_id)):
         return {**_ask_sector(s), "conversation_notes": notes}, s.to_dict()
     reused_sector = False
     while True:
+        extra_kw = {"context": context} if context is not None else {}      # only discussion-only turns read it
         r = answer_fn(s.original_question, sector=s.sector, quarter=quarter, on_progress=on_progress,
                       home_country=s.home_country, skill_id=s.skill_id, sector_locked=s.sector_locked,
-                      no_home=bool(s.fail_counts.get("no_home")), product_text=s.product_text or None)
+                      no_home=bool(s.fail_counts.get("no_home")), product_text=s.product_text or None,
+                      **extra_kw)
         if not r.get("needs_clarification"):
             break
-        if r.get("slot") == "sector_codes":
+        if r.get("slot") in ("sector_codes", "structured_results"):
             # unsupported code in a multi-sector question: the clarification is final text (no slot to
             # fill); the user re-sends the question with supported codes as a NEW question
             return {**r, "conversation_notes": notes}, s.to_dict()
@@ -358,7 +365,7 @@ def _run(s: Session, quarter: str, on_progress, answer_fn, notes: list[str]) -> 
         notes.append(confirm_line(s.last_fuzzy, _home_label(s.home_country, el_), el_))
         s.hint_confirm = False
     # provenance of a sector the question itself supplied (explicit letter/label, or a product word)
-    if r.get("skill_id") != "resilience_all" and not any(e["slot"] == "sector" for e in s.slot_log):
+    if r.get("skill_id") not in ("resilience_all", "resilience_discussion", "capital_labour") and not any(e["slot"] == "sector" for e in s.slot_log):
         # (an all-sectors answer has no single sector to record: never carry one into the session)
         from .router import extract_sectors
         named = extract_sectors(s.original_question or "")

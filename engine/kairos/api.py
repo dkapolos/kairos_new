@@ -325,6 +325,13 @@ class AskRequest(BaseModel):
                                 "not given. 'sections' (default) = the 19 top-level NACE sections, 'bands' = every "
                                 "supported sub-sector band, 'all' = both.")
 
+    resilience_context: dict | None = Field(
+        None, description="Structured resilience results already returned to the caller (the `cross_sector` object "
+                          "of an earlier all-sector answer). Used ONLY by a discussion-only request such as “Do not "
+                          "rerun the analysis. Using only the structured results above, discuss ...”, which never "
+                          "runs an analysis. When omitted, the results kept in `session` are used; when neither "
+                          "exists the answer asks for them.")
+
     @model_validator(mode="after")
     def _scope_needs_all_sectors(self):
         if self.sector_scope != "sections" and not (self.all_sectors or self.sectors):
@@ -559,11 +566,23 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
     from .core.conversation import converse, is_non_answer, rescue
     set_live(req.live)
     set_model_override(req.model)
-    if req.all_sectors or req.sectors:
-        result, sess = _all_sectors_turn(req, on_progress)
+    from .core.resilience_discussion import digest as _digest, is_discussion_request
+    prior_results = (req.session or {}).get("resilience_results") if isinstance(req.session, dict) else None
+    discussion = is_discussion_request(req.question)       # wins over all_sectors/sectors: "do not rerun" is explicit
+    if (req.all_sectors or req.sectors) and not discussion:
+        from .core.capital_labour import is_capital_labour_request
+        result, sess = _all_sectors_turn(req, on_progress,
+                                         "capital_labour" if is_capital_labour_request(req.question) else "resilience_all")
     else:
         result, sess = converse(req.question, req.session, quarter=req.quarter, on_progress=on_progress,
-                                sector=req.sector, home_country=req.home_country)
+                                sector=req.sector, home_country=req.home_country,
+                                context=(req.resilience_context or prior_results) if discussion else None)
+    # keep a compact copy of the latest structured resilience result in the session, so a later
+    # discussion-only request can use it without the client resending it
+    fresh = _digest(result.get("resilience_all")) if result.get("skill_id") == "resilience_all" else None
+    keep = fresh or (_digest(req.resilience_context) if req.resilience_context else None) or prior_results
+    if keep:
+        sess["resilience_results"] = keep
     notes = result.get("conversation_notes") or []
     if result.get("needs_clarification"):
         text = "\n\n".join([*notes, result["clarification"]])
@@ -589,13 +608,13 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
     return out
 
 
-def _all_sectors_turn(req: AskRequest, on_progress=None) -> tuple[dict, dict]:
+def _all_sectors_turn(req: AskRequest, on_progress=None, skill_id: str = "resilience_all") -> tuple[dict, dict]:
     """Explicit all-sectors mode: straight to the all-sectors workflow, no sector slot, no default."""
     from .core.router import answer as router_answer
     from .core.session import Session
     sess = Session(original_question=req.question, turns=1)
     result = router_answer(req.question, sector=None, quarter=req.quarter, on_progress=on_progress,
-                           home_country=req.home_country, skill_id="resilience_all", sector_locked=True,
+                           home_country=req.home_country, skill_id=skill_id, sector_locked=True,
                            multi_sector={"sectors": req.sectors, "scope": req.sector_scope})
     return result, sess.to_dict()
 
@@ -612,7 +631,8 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
     # question's language" rule explain() itself follows.
     _NO_EXPLAIN_SKILLS = ("showcase", "data_sources", "source_diagnostic",
                          "rl_evaluation", "news", "leading_diagnostic",
-                         "resilience_all")      # deterministic synthesis; validated below, never rewritten by an LLM
+                         "resilience_all",      # deterministic synthesis; validated below, never rewritten by an LLM
+                         "resilience_discussion", "capital_labour")
     qa: dict[str, Any] | None = None
     if req.explain and result.get("skill_id") not in _NO_EXPLAIN_SKILLS:
         try:
@@ -650,6 +670,34 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
         if violations:
             text = ("The cross-sector narrative was withheld: it failed the automatic consistency checks. "
                     "The structured results in `cross_sector` are unaffected.")
+    if result.get("skill_id") == "resilience_discussion":
+        # numbers, sample-size wording and hypothesis labels must match the structured results they came from
+        from .core.resilience_discussion import check_discussion
+        disc = result.get("resilience_discussion") or {}
+        ctx = result.get("discussion_context")
+        violations = check_discussion(text, ctx) if text and ctx else []
+        if violations and disc.get("text"):
+            text = disc["text"]
+            violations = check_discussion(text, ctx)
+        qa = {"kind": "discussion", "passed": not violations, "violations": violations, "withheld": bool(violations)}
+        if violations:
+            text = ("The discussion was withheld: it failed the automatic consistency checks against the structured "
+                    "results. Nothing was recomputed.")
+    if result.get("skill_id") == "capital_labour":
+        # every sector figure and every claim must match the structured result; otherwise fall back to the
+        # English text generated from it
+        from .core import capital_labour as CL
+        cl = result.get("capital_labour") or {}
+        rq = cl.get("request") or {}
+        det = CL.synthesize(cl, rq.get("intents"), bool(rq.get("asks_unsupported_proxy")))
+        violations = CL.check_consistency(text, cl) if text else []
+        if violations:
+            text = det
+            violations = CL.check_consistency(text, cl)
+        qa = {"kind": "capital_labour", "passed": not violations, "violations": violations, "withheld": bool(violations)}
+        if violations:
+            text = ("The capital–labour narrative was withheld: it failed the automatic consistency checks. "
+                    "The structured results in `capital_labour` are unaffected.")
     text, leaked = strip_chart_residue(text)     # defence in depth: axis ticks never belong in text
     routed = result.get("rationale") or result.get("skill_id", "")
     # Several skills resolve the ACTUAL sector to analyze from the question
@@ -663,7 +711,8 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
     sectors_used = result.get("sectors_used")
     all_mode = result.get("skill_id") == "resilience_all"
     # an all-sectors answer has no single sector: never report the first one as "the" sector
-    actual_sector = None if all_mode else (sectors_used[0] if sectors_used else req.sector)
+    actual_sector = (None if all_mode or result.get("skill_id") in ("resilience_discussion", "capital_labour")
+                     else (sectors_used[0] if sectors_used else req.sector))
     # The critic/automatic-review verdicts (kairos/agents/critic.py) were only
     # ever surfaced in the Streamlit dashboard/chat — every React/API consumer
     # was blind to them even though it's a core part of what this session
@@ -690,6 +739,13 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
         "home_country": (result.get("home_base") or {}).get("home_country"),
         "option_evaluation": _option_evaluation_json((result.get("state") or {}).get("option_evaluation")),
     }
+    if result.get("skill_id") == "capital_labour":      # additive: present only for capital–labour answers
+        body["sectors"] = sectors_used
+        body["capital_labour"] = _json_safe(summary.get("capital_labour"))
+    if result.get("skill_id") == "resilience_discussion":      # additive: present only for discussion-only answers
+        d = result.get("resilience_discussion") or {}
+        body["discussion"] = {"sectors": d.get("sectors"), "not_in_results": d.get("missing"),
+                              "excluded": d.get("excluded"), "analysis_rerun": False}
     if all_mode:      # additive: present only for all-sectors answers
         body["sectors"] = sectors_used
         body["cross_sector"] = _json_safe(summary.get("cross_sector"))
@@ -1009,6 +1065,12 @@ def ask_async(request: Request, req: AskRequest, _auth: None = Depends(require_a
     _validate_sector(req)  # fail fast, before creating a job for input that can never succeed
     _validate_model(req)
     _validate_home_country(req)
+    from .core.resilience_discussion import is_discussion_request
+    if is_discussion_request(req.question):
+        # A discussion of results that already exist is deterministic and instant: answer it inline, with NO job,
+        # so the interface can use it without any recomputation. `result` is the same body /jobs/{id} would carry;
+        # `job_id` is null, so a client that does not know `result` fails visibly instead of polling a job.
+        return {"job_id": None, "status": "done", "inline": True, "result": _run_ask(req)}
     job_id = _create_job_or_429("ask", req.model_dump(), request)
     jobs.submit(job_id)
     return {"job_id": job_id}
