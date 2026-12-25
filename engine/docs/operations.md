@@ -327,47 +327,22 @@ scientifically valid. The parsers read Greek and English phrasings covered by th
 misread, and the coverage block then shows the reading that was used. Narrative guards are phrase lists and miss
 paraphrases.
 
-## 14. Releasing this version
+## 14. Releasing the engine
 
-Run from a clean checkout of the merged commit. Nothing here changes secrets, buckets, the scheduler or Vercel.
+Merging to `main` and publishing from Lovable update the repository and the interface. **Neither deploys the engine**:
+Cloud Run keeps serving its current revision until the steps below. They are run by the owner, from a clean checkout of
+the merged commit, for example in Cloud Shell.
 
-    COMMIT=$(git rev-parse HEAD); TAG=cov-${COMMIT:0:7}
-    R="--region europe-west1 --project kairos-api-aa6ab8"
-    REPO=europe-west1-docker.pkg.dev/kairos-api-aa6ab8/cloud-run-source-deploy/kairos-api
+    bash engine/release.sh candidate    # build and test the image, deploy it without traffic, ask the five questions
+    bash engine/release.sh promote      # only after a passing candidate; asks for the word "promote" before moving traffic
+    bash engine/release.sh rollback     # back to the revision that served before
 
-    # 1. note the revision that serves now: it is the rollback target
-    PREV=$(gcloud run services describe kairos-api $R --format=json | jq -r '.status.traffic[] | select(.percent==100) | .revisionName'); echo $PREV
+`candidate` trusts its own tag URL through `KAIROS_ALLOWED_SERVICE_URLS`, so that it runs its own jobs. `promote`
+deploys the same image digest without that variable, checks that it is gone, moves the traffic and asks the questions
+again on the serving revision. `KAIROS_SERVICE_URL` is already set in production, because durable jobs need it, and is
+left as it is. No secret, bucket, scheduler or queue is changed.
 
-    # 2. build, run the whole suite as uid 10001, push (nothing is deployed)
-    gcloud builds submit engine --config engine/cloudbuild.yaml $R --substitutions _TAG=$TAG,_COMMIT=$COMMIT
-    IMAGE=$REPO@$(gcloud artifacts docker images describe $REPO:$TAG --format='value(image_summary.digest)')
-
-    # 3. candidate without traffic; only here may the tag URL be trusted for its own jobs
-    HOST=$(gcloud run services describe kairos-api $R --format='value(status.url)' | sed 's#https://##')
-    gcloud run deploy kairos-api --image $IMAGE $R --no-traffic --tag $TAG \
-      --update-env-vars KAIROS_ALLOWED_SERVICE_URLS=https://$TAG---$HOST
-
-    # 4. acceptance: the five recorded questions through /ask/async, checked and saved with their identifiers
-    CAND=$(gcloud run services describe kairos-api $R --format='value(status.latestCreatedRevisionName)')
-    export KAIROS_API_KEY=$(gcloud secrets versions access latest --secret=kairos-api-key --project kairos-api-aa6ab8)
-    python3 engine/tests/accept_answers.py https://$TAG---$HOST --out ~/acceptance-candidate --revision $CAND --commit $COMMIT
-
-    # 5. the revision to promote: same image, without the allowlist
-    gcloud run deploy kairos-api --image $IMAGE $R --no-traffic --tag $TAG-release \
-      --remove-env-vars KAIROS_ALLOWED_SERVICE_URLS
-    NEW=$(gcloud run services describe kairos-api $R --format='value(status.latestCreatedRevisionName)')
-    gcloud run revisions describe $NEW $R --format=yaml | grep -c KAIROS_ALLOWED_SERVICE_URLS     # must print 0
-
-    # 6. promote, then check which revision answers through the public site
-    gcloud run services update-traffic kairos-api $R --to-revisions $NEW=100
-
-    # 7. the same questions through the public site, as evidence for the documentation
-    unset KAIROS_API_KEY
-    python3 engine/tests/accept_answers.py https://kairosdecisions.life/api/kairos --out ~/acceptance-production --revision $NEW --commit $COMMIT
-
-    # rollback, in seconds
-    gcloud run services update-traffic kairos-api $R --to-revisions $PREV=100
-
-`KAIROS_SERVICE_URL` is already set in production, because durable jobs need it, and is left as it is. The frontend is
-published from Lovable by the owner; until then the site shows the old interface, which ignores the new fields.
-Continue past step 4 only if the acceptance run exits with 0. It stores questions, answers and hashes, never the key.
+Evidence (questions, answers, identifiers, hashes, the result of each check) stays in `~/kairos-release`; the key is
+never stored. The acceptance run talks to the service itself. It cannot go through the public site, whose proxy
+refuses requests that do not come from its own pages. To see which revision answers there, ask a question on the site
+and read the line under the answer.

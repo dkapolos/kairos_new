@@ -1,9 +1,11 @@
 """Acceptance run: put the five recorded questions to a running KAIROS and check each answer's structure.
 
-    export KAIROS_API_KEY=...                       # not needed through the public site's proxy; never printed or stored
+    export KAIROS_API_KEY=...                       # never printed or stored
     python engine/tests/accept_answers.py https://<tag>---<service-host> --out evidence \
         --revision <revision name> --commit $(git rev-parse HEAD)
-    python engine/tests/accept_answers.py https://kairosdecisions.life/api/kairos --out evidence ...
+
+engine/release.sh runs it. It needs the service's own URL: the public site's proxy refuses requests that do not come
+from its own pages.
 
 Each question goes through /ask/async and /jobs/{id} in a session of its own, with the settings the interface sends.
 The folder receives one JSON per answer, exactly as returned, the text of each question and answer, and
@@ -161,7 +163,7 @@ def ask(base: str, question: str, quarter: str, wait_s: int, poll_s: float) -> t
 
 def main(argv: list[str] | None = None) -> int:
     a = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    a.add_argument("base", help="service URL, or the site's /api/kairos")
+    a.add_argument("base", help="service URL")
     a.add_argument("--out", required=True, type=Path)
     a.add_argument("--revision")
     a.add_argument("--commit")
