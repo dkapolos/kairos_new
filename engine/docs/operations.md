@@ -336,7 +336,7 @@ Run from a clean checkout of the merged commit. Nothing here changes secrets, bu
     REPO=europe-west1-docker.pkg.dev/kairos-api-aa6ab8/cloud-run-source-deploy/kairos-api
 
     # 1. note the revision that serves now: it is the rollback target
-    PREV=$(gcloud run services describe kairos-api $R --format='value(status.traffic[0].revisionName)'); echo $PREV
+    PREV=$(gcloud run services describe kairos-api $R --format=json | jq -r '.status.traffic[] | select(.percent==100) | .revisionName'); echo $PREV
 
     # 2. build, run the whole suite as uid 10001, push (nothing is deployed)
     gcloud builds submit engine --config engine/cloudbuild.yaml $R --substitutions _TAG=$TAG,_COMMIT=$COMMIT
@@ -347,8 +347,10 @@ Run from a clean checkout of the merged commit. Nothing here changes secrets, bu
     gcloud run deploy kairos-api --image $IMAGE $R --no-traffic --tag $TAG \
       --update-env-vars KAIROS_ALLOWED_SERVICE_URLS=https://$TAG---$HOST
 
-    # 4. acceptance on https://$TAG---$HOST : /health, the four questions of tests/live_questions.py through
-    #    /ask/async and /jobs/{id}, and `provenance.service_revision` / `provenance.code_commit` of each answer
+    # 4. acceptance: the five recorded questions through /ask/async, checked and saved with their identifiers
+    CAND=$(gcloud run services describe kairos-api $R --format='value(status.latestCreatedRevisionName)')
+    export KAIROS_API_KEY=$(gcloud secrets versions access latest --secret=kairos-api-key --project kairos-api-aa6ab8)
+    python3 engine/tests/accept_answers.py https://$TAG---$HOST --out ~/acceptance-candidate --revision $CAND --commit $COMMIT
 
     # 5. the revision to promote: same image, without the allowlist
     gcloud run deploy kairos-api --image $IMAGE $R --no-traffic --tag $TAG-release \
@@ -359,8 +361,13 @@ Run from a clean checkout of the merged commit. Nothing here changes secrets, bu
     # 6. promote, then check which revision answers through the public site
     gcloud run services update-traffic kairos-api $R --to-revisions $NEW=100
 
+    # 7. the same questions through the public site, as evidence for the documentation
+    unset KAIROS_API_KEY
+    python3 engine/tests/accept_answers.py https://kairosdecisions.life/api/kairos --out ~/acceptance-production --revision $NEW --commit $COMMIT
+
     # rollback, in seconds
     gcloud run services update-traffic kairos-api $R --to-revisions $PREV=100
 
 `KAIROS_SERVICE_URL` is already set in production, because durable jobs need it, and is left as it is. The frontend is
 published from Lovable by the owner; until then the site shows the old interface, which ignores the new fields.
+Continue past step 4 only if the acceptance run exits with 0. It stores questions, answers and hashes, never the key.
