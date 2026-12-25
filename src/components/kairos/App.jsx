@@ -9,6 +9,7 @@ import TwinView from "./TwinView.jsx";
 import { CoveragePanel, ProvenanceRows, RunLine } from "./AnswerMeta";
 import { Icon, ICONS } from "./Icon.jsx";
 import { LABELS, answerLang, chartCaption, columnLabel } from "./labels";
+import { pollJob } from "./pollJob";
 import { API, AUTH_HEADERS, PALETTE, currentQuarter } from "./config";
 
 /**
@@ -395,25 +396,13 @@ export default function App() {
   // Slow skills like "showcase" (~18 sub-analyses, can take 25+ minutes) used
   // to block a single synchronous fetch with no feedback — now the request
   // returns a job id immediately and this reports step-by-step progress.
-  const pollJob = useCallback(async (jobId) => {
-    while (mountedRef.current) {
-      const res = await fetch(`${API}/jobs/${jobId}`, { headers: { ...AUTH_HEADERS } });
-      if (!res.ok) {
-        let detail = `Server responded ${res.status}`;
-        try {
-          const body = await res.json();
-          detail = body?.detail || detail;
-        } catch { /* non-JSON error body — keep the generic message */ }
-        throw new Error(detail);
-      }
-      const job = await res.json();
-      if (job.status === "done") return job.result;
-      if (job.status === "error") throw new Error(job.error || "job failed");
-      setProgress(job.progress || null);
-      await new Promise((r) => setTimeout(r, JOB_POLL_MS));
-    }
-    throw new Error("cancelled");
-  }, []);
+  // A read that fails for a moment is repeated (see pollJob.ts): the job itself keeps running.
+  const followJob = useCallback((jobId) => pollJob({
+    read: () => fetch(`${API}/jobs/${jobId}`, { headers: { ...AUTH_HEADERS } }),
+    onProgress: setProgress,
+    alive: () => mountedRef.current,
+    pollMs: JOB_POLL_MS,
+  }), []);
 
   const send = useCallback(async (text) => {
     const q = (text ?? input).trim();
@@ -450,7 +439,7 @@ export default function App() {
       const { job_id, result } = await res.json();
       jobId = job_id || null;
       // a discussion of results already in the session is answered inline (no job to poll)
-      const d = result ?? await pollJob(job_id);
+      const d = result ?? await followJob(job_id);
       setSession(d.session || null);
       setMessages((m) => [...m, {
         role: "bot", text: d.text, table: d.table, chart: d.chart,
@@ -472,7 +461,7 @@ export default function App() {
       setBusy(false);
       setProgress(null);
     }
-  }, [input, busy, quarter, live, model, pollJob, session]);
+  }, [input, busy, quarter, live, model, followJob, session]);
 
   // Presentation only: on narrow screens the settings sidebar is a drawer.
   const [settingsOpen, setSettingsOpen] = useState(false);
