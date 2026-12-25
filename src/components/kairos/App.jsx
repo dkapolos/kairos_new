@@ -6,6 +6,7 @@ import {
 } from "recharts";
 
 import TwinView from "./TwinView.jsx";
+import { CoveragePanel, ProvenanceRows, RunLine } from "./AnswerMeta";
 import { Icon, ICONS } from "./Icon.jsx";
 import { API, AUTH_HEADERS, PALETTE, currentQuarter } from "./config";
 
@@ -287,7 +288,7 @@ function Message({ m }) {
   }
   const review = m.routerCritic && m.routerCritic.verdict && m.routerCritic.verdict !== "not_evaluated"
     ? m.routerCritic : null;
-  const hasDetails = m.routed_to || m.model || review || m.rerouted_from;
+  const hasDetails = m.routed_to || m.model || review || m.rerouted_from || m.provenance;
   return (
     <div className="kx-msgrow bot">
       <div className="kx-msg">
@@ -304,7 +305,7 @@ function Message({ m }) {
           </div>
         )}
         {review && review.verdict !== "sound" && (
-          <div className={`kx-review ${review.verdict === "questionable" ? "kx-badge-warn" : ""}`} role="note">
+          <div className="kx-review kx-badge-warn" role="note">
             <Icon d={ICONS.warning} />
             <span>Automatic review: {review.verdict}
               {review.reasoning ? ` — ${review.reasoning}` : ""}</span>
@@ -323,6 +324,7 @@ function Message({ m }) {
         {m.chart && <ChartView chart={m.chart} unit={m.units?.[m.chart.y]} />}
         {m.table && <DataTable table={m.table} units={m.units} />}
         {m.error && <div className="kx-error" role="alert">{m.error}</div>}
+        <CoveragePanel coverage={m.coverage} />
         {hasDetails && (
           <details className="kx-details">
             <summary><Icon d={ICONS.chevron} />Analysis details</summary>
@@ -338,9 +340,11 @@ function Message({ m }) {
               {m.rerouted_from && (
                 <div><dt>Rerouted from</dt><dd>{m.rerouted_from.skill_title}</dd></div>
               )}
+              <ProvenanceRows provenance={m.provenance} />
             </dl>
           </details>
         )}
+        <RunLine provenance={m.provenance} />
       </div>
     </div>
   );
@@ -410,6 +414,7 @@ export default function App() {
     setMessages((m) => [...m, { role: "user", text: q }]);
     setBusy(true);
     setProgress(null);
+    let jobId = null;
     try {
       const res = await fetch(`${API}/ask/async`, {
         method: "POST",
@@ -435,6 +440,7 @@ export default function App() {
         throw new Error(detail);
       }
       const { job_id, result } = await res.json();
+      jobId = job_id || null;
       // a discussion of results already in the session is answered inline (no job to poll)
       const d = result ?? await pollJob(job_id);
       setSession(d.session || null);
@@ -443,6 +449,7 @@ export default function App() {
         units: d.table_units, verdict: d.verdict,
         routed_to: d.routed_to, error: d.error, routerCritic: d.router_critic,
         model: d.model, rerouted_from: d.rerouted_from,
+        coverage: d.coverage, provenance: d.provenance,
       }]);
     } catch (e) {
       setMessages((m) => [...m, {
@@ -450,6 +457,8 @@ export default function App() {
         error: e instanceof TypeError
           ? "The Kairos analysis engine is not connected yet. Your question has not been analysed."
           : e.message,
+        // a failed job still has an identifier to report; everything else about the run is unknown
+        provenance: jobId ? { job_id: jobId, request_id: null, service_revision: null, code_commit: null } : undefined,
       }]);
     } finally {
       setBusy(false);

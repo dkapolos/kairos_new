@@ -23,6 +23,11 @@ def question_language(question: str) -> str:
     return "el" if re.search(r"[Α-Ωα-ωΆ-ώ]", question or "") else "en"
 
 
+def text_language(text: str) -> str:
+    """Language of an ANSWER: "el" needs a Greek word, not just a symbol such as β or ρ."""
+    return "el" if re.search(r"[Α-Ωα-ωΆ-ώϊϋΐΰ]{3,}", text or "") else "en"
+
+
 def _script(ch: str) -> str:
     try:
         return unicodedata.name(ch).split()[0]
@@ -75,6 +80,38 @@ def repair_scripts(text: str, lang: str) -> tuple[str, int]:
                            for c in w)
         return w
     return _WORD.sub(fix, text or ""), n
+
+
+# ------------------------------------------------------------------ protecting tokens from a translation
+# numbers (with sign, unit and decimals), NACE and variable codes, R², p-values, strategy profiles, ISO codes and URLs:
+# everything a translation must return exactly as it was given
+_PROTECT = re.compile(
+    r"https?://\S+|\([A-Z],\s?[A-Z]\)|\b[A-S]\d{2}(?:[-–][A-S]\d{2})?\b|\b[A-S][-–][A-S]\b"
+    r"|(?<=\b[Ss]ector )[A-S]\b|\b[A-Z][A-Za-z]*_[A-Za-z_]+\b|\bR(?:²|2)\b|\bp\s?=|\bn\s?=|\b(?:HHI|NPV|VaR|VoC|CME|MME|DME|CPI|ECI|GDP|LSTM|MC-[123])\b"
+    r"|\b[A-Z]{3}\b|[+\-−±]?\d+(?:[.,]\d+)*(?:\s?/\s?\d+)?%?")
+
+
+def protect(text: str) -> tuple[str, list[str]]:
+    """(text with every protected token replaced by ⟦k⟧, the tokens in order)."""
+    kept: list[str] = []
+
+    def take(m: re.Match) -> str:
+        kept.append(m.group(0))
+        return f"⟦{len(kept) - 1}⟧"
+    return _PROTECT.sub(take, text or ""), kept
+
+
+def restore(text: str, kept: list[str]) -> str | None:
+    """The translation with its tokens put back, or None when one is missing, repeated or invented."""
+    found = [int(k) for k in re.findall(r"⟦\s*(\d+)\s*⟧", text or "")]
+    if sorted(found) != list(range(len(kept))):
+        return None
+    return re.sub(r"⟦\s*(\d+)\s*⟧", lambda m: kept[int(m.group(1))], text)
+
+
+def strip_fences(text: str) -> str:
+    """Remove code-fence lines: the interface shows plain text, so a fence is only ever residue."""
+    return "\n".join(l for l in (text or "").split("\n") if not re.match(r"^\s*(?:```|~~~)\w*\s*$", l)).strip("\n")
 
 
 _ABBREV = ("e.g", "i.e", "vs", "approx", "etc", "cf", "fig", "no", "ca", "inc", "dr", "π.χ", "κ.ά", "δηλ")

@@ -13,6 +13,7 @@ Transparency: the router returns the chosen skill, the rationale, and the exact
 ordered list of agents executed, so the UI can show "why this agent".
 """
 from __future__ import annotations
+import re
 from dataclasses import dataclass, field
 
 from .state import KairosState, new_state, current_quarter
@@ -193,6 +194,13 @@ SKILLS: list[Skill] = [
           "unless a capital user cost exists). Never infers automation or causality from investment and "
           "employment alone. Use for 'where does capital investment coincide with falling/rising employment', "
           "'capital–labour substitution' and 'which sectors are amenable to automation'.",
+          [],
+          []),
+    Skill("user_game", "Your own 2x2 game (exact deterministic solution)",
+          "Solves a 2x2 payoff table written in the question, exactly and in code: best responses, dominant "
+          "strategies, every pure and mixed Nash equilibrium and the largest joint payoff. Separate from the "
+          "'competition' workflow, which solves KAIROS's own fixed EXPAND/HOLD/EXIT game. Selected by rule "
+          "whenever a payoff table is present; never use it for a question without one.",
           [],
           []),
     Skill("source_diagnostic", "Source contribution (does each source add signal?)",
@@ -562,64 +570,56 @@ def extract_countries(question: str) -> list[str]:
     return found
 
 
-def extract_sectors(question: str) -> list[str]:
-    """Pull NACE sectors from a question. Recognizes single letters mentioned as
-    'sector X' / 'sectors M, J' and friendly words like 'manufacturing'."""
+# words that are an ordinary part of a sentence unless something next to them makes them a sector
+_WORD_NEEDS = {"information": r"\s+(?:&|and)\s+communication|\s+(?:technolog|services|sector|industry)",
+               "communication": r"\s*(?:s\b|\s+(?:sector|services|technolog|industry))",
+               "trade": r"(?![- ]?offs?\b)"}
+
+
+def _word_positions(word: str, q: str) -> list[tuple[int, int]]:
+    """Whole-word starts of a sector/product word: "ict" is not in "predict", "tech" is in "technology"."""
     import re
-    from .sector_request import mask_codes, parse_sector_mentions
-    # explicit codes first, read as WHOLE codes in every dash spelling: "R–S" is the band R-S (never
-    # sectors R and S) and "C10–C12" is never "C"; the text is then masked so their letters are not re-read
-    coded = [c for c in parse_sector_mentions(question)["sectors"] if c in _SUBSECTOR_CODES]
-    question = mask_codes(question)
-    q = question.lower()
-    found = list(coded)
-    # explicit 'sector M' or 'sectors M, J and K'. Each letter is anchored with
-    # \b so it must be a standalone token — without it, "sector manufacturing"
-    # matched as sector M (grabbing just the word's first letter), and "sector
-    # G risk"/"the sector M performance" spuriously pulled in the next word's
-    # first letter too ("g r" / "m p"), adding bogus extra sectors.
-    for m in re.findall(r"sectors?\s+([a-z]\b(?:\s*[,/&]\s*[a-z]\b|\s+and\s+[a-z]\b|\s+[a-z]\b)*)", q):
-        for tok in re.split(r"[,/&]|\sand\s|\s+", m):
-            tok = tok.strip().upper()
-            if tok in _KNOWN_SECTORS and tok not in found:
-                found.append(tok)
-    # standalone capital letters in the ORIGINAL text like "M, J, K" — excludes
-    # letters adjacent to '&' or another word-char, so common abbreviations like
-    # "R&D" or "S&P" don't get silently misread as "sector R"/"sector S" (a real
-    # bug: "relationship between R&D investment and value added" used to route
-    # to sector R — Arts/entertainment — with no indication in the response that
-    # a different sector than requested was actually used).
-    # "I" and "A" are excluded outright: "I" is virtually always the English
-    # pronoun ("Should I invest...", "Can I get...") and "A" is very often a
-    # sentence-initial article ("A crisis in manufacturing?") — both verified
-    # live to silently hijack completely unrelated questions onto sector I
-    # (Accommodation & food) or A (Agriculture) instead of the sector the
-    # question actually named. Sector A/I are still reachable via the explicit
-    # "sector A"/"sector I" pattern above, or friendly words (hotels,
-    # restaurants, tourism, hospitality, farming, agriculture, fishing).
-    _PRONOUN_LIKE = {"I", "A"}
-    for tok in re.findall(r"(?<![\w&])([A-Z])(?![\w&])", question):
-        if tok in _PRONOUN_LIKE:
-            continue
-        if tok in _KNOWN_SECTORS and tok not in found:
-            found.append(tok)
-    # explicit EU KLEMS sub-sector codes typed verbatim ("C10-C12", "J62-J63")
-    # — checked against the whitelist so this stays a precise match, not a
-    # free regex that could grab unrelated alphanumeric tokens.
-    # (whole codes, in the order typed, were read above; the masked text holds no code any more)
-    # friendly sub-sector/product words (checked BEFORE the coarser
-    # single-letter words below, so "furniture" resolves to C31-C33, not
-    # just generic "C" Manufacturing, when both would otherwise match).
-    for w, sec in _SUBSECTOR_WORDS.items():
-        if w in q and sec not in found:
-            found.append(sec)
-    # friendly single-letter words
-    for w, sec in _SECTOR_WORDS.items():
-        if w in q and sec not in found:
-            found.append(sec)
+    tail = _WORD_NEEDS.get(word, r"(?!\w)" if len(word) <= 3 else "")
+    return [(m.start(), m.start() + len(word)) for m in re.finditer(rf"(?<!\w){re.escape(word)}(?:{tail})", q)]
+
+
+def sector_words(question: str) -> dict[str, list[str]]:
+    """Sectors named by a word ("furniture", "κατασκευές" ...), split by what the sentence says about them:
+    {"requested": [...], "excluded": [...]}. Codes and the numbers of a what-if scenario are masked first, so
+    "an increase in energy prices of 10%" describes a shock, never the energy sector."""
+    from .scenario import mask as mask_scenario
+    from .sector_request import mask_codes, role_at
+    text = mask_scenario(mask_codes(question or ""))
+    q = text.lower()
+    if len(q) != len(text):                       # a few letters change length when lower-cased: positions must match
+        text = q
+    out: dict[str, list[str]] = {"requested": [], "excluded": []}
+    # sub-sector/product words first, so "furniture" resolves to C31-C33, not just generic "C"
+    for table in (_SUBSECTOR_WORDS, _SECTOR_WORDS):
+        for w, sec in table.items():
+            for a, b in _word_positions(w, q):
+                role = role_at(text, a, b)
+                bucket = out["excluded"] if role == "excluded" else None if role == "forbidden_only" else out["requested"]
+                if bucket is not None and sec not in bucket:
+                    bucket.append(sec)
+    out["requested"] = [s for s in out["requested"] if s not in out["excluded"]]
+    return out
+
+
+def extract_sectors(question: str) -> list[str]:
+    """The NACE sectors a question ASKS FOR, codes first (whole codes, in the user's order: "R–S" is the band
+    R-S and "C10–C12" is never "C"), then friendly words like 'manufacturing' or 'furniture'.
+
+    A sector that is ruled out ("εκτός του M") or named only to forbid choosing it alone ("μην επιλέξεις μόνο
+    τον M") is not in the list, and neither is a letter used as a symbol ("N = no investment"): see
+    core/sector_request.py for the reading rules and parse_constraints() for the rest of the structure."""
+    from .sector_request import parse_constraints
+    c = parse_constraints(question)
+    found = [s for s in c["requested_sectors"]]
+    for s in sector_words(question)["requested"]:
+        if s not in found and s not in c["excluded_sectors"]:
+            found.append(s)
     return found
-
-
 
 
 # Build-vs-buy / greenfield-vs-M&A questions ("should I set up from scratch or
@@ -682,6 +682,20 @@ def route(question: str, exclude: frozenset[str] = frozenset()) -> dict:
                 "rationale": "Discussion/interpretation of existing structured results -> discussion-only "
                              "route (no analysis is rerun).",
                 "source": "rule"}
+    # A payoff table written in the question is solved by code (core/user_game.py); the fixed competition game and
+    # the RL policy answer a different question.
+    from .user_game import has_user_game
+    if "user_game" not in exclude and has_user_game(question):
+        return {"skill_id": "user_game",
+                "rationale": "The question contains its own payoff table -> exact deterministic solution of that game.",
+                "source": "rule", "locked": True}
+    # An explicit supply-chain disruption, imported-input cost shock or upstream exposure comes before the variable
+    # rule below: such a question mentions "intermediate inputs" and "production" without asking for statistics on them.
+    from .workflow_plan import is_supply_chain_request
+    if "supply_chain_risk" not in exclude and is_supply_chain_request(question):
+        return {"skill_id": "supply_chain_risk",
+                "rationale": "Explicit supply-chain or imported-input shock question -> supply-chain workflow.",
+                "source": "rule", "locked": True}
     # Hard precedence: if the question names actual workbook variable codes
     # (VA_Q, COMP, I_RD...), it's an econometrics request — route there directly,
     # so "correlation" doesn't get pulled to cross-sector spillovers.
@@ -703,7 +717,7 @@ def route(question: str, exclude: frozenset[str] = frozenset()) -> dict:
         return {"skill_id": "capital_labour",
                 "rationale": "Capital–labour / automation question -> descriptive co-movement workflow "
                              "(substitution and automation are reported as not estimable / not assessed unless the data support them).",
-                "source": "rule"}
+                "source": "rule", "locked": True}
     if "full_recommendation" not in exclude and any(
             kw in question.lower() for kw in _BUILD_VS_BUY_WORDS):
         return {"skill_id": "full_recommendation",
@@ -720,7 +734,7 @@ def route(question: str, exclude: frozenset[str] = frozenset()) -> dict:
         return {"skill_id": "resilience_all",
                 "rationale": "Resilience question covering all sectors -> all-sectors workflow "
                              "(one analysis per supported sector, then a cross-sector synthesis).",
-                "source": "rule"}
+                "source": "rule", "locked": True}
     # A resilience question that NAMES several sectors by code ("C10–C12, R–S and M") is the multi-sector
     # workflow over exactly those sectors — never a single-sector run on the first or on a stray letter.
     from .sector_request import multi_sector_request
@@ -728,7 +742,7 @@ def route(question: str, exclude: frozenset[str] = frozenset()) -> dict:
         return {"skill_id": "resilience_all",
                 "rationale": "Resilience question naming several sectors -> multi-sector workflow "
                              "over exactly the sectors named.",
-                "source": "rule"}
+                "source": "rule", "locked": True}
     llm = get_llm()
     if llm.available:
         catalog = "\n".join(f"- {s.id}: {s.title} — {s.description}"
@@ -788,7 +802,13 @@ _SECTOR_AGNOSTIC_SKILLS = frozenset({
     "resilience_all",            # covers every sector by construction: never asks for one, never defaults to one
     "resilience_discussion",     # works on supplied structured results: no sector, no data
     "capital_labour",            # all sections unless sectors are named: never asks for one, never defaults to one
+    "user_game",                 # the user's own payoffs: no sector, no data
 })
+# answers whose `sectors_used` is not a list of analysed sectors when none was named
+_NO_SECTOR_RESULT = frozenset({"dgp_benchmark", "dgp_novelty", "rl_evaluation", "data_sources", "user_game",
+                               "resilience_discussion"})
+
+_COMPARES = re.compile(r"\bcompar\w*|\bversus\b|\bvs\.?(?!\w)|\bbetween\b|\bboth\b|σύγκρι\w*|συγκρ[ιί]\w*|μεταξύ|έναντι", re.I)
 
 # "Which sector should I invest in?" — the question asks US to pick the sector.
 _SECTOR_CHOICE_RE = None
@@ -804,6 +824,17 @@ def _asks_which_sector(question: str) -> bool:
             r"|ποι(ο|ος|α|ον)\s+(τομ[έε]α|κλ[άα]δο)|σε\s+ποι(ο|ον)\s+(τομ[έε]α|κλ[άα]δο)",
             re.IGNORECASE)
     return bool(_SECTOR_CHOICE_RE.search(question))
+
+
+def _which_sector_text(question: str) -> str:
+    import re
+    from ..data.loader import NACE_SECTORS
+    options = ", ".join(f"{c} — {n}" for c, n in NACE_SECTORS.items())
+    if re.search(r"[\u0370-\u03ff]", question):
+        return ("Για αυτό το ερώτημα το KAIROS αναλύει έναν κλάδο κάθε φορά και δεν κατατάσσει τους κλάδους μεταξύ τους. Δεν διαλέγω κλάδο στη θέση σου. "
+                "Γράψε ποιον να αναλύσω (π.χ. «κλάδος C»), ή ζήτησε σύγκριση ανθεκτικότητας σε όλους τους κλάδους.\n\nΔιαθέσιμοι τομείς: " + options)
+    return ("For this question KAIROS analyses one sector at a time and does not rank sectors against each other. I will not pick one for you. "
+            "Name the one to analyse (e.g. “sector C”), or ask for a resilience comparison across all sectors.\n\nAvailable sectors: " + options)
 
 
 def _clarification_text(question: str) -> str:
@@ -822,6 +853,115 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
            skill_id: str | None = None, sector_locked: bool = False,
            no_home: bool = False, product_text: str | None = None,
            multi_sector: dict | None = None, context: dict | None = None) -> dict:
+    """Answer one question with one workflow, or with a plan of several (core/workflow_plan.py), and attach the
+    coverage contract and the review that follows from it (core/coverage.py). See _answer_one for the arguments."""
+    from . import coverage as COV
+    from .text_qa import question_language
+    from .workflow_plan import make_plan
+    el = question_language(question) == "el"
+    plan = make_plan(question) if skill_id is None and not _is_discussion(question) else None
+    if plan is not None:
+        result = _run_plan(plan, question, sector, quarter, on_progress, home_country)
+    else:
+        result = _answer_one(question, sector=sector, quarter=quarter, on_progress=on_progress, home_country=home_country,
+                             skill_id=skill_id, sector_locked=sector_locked, no_home=no_home, product_text=product_text,
+                             multi_sector=multi_sector, context=context)
+    asked = (multi_sector or {}).get("sectors")
+    if asked is None and multi_sector is not None:       # the explicit all-sectors mode of the API
+        from .resilience_all import resolve_requested
+        asked = resolve_requested(None, multi_sector.get("scope", "sections"))[0]
+    if asked is None and sector_locked and sector:       # the sector came from the user's own answer to a question
+        asked = [sector]
+    result["coverage"] = COV.build(question, result, el, plan=plan, requested_sectors=asked, notes=result.pop("coverage_notes", None))
+    result["router_critic"] = COV.review(result["coverage"], result.get("router_critic"), el)
+    return result
+
+
+def _is_discussion(question: str) -> bool:
+    from .resilience_discussion import is_discussion_request
+    return is_discussion_request(question)
+
+
+def _run_plan(plan: dict, question: str, sector: str | None, quarter: str, on_progress, home_country: str | None) -> dict:
+    """Run the planned workflows one after the other. One that fails is reported and never stops the others, and a
+    single-sector workflow never decides a sector silently: it runs on the first sector the user named, else on the
+    reference sector, which the answer states (or not at all, when the question excludes it)."""
+    from .cancel import JobCancelled
+    from .obs import fields, get_logger
+    from .sector_request import clarification_text, expand_all, parse_constraints
+    from .text_qa import question_language
+    el = question_language(question) == "el"
+    cons = parse_constraints(question)
+    # the request's `sector` field names a sector, unless the question itself asks for every one
+    named = cons["requested_sectors"] or ([sector] if sector and not cons["all_sectors"] else [])
+    if cons["unsupported"]:
+        return {"question": question, "skill_id": "clarify", "skill_title": "Clarification needed",
+                "rationale": "A sector code in the question is not supported.", "needs_clarification": True,
+                "slot": "sector_codes", "intended_skill": plan["run"][0],
+                "clarification": clarification_text({"unsupported": cons["unsupported"], "sectors": named}, el),
+                "router_critic": None, "rerouted_from": None}
+    many = named or expand_all(cons["excluded_sectors"])
+    assumed: list[str] = []
+    notes: list[dict] = []
+    jobs_ = []
+    for wf in plan["run"]:
+        if wf != "showcase":
+            jobs_.append((wf, len(many), {"sector": None, "multi_sector": {"sectors": many, "scope": "sections"}}))
+            continue
+        one = named[0] if named else REFERENCE_SECTOR
+        if not named and one in cons["excluded_sectors"]:
+            notes.append(_plan_note(wf, el, "skipped",
+                                    f"τρέχει για έναν κλάδο και δεν ορίστηκε ποιος· ο κλάδος αναφοράς {one} εξαιρέθηκε και δεν επιλέχθηκε άλλος",
+                                    f"it runs on one sector and none was named; the reference sector {one} is excluded and no other was chosen"))
+            continue
+        if not named:
+            assumed.append(one)
+        rest = [s for s in many if s != one]
+        if rest:
+            notes.append(_plan_note("showcase", el, "skipped",
+                                    f"τρέχει για έναν κλάδο κάθε φορά· δεν έτρεξε για τους υπόλοιπους {len(rest)} κλάδους",
+                                    f"it runs on one sector at a time; it did not run for the other {len(rest)} sectors", " [υπόλοιποι κλάδοι]" if el else " [other sectors]"))
+        jobs_.append((wf, 18, {"sector": one, "sector_locked": True}))
+    total, done, parts = sum(n for _, n, _ in jobs_), 0, []
+    for wf, n, kw in jobs_:
+        def progress(i, t, name, _base=done, _n=n, _wf=wf):
+            if on_progress:
+                on_progress(min(_base + max(i, 0), total), total, f"{_wf}: {name}")
+        try:
+            part = _answer_one(question, quarter=quarter, on_progress=progress, home_country=home_country, skill_id=wf, **kw)
+        except JobCancelled:
+            raise
+        except Exception as e:  # noqa: BLE001
+            get_logger("plan").exception("planned workflow failed", extra=fields(workflow=wf, error_type=type(e).__name__))
+            part = {"question": question, "skill_id": wf, "skill_title": SKILL_BY_ID[wf].title, "state": {},
+                    "component_error": f"{type(e).__name__}"}
+        parts.append(part)
+        done += n
+    used: list[str] = []
+    for p in parts:
+        used += [s for s in p.get("sectors_used") or [] if s not in used]
+    titles = ", ".join(SKILL_BY_ID[w].title for w, _, _ in jobs_)
+    return {"question": question, "skill_id": "multi_workflow", "skill_title": "Several workflows",
+            "rationale": f"The question asks for several workflows -> plan: {titles}.", "router_source": "rule", "plan": plan,
+            "router_critic": {"verdict": "not_evaluated", "reasoning": "deterministic plan: no model call"}, "rerouted_from": None,
+            "agents_run": [], "state": {}, "components": parts, "sectors_used": used, "assumed_sectors": assumed, "coverage_notes": notes}
+
+
+# The panel's documented default sector. It may stand in for a missing choice only in a plan, only for a workflow that
+# cannot run without one, and only while the answer says so.
+REFERENCE_SECTOR = "M"
+
+
+def _plan_note(workflow: str, el: bool, kind: str, reason_el: str, reason_en: str, suffix: str = "") -> dict:
+    from .coverage import label
+    return {"workflow": workflow + suffix, "label": label(workflow, el) + suffix, "reason": reason_el if el else reason_en, "kind": kind}
+
+
+def _answer_one(question: str, sector: str | None = None, quarter: str = current_quarter(),
+                on_progress=None, home_country: str | None = None,
+                skill_id: str | None = None, sector_locked: bool = False,
+                no_home: bool = False, product_text: str | None = None,
+                multi_sector: dict | None = None, context: dict | None = None) -> dict:
     """Full router pass: choose skill, run it, return result + transparency.
 
     `sector=None` means the caller didn't pick one: the sector must then come
@@ -874,8 +1014,10 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
     # only switch if the retry *isn't itself* flagged "questionable" too, so
     # a genuinely ambiguous question can't flip-flop between two rejected
     # skills — this makes at most one extra LLM round-trip, never a loop.
+    # A decision made by an explicit rule ("locked": the question names the workflow's own subject) is never
+    # swapped for another workflow on a model's opinion: that would be a silent substitution.
     rerouted_from = None
-    if not forced and router_critic.get("verdict") == "questionable":
+    if not forced and not decision.get("locked") and router_critic.get("verdict") == "questionable":
         retry_decision = route(question, exclude=frozenset({decision["skill_id"]}))
         if retry_decision["skill_id"] != decision["skill_id"]:
             retry_skill = SKILL_BY_ID[retry_decision["skill_id"]]
@@ -887,38 +1029,58 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
                                  "reasoning": router_critic.get("reasoning")}
                 decision, skill, router_critic = retry_decision, retry_skill, retry_critic
     from .resilience_all import wants_all_sectors
-    if skill.id == "resilience" and wants_all_sectors(question):
-        # the single-sector workflow must never answer an all-sectors request
+    from .sector_request import expand_all, parse_constraints
+    cons = parse_constraints(question)
+    if sector is not None and not sector_locked and sector in cons["excluded_sectors"]:
+        sector = None                             # the question rules out the sector the request field carries
+    if skill.id == "user_game":
+        from .user_game import solve_question
+        return {"question": question, "skill_id": skill.id, "skill_title": skill.title, "rationale": decision["rationale"],
+                "router_source": decision["source"], "router_critic": {"verdict": "not_evaluated", "reasoning": "rule: payoff table present"},
+                "rerouted_from": None, "agents_run": [], "state": {}, "sectors_used": [],
+                "user_game": solve_question(question) or {"status": "unreadable", "error": "no payoff table found"}}
+    if skill.id == "resilience" and not sector_locked and (
+            wants_all_sectors(question) or (cons["forbid_single_sector"] and not cons["requested_sectors"])):
+        # the single-sector workflow must never answer an all-sectors request, nor one that rules out a single sector
         skill = SKILL_BY_ID["resilience_all"]
         decision = {**decision, "skill_id": skill.id,
                     "rationale": "All-sectors resilience request -> all-sectors workflow."}
     named_request = None
     if skill.id in ("resilience", "resilience_all") and not sector_locked and forced != "resilience_all":
         from .sector_request import clarification_text, multi_sector_request
+        from .text_qa import question_language
         named_request = multi_sector_request(question)
         if named_request and named_request["unsupported"]:
             # an unsupported / ambiguous code: ask, never run a different sector in its place
             return {"question": question, "skill_id": "clarify", "skill_title": "Clarification needed",
                     "rationale": "A sector code in the question is not supported.",
                     "needs_clarification": True, "slot": "sector_codes", "intended_skill": "resilience_all",
-                    "clarification": clarification_text(named_request),
+                    "clarification": clarification_text(named_request, question_language(question) == "el"),
                     "router_critic": router_critic, "rerouted_from": rerouted_from}
         if named_request:
             skill = SKILL_BY_ID["resilience_all"]
             decision = {**decision, "skill_id": skill.id,
                         "rationale": "Resilience question naming several sectors -> multi-sector workflow "
                                      "over exactly the sectors named."}
-    if (sector is None and not extract_sectors(question)
-            and skill.id not in _SECTOR_AGNOSTIC_SKILLS
-            and not _asks_which_sector(question)):
+    if sector is None and not extract_sectors(question) and skill.id not in _SECTOR_AGNOSTIC_SKILLS:
+        if cons["unsupported"] and not sector_locked:       # a code that is not supported is named, never replaced
+            from .sector_request import clarification_text as _codes_text
+            return {"question": question, "skill_id": "clarify", "skill_title": "Clarification needed",
+                    "rationale": "A sector code in the question is not supported.",
+                    "needs_clarification": True, "slot": "sector_codes", "intended_skill": skill.id,
+                    "clarification": _codes_text({"unsupported": cons["unsupported"], "sectors": []}),
+                    "router_critic": router_critic, "rerouted_from": rerouted_from}
+        # No sector is chosen on the user's behalf, not even for "which sector should I ...?": the workflow
+        # analyses one sector and does not rank them, so the answer says that and asks.
         return {"question": question, "skill_id": "clarify",
                 "skill_title": "Clarification needed",
                 "rationale": "No sector named in the question.",
                 "needs_clarification": True, "slot": "sector", "intended_skill": skill.id,
-                "clarification": _clarification_text(question),
+                "clarification": (_which_sector_text(question) if _asks_which_sector(question) else _clarification_text(question)),
                 "router_critic": router_critic, "rerouted_from": rerouted_from}
+    context_only = sector is None           # a sector-agnostic workflow: "M" below only fills the state it carries along
     if sector is None:
-        sector = "M"  # sector-agnostic / "which sector?" questions: panel default
+        sector = REFERENCE_SECTOR
     extra = {}
     # Home-base awareness (core/home_base.py): a user who already runs a business
     # is not choosing among greenfield sites. "Where should I take my business?"
@@ -951,7 +1113,7 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
     # (including the plain "else: run_skill(...)" skills that didn't).
     secs_named = extract_sectors(question)
     if secs_named and not sector_locked:
-        sector = secs_named[0]
+        sector, context_only = secs_named[0], False
     # the product-level RCA class comes from the question, or — when the product was only named in the user's
     # answer to a clarifying question ("feta") — from that answer, so the RCA does not depend on the wording
     rca_hint = extract_rca_hint(question) or (extract_rca_hint(product_text) if product_text else None)
@@ -971,6 +1133,8 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
         from ..core.resilience_all import run_all_sectors
         opts = multi_sector or {}
         wanted = opts.get("sectors") or (named_request["sectors"] if named_request else None)
+        if wanted is None and multi_sector is None and cons["excluded_sectors"]:
+            wanted = expand_all(cons["excluded_sectors"])
         ra = run_all_sectors(wanted, scope=opts.get("scope", "sections"), on_progress=on_progress)
         extra["resilience_all"] = ra
         extra["sectors_used"] = list(ra["requested_sectors"])
@@ -986,7 +1150,10 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
                     "needs_clarification": True, "slot": "sector_codes", "intended_skill": "capital_labour",
                     "clarification": CL.clarification_text(req_),
                     "router_critic": router_critic, "rerouted_from": rerouted_from}
-        cl = CL.run_capital_labour(opts.get("sectors") or req_["sectors"] or None,
+        chosen = opts.get("sectors") or req_["sectors"] or None
+        if chosen is None and multi_sector is None and cons["excluded_sectors"]:
+            chosen = expand_all(cons["excluded_sectors"])
+        cl = CL.run_capital_labour(chosen,
                                    scope=opts.get("scope", "sections"), on_progress=on_progress)
         cl["request"] = {"intents": req_["intents"], "asks_unsupported_proxy": req_["asks_unsupported_proxy"]}
         extra["capital_labour"] = cl
@@ -1304,6 +1471,16 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
         state = run_skill(skill.id, sector, quarter, state=init_state)
     else:
         state = run_skill(skill.id, sector, quarter)
+    # What was analysed is recorded from the run itself, for every workflow: the answer's sector labels, the API's
+    # `sector` field and the coverage contract all read this, never the question's words again.
+    if skill.id in _NO_SECTOR_RESULT or (context_only and "sectors_used" not in extra):
+        extra["sectors_used"] = []
+    else:
+        extra.setdefault("sectors_used", [sector])
+    if not cons["requested_sectors"] and not sector_locked:
+        words = secs_named
+        extra["requested_sector_words"] = (words if len(words) > 1 and _COMPARES.search(question) else
+                                           [w for w in extra["sectors_used"] if w in words][:1])
     return {
         "question": question,
         "skill_id": skill.id,

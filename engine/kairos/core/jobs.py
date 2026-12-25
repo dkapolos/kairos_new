@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 from . import jobs_durable
-from .obs import fields, get_logger
+from .obs import fields, get_logger, reset_job_id, set_job_id
 
 _log = get_logger("jobs")
 
@@ -92,6 +92,7 @@ def submit(job_id: str, fn: Callable[[], dict] | None = None) -> None:
             if job is not None:
                 job["status"] = "running"
         started = time.monotonic()
+        token = set_job_id(job_id)
         try:
             result = fn()
             with _lock:
@@ -113,6 +114,8 @@ def submit(job_id: str, fn: Callable[[], dict] | None = None) -> None:
                 if job is not None:
                     job["status"] = "error"
                     job["error"] = str(e)[:500]
+        finally:
+            reset_job_id(token)
     _executor.submit(_run)
 
 

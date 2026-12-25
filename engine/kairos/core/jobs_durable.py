@@ -39,7 +39,7 @@ from typing import Any, Callable
 
 from . import persist, trust
 from .cancel import JobCancelled
-from .obs import fields, get_logger
+from .obs import fields, get_logger, reset_job_id, set_job_id
 
 _log = get_logger("jobs.durable")
 
@@ -502,7 +502,11 @@ def _execute(job_id, rec, gen, owner, handler):
     hb.start()
     started = time.monotonic()
     try:
-        result = handler(rec["payload"], on_progress)
+        token = set_job_id(job_id)
+        try:
+            result = handler(rec["payload"], on_progress)
+        finally:
+            reset_job_id(token)
         stop.set()
         _update(lambda r: r.update(status="done", result=result, error=None,
                                    lease_owner=None, lease_until=0))

@@ -11,12 +11,52 @@ def summarize(result: dict) -> dict:
     """Wraps _summarize so a "the live toggle had no effect here" note (set by
     router.py for skills with no offline fallback at all) always gets
     surfaced, regardless of which of _summarize's many early `return out`
-    branches actually produced the answer."""
+    branches actually produced the answer.
+
+    For a Greek question the text is WRITTEN in Greek from the same structured result wherever a template
+    exists (core/greek_text.py); `language` then says so and the API never sends it to a translator."""
     out = _summarize(result)
+    el = _greek_text(result)
+    if el:
+        out["text"], out["language"] = el, "el"
     note = result.get("live_note")
     if note and out.get("text"):
-        out["text"] = f"{out['text']}\n\n_Note: {note}_"
+        out["text"] = out["text"] + ("\n\nΑυτή η ανάλυση χρειάζεται ζωντανά δεδομένα και τα αντλεί πάντα· ο διακόπτης «Live data» δεν την επηρεάζει."
+                                     if out.get("language") == "el" else f"\n\n_Note: {note}_")
     return out
+
+
+def _greek_text(result: dict) -> str | None:
+    """The Greek deterministic text of an answer, or None (not a Greek question, or no template for this result)."""
+    from . import greek_text as G
+    from .router import extract_countries
+    from .text_qa import question_language
+    q, sid = result.get("question") or "", result.get("skill_id")
+    if question_language(q) != "el":
+        return None
+    s, countries = result.get("state") or {}, extract_countries(q)
+    try:
+        if sid == "resilience_all" and result.get(sid, {}).get("sectors"):
+            return G.resilience_all(result[sid])
+        if sid == "capital_labour" and result.get(sid, {}).get("sectors"):
+            return G.capital_labour(result[sid], bool((result[sid].get("request") or {}).get("asks_unsupported_proxy")))
+        if sid == "showcase":
+            return G.showcase(result["showcase"])
+        if sid == "supply_chain_risk":
+            return G.supply_chain(s, result, countries)
+        if sid == "forecast_growth":
+            return G.forecast_growth(s, result, countries)
+        if sid == "crisis_nowcast":
+            return G.crisis_nowcast(s, result, countries)
+        if sid == "competition":
+            return G.competition(s, result)
+        if sid == "variable_analysis":
+            return G.variable_analysis(result["var_analysis"])
+        if sid == "resilience":
+            return G.resilience(result["resilience"])
+    except (KeyError, IndexError, TypeError):    # an unusual result shape: the English text stands
+        return None
+    return None
 
 
 def _summarize(result: dict) -> dict:
@@ -33,6 +73,17 @@ def _summarize(result: dict) -> dict:
                 row[label] = mapping.get(c)
             rows.append(row)
         return pd.DataFrame(rows)
+
+    if sid == "user_game":
+        from . import user_game as UG
+        from .text_qa import question_language
+        sol = result.get("user_game") or {}
+        out["text"] = UG.text(sol, question_language(result.get("question") or "") == "el")
+        out["language"] = question_language(result.get("question") or "")
+        if sol.get("status") == "solved":
+            out["table"] = pd.DataFrame(UG.table(sol))
+        out["user_game"] = UG.to_json(sol)
+        return out
 
     if sid == "source_diagnostic":
         r = result.get("source_diag", {})
@@ -66,14 +117,16 @@ def _summarize(result: dict) -> dict:
         sh = result.get("showcase", {})
         sm = sh.get("summary", {})
         findings = sh.get("key_findings", [])
-        head = (f"Full framework run on sector {sh.get('sector')} — "
-                f"{sm.get('blocks_ok')}/{sm.get('blocks_run')} capabilities executed. "
+        from .coverage import _block_problem
+        problems = {k: _block_problem(v) for k, v in sh.get("blocks", {}).items()}
+        head = (f"Framework showcase on sector {sh.get('sector')} — "
+                f"{sum(p is None for p in problems.values())}/{sm.get('blocks_run')} steps returned a result. "
+                f"Finishing without an error is not a scientific validation, and some inputs are simulated or synthetic. "
                 f"Key findings:")
         out["text"] = head + "\n\n" + "\n".join(f"• {x}" for x in findings)
         if sh.get("verdict"):
             out["verdict"] = sh["verdict"]
-        rows = [{"capability": k, "status": "ok" if v.get("ok") else "skipped"}
-                for k, v in sh.get("blocks", {}).items()]
+        rows = [{"capability": k, "status": "completed" if p is None else "no result"} for k, p in problems.items()]
         out["table"] = pd.DataFrame(rows)
         return out
 
@@ -545,7 +598,9 @@ def _summarize(result: dict) -> dict:
         top = df.iloc[0]
         out["text"] = (f"Highest supply-chain risk: **{top['country']}** "
                        f"(risk {top['risk']}/100, HHI {top['hhi']}). "
-                       f"Bottleneck cells: {', '.join(sc['bottlenecks']) or 'none'}.")
+                       f"Bottleneck cells: {', '.join(sc['bottlenecks']) or 'none'}. "
+                       f"Supplier shares (and so the HHI) are simulated per VoC type, not import or supplier records; "
+                       f"the score does not measure cost, output or value added.")
         events = sc.get("recent_events") or []
         if events:
             out["text"] += (f" Recent supply-chain-tagged headline (unverified news, "
@@ -1109,6 +1164,8 @@ def validate_narrative(question: str, text: str, summary: dict) -> list[str]:
     out = (QA.check_scripts(text, lang) + QA.check_sentences(text)
            + QA.check_prompt_leak(text) + check_nace_facts(text)
            + (check_glossary(text) if lang == "el" else []))
+    from .narrative_guards import check_claims, check_sector_labels
+    out += check_claims(text, summary.get("text", "")) + check_sector_labels(text, summary.get("analyzed_sectors"))
     cs = summary.get("cross_sector_qa")
     if cs:
         from .resilience_all import check_consistency
@@ -1160,11 +1217,12 @@ def translate_deterministic_text(question: str, text: str) -> str:
     if not text:
         return text
     from .llm import get_llm
-    from .text_qa import check_scripts, repair_scripts, question_language
+    from .text_qa import check_scripts, protect, question_language, repair_scripts, restore, strip_fences, text_language
     llm = get_llm()
-    if not llm.available:
-        return text
     lang = question_language(question)
+    if not llm.available or text_language(text) == lang:         # nothing to translate (written in the right language)
+        return text
+    masked, kept = protect(text)                 # numbers, codes and symbols never reach the model
 
     def once(extra: str = "") -> str:
         out = llm.chat(
@@ -1174,19 +1232,30 @@ def translate_deterministic_text(question: str, text: str) -> str:
                    "NEVER change any number, symbol, bullet character, or the "
                    "overall structure/line breaks. Do not add commentary or "
                    "explanation of any kind — output ONLY the (possibly translated) "
-                   "text, nothing else. Use only the alphabet of the target language.",
+                   "text, nothing else. Use only the alphabet of the target language. "
+                   "Markers such as ⟦3⟧ stand for numbers and codes: copy each one exactly once, "
+                   "unchanged. Do not add code fences. In Greek, 'cross-sector' is 'διακλαδικός'.",
             user=f"User's question (for language only): {question}\n\n"
-                 f"Text to translate:\n{text}{extra}",
+                 f"Text to translate:\n{masked}{extra}",
             temperature=0.0, agent="skill_translate", think=False)
         from .greek_glossary import apply_glossary
-        cleaned = repair_scripts((out or "").strip(), lang)[0]
+        cleaned = repair_scripts(strip_fences((out or "").strip()), lang)[0]
         return apply_glossary(cleaned) if lang == "el" else cleaned
+
+    def problems(out: str) -> list[str]:
+        from .greek_glossary import check_glossary
+        from .narrative_guards import check_claims
+        bad = check_scripts(out, lang) + (check_glossary(out) if lang == "el" else [])
+        if restore(out, kept) is None:
+            bad.append("a ⟦number⟧ marker is missing, repeated or changed")
+        # a translation may not claim more than its source
+        return bad + ([] if check_claims(text) else check_claims(out))
     try:
         out = once()
-        bad = check_scripts(out, lang) if out else []
+        bad = problems(out) if out else []
         if bad:                                   # one retry with the violations, then fall back to the source text
-            out = once("\n\nYour previous translation had script errors, fix them: " + "; ".join(bad[:4]))
-            bad = check_scripts(out, lang) if out else bad
-        return out if out and not bad else text
+            out = once("\n\nYour previous translation had errors, fix them: " + "; ".join(bad[:4]))
+            bad = problems(out) if out else bad
+        return restore(out, kept) if out and not bad else text
     except Exception:  # noqa: BLE001
         return text

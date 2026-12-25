@@ -567,7 +567,12 @@ _CAPITAL_LABOUR = re.compile(
     r"|(?:capital|invest\w*)\b[^.?!]{0,70}\b(?:work\s*force|employment|labou?r|jobs|workers|hours)\b"
     r"|\b(?:work\s*force|employment|labou?r|jobs)\b[^.?!]{0,70}\b(?:capital|investment)\b"
     r"|\bamenable to automation\b|\bautomat\w+\b[^.?!]{0,50}\bsectors?\b|\bsectors?\b[^.?!]{0,60}\bautomat\w+\b"
-    r"|\bsubstitut\w+\b[^.?!]{0,40}\b(?:capital|labou?r)\b|\b(?:capital|labou?r)\b[^.?!]{0,40}\bsubstitut\w+", re.I)
+    r"|\bsubstitut\w+\b[^.?!]{0,40}\b(?:capital|labou?r)\b|\b(?:capital|labou?r)\b[^.?!]{0,40}\bsubstitut\w+"
+    # Greek: "κοινές κινήσεις επενδύσεων, απασχόλησης και ωρών εργασίας", "ανάλυση κεφαλαίου και εργασίας"
+    r"|κεφαλαί\w*\s*(?:-|–|και)\s*(?:της\s+)?εργασί\w+|εργασί\w+\s*(?:-|–|και)\s*(?:του\s+)?κεφαλαί\w*"
+    r"|(?:κεφάλαι\w*|κεφαλαί\w*|επενδύσ\w*|επένδυσ\w*)[^.;?!\n]{0,70}(?:απασχόλησ\w*|εργατικ\w+\s+δυναμικ\w+|ωρών\s+εργασίας|ώρες\s+εργασίας)"
+    r"|(?:απασχόλησ\w*|ωρών\s+εργασίας|ώρες\s+εργασίας)[^.;?!\n]{0,70}(?:κεφάλαι\w*|κεφαλαί\w*|επενδύσ\w*|επένδυσ\w*)"
+    r"|υποκατάστασ\w*[^.;?!\n]{0,40}(?:εργασί\w+|κεφαλαί\w+)|αυτοματοποίησ\w*[^.;?!\n]{0,60}(?:κλάδ\w+|τομ[έε]\w+)", re.I)
 _UNSUPPORTED_ASK = re.compile(r"\brobot\w*|\btask[- ](?:content|based)|\bAI exposure|\bmachine learning|\bgenerative", re.I)
 
 
@@ -698,14 +703,15 @@ _CLAIMS = re.compile(
     r"(?:highly|most|more)\s+(?:amenable|susceptible|exposed|prone)\s+to\s+automation|"
     r"substitution\s+elasticity\s+(?:of|is|was|equals)\s+-?\d)", re.I)
 _NEG = re.compile(r"\b(?:not|never|no|cannot|isn't|doesn't|does not|do not|neither|nor|without)\b", re.I)
-_SEC = re.compile(r"\b[Ss]ector\s+([A-Z][0-9A-Z]*(?:-[0-9A-Z]+)?)\b")
-_GVAL = re.compile(r"(capital|employment|hours|real value added)\s+([+-]\d+\.\d\d)%")
+_SEC = re.compile(r"\b(?:[Ss]ector|[Κκ]λάδο(?:ς|υ|ι|υς)?)\s+([A-Z][0-9A-Z]*(?:-[0-9A-Z]+)?)\b")
+_GVAL = re.compile(r"(capital|employment|hours|real value added|κεφάλαιο|απασχόληση|ώρες|πραγματική προστιθέμενη αξία)\s+([+-]\d+[.,]\d\d)%")
 
 
 def check_consistency(text: str, res: dict[str, Any]) -> list[str]:
     out: list[str] = []
     by = {s["sector"]: s for s in res.get("sectors", [])}
-    keymap = {"capital": "capital", "employment": "employment", "hours": "hours", "real value added": "value_added"}
+    keymap = {"capital": "capital", "employment": "employment", "hours": "hours", "real value added": "value_added",
+              "κεφάλαιο": "capital", "απασχόληση": "employment", "ώρες": "hours", "πραγματική προστιθέμενη αξία": "value_added"}
     exp = {c for c, s in by.items() if s["status"] == "completed" and s["evidence_class"] != "observed"}
     for sent in _SENT.split(text or ""):
         s = sent.strip()
@@ -721,7 +727,7 @@ def check_consistency(text: str, res: dict[str, Any]) -> list[str]:
                 continue
             r = by[before[-1]]
             exp_v = (r.get("growth_per_year") or {}).get(keymap[m.group(1)]) if r["status"] == "completed" else None
-            if exp_v is None or abs(float(m.group(2)) - exp_v * 100) > 0.0051:
+            if exp_v is None or abs(float(m.group(2).replace(",", ".")) - exp_v * 100) > 0.0051:
                 out.append(f"wrong {m.group(1)} growth for sector {before[-1]}: text says {m.group(2)}%, structured result is "
                            f"{None if exp_v is None else round(exp_v * 100, 2)}%")
         mm = _CLAIMS.search(s)
@@ -733,10 +739,11 @@ def check_consistency(text: str, res: dict[str, Any]) -> list[str]:
         if named_exp and re.search(r"\b(?:rank\w*|highest|lowest|fastest|slowest)\b", s, re.I) and not re.search(r"exploratory|excluded|synthetic", s, re.I):
             out.append(f"uses exploratory sector {named_exp[0]} in a ranking: “{s[:100]}”")
     for sent in _SENT.split(text or ""):
-        if re.search(r"\bICT\b", sent) and re.search(r"[+-]?\d+\.\d+%", sent) and not re.search(r"approximate|approximately|about", sent, re.I):
+        if re.search(r"\bICT\b", sent) and re.search(r"[+-]?\d+[.,]\d+%", sent) and not re.search(r"approximate|approximately|about|προσεγγιστικ|κατά προσέγγιση|περίπου", sent, re.I):
             out.append(f"gives an ICT-capital figure without labelling it approximate: “{sent.strip()[:100]}”")
-    if res.get("substitution", {}).get("status") == NOT_ESTIMABLE and text and NOT_ESTIMABLE not in text:
+    from .greek_text import NOT_ESTIMABLE_EL
+    if res.get("substitution", {}).get("status") == NOT_ESTIMABLE and text and NOT_ESTIMABLE not in text and NOT_ESTIMABLE_EL not in text:
         out.append("does not state that substitution is not estimable")
-    if exp and text and not re.search(r"exploratory", text, re.I):
+    if exp and text and not re.search(r"exploratory|διερευνητικ", text, re.I):
         out.append("does not disclose exploratory (synthetic-filled) sectors")
     return out[:12]

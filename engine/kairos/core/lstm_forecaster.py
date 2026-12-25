@@ -24,6 +24,7 @@ import json
 import os
 import time
 import warnings
+from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 
@@ -132,6 +133,13 @@ def _fetch_all_fdi(countries: list[str], sector: str | None) -> dict[str, pd.Ser
     losing the LSTM forecaster altogether."""
     if not sector or not _fdi_enabled():
         return {}
+    # one set of series per request, failures included: otherwise a country whose fetch was refused in one step
+    # and served in the next would enter two parts of the same answer differently (core/provenance.py)
+    from .provenance import shared
+    return shared(("fdi", tuple(countries), sector), lambda: _fetch_all_fdi_now(countries, sector))
+
+
+def _fetch_all_fdi_now(countries: list[str], sector: str) -> dict[str, pd.Series]:
     try:
         from .fdi import fetch_fdi_flow_series
     except Exception:  # noqa: BLE001
@@ -185,6 +193,20 @@ def _last_windows(panel_ts: pd.DataFrame, lookback: int, horizon: int,
     return out
 
 
+def _seed(sector: str, config_hash: str) -> int:
+    """Initial weights are a function of what is being trained, not of the state the process happens to be in.
+    Without it every fresh instance trained a different model on identical data, and the forecasts of all
+    countries moved together by up to a couple of percentage points with nothing to explain it."""
+    return int(hashlib.sha256(f"{sector}|{config_hash}".encode()).hexdigest()[:8], 16)
+
+
+def _windows_hash(windows: dict[str, np.ndarray]) -> str:
+    h = hashlib.sha256()
+    for c in sorted(windows):
+        h.update(c.encode() + np.ascontiguousarray(windows[c], dtype=np.float64).round(10).tobytes())
+    return h.hexdigest()[:16]
+
+
 def _build_model(in_dim: int, hidden: int, horizon: int, device):
     import torch.nn as nn
 
@@ -234,7 +256,11 @@ def train_lstm_forecaster(sector: str, lookback: int = 6, horizon: int = 3,
         Yva = torch.tensor(np.array(val_y), dtype=torch.float32, device=device)
     in_dim = Xtr.shape[2]
 
-    model = _build_model(in_dim, hidden, horizon, device)
+    cfg_hash = _config_hash(lookback, horizon, hidden)
+    seed = _seed(sector, cfg_hash)
+    with torch.random.fork_rng(devices=[]):         # the caller's random state is left exactly as it was
+        torch.manual_seed(seed)
+        model = _build_model(in_dim, hidden, horizon, device)
     opt = torch.optim.Adam(model.parameters(), lr=lr)
     loss_fn = torch.nn.MSELoss()
 
@@ -280,7 +306,7 @@ def train_lstm_forecaster(sector: str, lookback: int = 6, horizon: int = 3,
         val_mae = float(np.mean(np.abs(resid)))
 
     meta = {
-        "sector": sector, "config_hash": _config_hash(lookback, horizon, hidden),
+        "sector": sector, "config_hash": cfg_hash, "seed": seed,
         "lookback": lookback, "horizon": horizon, "hidden": hidden, "in_dim": in_dim,
         "epochs_trained": epoch + 1, "val_rmse": val_rmse, "val_mae": val_mae,
         "val_residual_std": val_resid_std, "n_train_windows": len(train_X),
@@ -383,8 +409,14 @@ def forecast_panel_lstm(panel_ts: pd.DataFrame, nowcast: dict | None = None,
         "model": "LSTM", "device": str(device), "sector": sector, "cached": cached_run,
         "val_rmse": meta.get("val_rmse"), "val_mae": meta.get("val_mae"),
         "epochs_trained": meta.get("epochs_trained"), "n_train_windows": meta.get("n_train_windows"),
-        "lookback": meta.get("lookback"), "horizon": meta.get("horizon"),
+        "lookback": meta.get("lookback"), "horizon": meta.get("horizon"), "hidden": meta.get("hidden"),
         "fdi_countries_covered": meta.get("fdi_countries_covered", []),
+        # what this inference really used, for the provenance record (core/provenance.py)
+        "config_hash": meta.get("config_hash"), "seed": meta.get("seed"),
+        "trained_at_iso": (datetime.fromtimestamp(meta["trained_at"], timezone.utc).isoformat(timespec="seconds")
+                           if meta.get("trained_at") else None),
+        "windows_sha256": _windows_hash(last_windows),
+        "fdi_countries_used": sorted(c for c, w in last_windows.items() if w[:, FEATURES.index("fdi_available")].any()),
     }
     return out
 

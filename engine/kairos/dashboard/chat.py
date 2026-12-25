@@ -12,7 +12,9 @@ import streamlit as st
 
 from kairos.core.config import CFG
 from kairos.core.router import answer, SKILLS
+from kairos.core import coverage as COV
 from kairos.core.answer import summarize, explain, translate_deterministic_text
+from kairos.core.text_qa import question_language
 from kairos.core.llm import get_llm
 from kairos.core.state import current_quarter
 
@@ -96,6 +98,33 @@ with st.sidebar:
         for s in SKILLS:
             st.markdown(f"**{s.title}** — {s.description}")
 
+# ---- answer text ----
+def _one(q, res):
+    """(summary, narrative) of one workflow."""
+    summ = summarize(res)
+    # These skills' text is a deterministic f-string that never passes through explain() (already
+    # self-describing). See translate_deterministic_text()'s docstring for the few without a Greek template.
+    no_explain_skills = ("showcase", "data_sources", "source_diagnostic", "rl_evaluation", "news", "leading_diagnostic",
+                         "user_game", "resilience_all", "capital_labour", "resilience_discussion")
+    if res.get("skill_id") in no_explain_skills:
+        return {**summ, "text": translate_deterministic_text(q, summ["text"])}, ""
+    return summ, explain(q, res, summ)
+
+
+def _reply(q, res):
+    """The answer with its coverage statement: what ran, what was not applied, what did not run and why."""
+    if res.get("needs_clarification"):
+        return {"text": res["clarification"], "table": None, "chart": None}, ""
+    el, cov = question_language(q) == "el", res.get("coverage")
+    parts = [p for p in res.get("components") or [res] if not p.get("component_error")]
+    done = [_one(q, {**p, "coverage": cov}) for p in parts]
+    text = "\n\n".join(t for summ, expl in done for t in (summ["text"], expl) if t)
+    if cov:
+        text = "\n\n".join(t for t in (COV.opening(cov, el), text, COV.closing(cov, el)) if t)
+    pick = lambda k: next((summ[k] for summ, _ in done if summ.get(k) is not None), None)  # noqa: E731
+    return {"text": text, "table": pick("table"), "chart": pick("chart")}, ""
+
+
 # ---- chat history ----
 if "msgs" not in st.session_state:
     st.session_state.msgs = []
@@ -131,34 +160,22 @@ if q:
     with st.chat_message("assistant"):
         with st.spinner("Routing & running agents…"):
             res = answer(q, sector, quarter)
-            summ = summarize(res)
-            # These skills' text is a deterministic, English-only f-string
-            # that never passes through explain() (already self-describing)
-            # — but without a translation pass it stayed English even for a
-            # non-English question, purely by accident of routing. See
-            # translate_deterministic_text()'s docstring.
-            no_explain_skills = ("showcase", "data_sources", "source_diagnostic",
-                                 "rl_evaluation", "news", "leading_diagnostic")
-            if res.get("skill_id") in no_explain_skills:
-                expl = ""
-                summ["text"] = translate_deterministic_text(q, summ["text"])
-            else:
-                expl = explain(q, res, summ)
+            summ, expl = _reply(q, res)
         st.markdown(summ["text"])
         if expl:
             st.markdown(expl)
         routing = {"skill_title": res["skill_title"], "rationale": res["rationale"],
-                   "router_source": res["router_source"], "agents_run": res["agents_run"],
+                   "router_source": res.get("router_source", "rule"), "agents_run": res.get("agents_run", []),
                    "router_critic": res.get("router_critic", {}),
                    "rerouted_from": res.get("rerouted_from")}
-        with st.expander(f"🔎 Routed to: {res['skill_title']}  ·  via {res['router_source']}"):
+        with st.expander(f"🔎 Routed to: {res['skill_title']}  ·  via {routing['router_source']}"):
             rf = routing["rerouted_from"]
             if rf:
                 st.markdown(f"**Rerouted:** the automatic review flagged "
                            f"'{rf['skill_title']}' as a mismatch ({rf['reasoning']}) "
                            f"— retried and switched to this skill instead.")
             st.markdown(f"**Why:** {res['rationale']}")
-            st.markdown("**Agents run (in order):** " + " → ".join(res["agents_run"]))
+            st.markdown("**Agents run (in order):** " + " → ".join(routing["agents_run"]))
             rc = routing["router_critic"]
             if rc:
                 st.markdown(f"**Automatic review:** {rc.get('verdict', 'not_evaluated')} "

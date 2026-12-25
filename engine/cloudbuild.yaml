@@ -1,15 +1,18 @@
 # Build the image, run the complete test suite inside it as the non-root
 # runtime user, then publish it to Artifact Registry. Nothing is deployed here.
 #   gcloud builds submit engine --config engine/cloudbuild.yaml --region europe-west1 \
-#     --substitutions _TAG=<tag>
+#     --substitutions _TAG=<tag>,_COMMIT=$(git rev-parse HEAD)
+# _COMMIT is recorded in the image and shown in every answer's provenance. Leave it out and the answers say
+# that the commit is unknown; run the build from a clean checkout of exactly that commit.
 substitutions:
   _REPO: europe-west1-docker.pkg.dev/kairos-api-aa6ab8/cloud-run-source-deploy/kairos-api
   _TAG: candidate
+  _COMMIT: ''
   _PYTEST: pytest==9.2.0
 steps:
 - id: build
   name: gcr.io/cloud-builders/docker
-  args: ['build', '-t', '${_REPO}:${_TAG}', '.']
+  args: ['build', '--build-arg', 'KAIROS_CODE_COMMIT=${_COMMIT}', '-t', '${_REPO}:${_TAG}', '.']
 - id: tests-in-built-image
   name: gcr.io/cloud-builders/docker
   args:

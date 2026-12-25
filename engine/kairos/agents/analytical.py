@@ -62,7 +62,9 @@ def agent_nowcasting(s: KairosState) -> KairosState:
     from ..core.live_context import get_live
     live = get_live()
     as_of = N._parse_quarter(s.get("quarter"))
-    nc = N.nowcast(live=live, sector=s["sector"], as_of=as_of)   # sector-specific nowcast
+    # sector-specific nowcast; one per request, so every step of an answer rests on the same live inputs
+    from ..core.provenance import shared
+    nc = shared(("nowcast", live, s["sector"], str(as_of)), lambda: N.nowcast(live=live, sector=s["sector"], as_of=as_of))
     s["nowcast_macro"] = nc
     macro_cp = nc["crisis_probability"]
 
@@ -77,6 +79,8 @@ def agent_nowcasting(s: KairosState) -> KairosState:
         "sources": nc["sources"],
         "as_of_requested": nc.get("as_of_requested"),
         "data_through": nc.get("data_through"),
+        "inputs": nc.get("inputs") or [],
+        "unavailable_sources": nc.get("unavailable_sources") or [],
         **proj,
     }
     _log(s, f"[Agent 1.5] Nowcast (sources={nc['sources']}, macro CP={macro_cp}) "
@@ -168,6 +172,20 @@ def agent_model_selection(s: KairosState) -> KairosState:
     return s
 
 
+def _forecast_provenance(s: KairosState, panel_ts, detail: dict, meta: dict) -> dict | None:
+    """Record what this forecast rested on. Bookkeeping only: a failure here must never cost the forecast."""
+    from ..core import provenance as P
+    from ..core.config import CFG
+    from ..core.live_context import get_live
+    try:
+        weights = CFG.out_dir / f"lstm_forecaster_{s['sector']}.pt" if meta.get("model") == "LSTM" else None
+        return P.register_forecast(P.forecast_record(s["sector"], s["quarter"], get_live(), panel_ts, s["nowcast"], detail, meta, weights))
+    except Exception:  # noqa: BLE001
+        from ..core.obs import fields, get_logger
+        get_logger("provenance").warning("forecast provenance not recorded", exc_info=True, extra=fields(sector=s.get("sector")))
+        return None
+
+
 # --- Agent 3: Predictive intelligence (LSTM forecaster, AR fallback) ---
 def agent_forecast(s: KairosState) -> KairosState:
     import os
@@ -186,6 +204,7 @@ def agent_forecast(s: KairosState) -> KairosState:
         meta = {"model": "AR(p)"}
     s["forecast"] = {"annual_growth": {c: v["adjusted_growth"] for c, v in fc.items()},
                      "detail": fc, "meta": meta}
+    s["forecast"]["provenance"] = _forecast_provenance(s, panel_ts, fc, meta)
     cache_note = (" · cached" if meta.get("cached") else " · freshly trained") if "cached" in meta else ""
     rmse_note = f", backtest RMSE={meta['val_rmse']}" if meta.get("val_rmse") is not None else ""
     _log(s, f"[Agent 3] Forecast ({meta.get('model')}, device={meta.get('device','-')}"

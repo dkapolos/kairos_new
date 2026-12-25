@@ -44,6 +44,9 @@ _RULES: list[tuple[re.Pattern, str]] = [
     (re.compile(_p(r"πιστωτικ\w*\s+πλεονεκτημα\w*\s+βασ\w*"), re.I), "πλεονέκτημα έδρας"),
     (re.compile(_p(r"πιστωση\w*\s+βασ\w*"), re.I), "πλεονέκτημα έδρας"),
     (re.compile(r"\bhome[- ](?:base )?credit\b", re.I), "πλεονέκτημα έδρας"),
+    # "cross-sector": the coined words a translation produced for it
+    (re.compile(r"(?<!\w)Δια(?:συλαδικ|συνκλαδικ|συγκλαδικ|τομεακ)", 0), "Διακλαδικ"),
+    (re.compile(r"(?<!\w)δια(?:συλαδικ|συνκλαδικ|συγκλαδικ|τομεακ)", 0), "διακλαδικ"),
     # a connector that reads as a calque
     (re.compile(_p(r"ως\s+τιμημα\s+αυτων\s+των\s+υπολογισμων"), re.I), "Ως επιφύλαξη"),
 ]
@@ -55,8 +58,10 @@ GARBLED_CASES = [
     "πριμ",
     "Ως τίμημα αυτών των υπολογισμών",
     "πιστωτικό πλεονέκτημα βάσης",
+    "Διασυλαδική θεσμική ανθεκτικότητα",
 ]
 _BANNED: list[tuple[str, re.Pattern]] = [
+    ("misspelt “Διακλαδική”", re.compile(r"(?<!\w)δια(?:συλαδικ|συνκλαδικ|συγκλαδικ)", re.I)),
     ("garbled RCA name", re.compile(_p(r"αποκαλυπτικ\w*\s+δεικτ\w*") + "|" + _p(r"συγκριτικ\w*\s+πλεονεξ\w*"), re.I)),
     ("“τοις εκατό” after a number (use %)", re.compile(r"\d\s*" + _p("τοις") + r"\s+" + _p("εκατ"), re.I)),
     ("“πριμ” (use premium)", re.compile(r"(?<!\w)" + _p("πριμ") + r"(?!\w)", re.I)),

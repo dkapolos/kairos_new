@@ -66,16 +66,26 @@ _AGGREGATE_CAVEAT = ("The 0-100 resilience score is normalised within each secto
                      "mean drawdown is compared across sectors.")
 
 # ----------------------------------------------------------------- registry
-_ALL_SECTORS_RE = re.compile(
-    r"\b(all|every|each|across)\s+(the\s+)?(nace\s+)?(sectors?|industries|industry sectors)\b"
-    r"|\b(multi|cross)[- ]sectors?\b|\ball[- ]sectors?\b|\bsector[- ]by[- ]sector\b"
-    r"|όλ(ους|οι|ων|α)\s+(τ(ους|ων|α|οι)\s+)?(τομε(ίς|ις|ίς|α|ων|ις)|κλάδ)|κάθε\s+(τομέα|κλάδο)"
-    r"|σε\s+όλους\s+τους\s+(τομείς|κλάδους)|όλων\s+των\s+(τομέων|κλάδων)", re.I)
+_QUALIFIER = r"(?:(?:supported|available|remaining|other|υποστηριζόμεν\w*|διαθέσιμ\w*|υπόλοιπ\w*)\s+)?"
+_EVERY_SECTOR_RE = re.compile(
+    rf"\b(all|every|each|across)\s+(the\s+)?{_QUALIFIER}(nace\s+)?(sectors?|industries|industry sectors)\b"
+    r"|\ball[- ]sectors?\b|\bsector[- ]by[- ]sector\b"
+    rf"|όλ(ους|οι|ων|α)\s+((τ(ους|ων|α|οι)|οι)\s+)?{_QUALIFIER}(τομε(ίς|ις|ίς|α|ων|ις)|κλάδ)|κάθε\s+(τομέα|κλάδο)"
+    rf"|σε\s+όλους\s+τους\s+{_QUALIFIER}(τομείς|κλάδους)|όλων\s+των\s+{_QUALIFIER}(τομέων|κλάδων)", re.I)
+_CROSS_SECTOR_RE = re.compile(r"\b(multi|cross)[- ]sectors?\b", re.I)
+_NOT_ALL_RE = re.compile(r"\b(?:μην|όχι|not|don'?t)\b(?![^.;!?\n]*\b(?:μόνο|μονάχα|only|just)\b)[^.;!?\n]{0,40}$", re.I)
+
+
+def names_every_sector(question: str) -> bool:
+    """True when the question explicitly asks about every sector ("across all sectors", "όλους τους κλάδους")
+    and not when it rules that out ("μην αναλύσεις όλους τους κλάδους")."""
+    q = question or ""
+    return any(not _NOT_ALL_RE.search(q[:m.start()]) for m in _EVERY_SECTOR_RE.finditer(q))
 
 
 def wants_all_sectors(question: str) -> bool:
-    """True when the question asks about every sector rather than one."""
-    return bool(_ALL_SECTORS_RE.search(question or ""))
+    """True when a resilience question is about every sector rather than one ("cross-sector resilience" included)."""
+    return names_every_sector(question) or bool(_CROSS_SECTOR_RE.search(question or ""))
 
 
 def supported_sectors() -> list[str]:
@@ -664,12 +674,19 @@ def synthesize(res: dict[str, Any]) -> str:
 
 # --------------------------------------------------------------- consistency
 _SENT = re.compile(r"(?<=[.!?;])\s+|\n+")
-_R2_VAL = re.compile(r"R\s*(?:²|2|-squared| squared)\s*(?:[=:≈]|of|is|was)?\s*(-?\d*\.\d+)", re.I)
-_DD_VAL = re.compile(r"mean drawdown\s*(?:of|is|was|[=:])?\s*(\d+(?:\.\d+)?)\s*%", re.I)
-_N_VAL = re.compile(r"regression n\s*=\s*(\d+)", re.I)
-_CTRY_VAL = re.compile(r"table of (\d+) countries", re.I)
-_SRC_VAL = re.compile(r"source rows (\d+) of (\d+)", re.I)
-_SEC_REF = re.compile(r"\b(?:[Ss]ector|[Ss]ection|NACE)\s+([A-Z][0-9A-Z]*(?:-[0-9A-Z]+)?)\b")
+# each pattern reads the English text and the Greek one (core/greek_text.py), decimal comma included
+_R2_VAL = re.compile(r"R\s*(?:²|2|-squared| squared)\s*(?:[=:≈]|of|is|was)?\s*(-?\d*[.,]\d+)", re.I)
+_DD_VAL = re.compile(r"(?:mean drawdown|μέση πτώση)\s*(?:of|is|was|[=:])?\s*(\d+(?:[.,]\d+)?)\s*%", re.I)
+_N_VAL = re.compile(r"(?:regression n|n παλινδρόμησης)\s*=\s*(\d+)", re.I)
+_CTRY_VAL = re.compile(r"(?:table of (\d+) countries|πίνακας (\d+) χωρών)", re.I)
+_SRC_VAL = re.compile(r"(?:source rows|παρατηρήσεις πηγής) (\d+) (?:of|από) (\d+)", re.I)
+_SEC_REF = re.compile(r"\b(?:[Ss]ector|[Ss]ection|NACE|[Κκ]λάδο(?:ς|υ|ι|υς)?|[Κκ]λάδων)\s+([A-Z][0-9A-Z]*(?:-[0-9A-Z]+)?)\b")
+
+
+def _float(tok: str) -> float:
+    return float(tok.replace(",", "."))
+
+
 _CAUSAL_R2 = re.compile(r"R\s*(?:²|2)[^\n]{0,80}\b(causes?|caused|drives?|leads? to|results? in)\b"
                         r"|\b(percent(age)?\s+(increase|rise|gain))[^\n]{0,40}R\s*(?:²|2)"
                         r"|R\s*(?:²|2)[^\n]{0,40}\b(percent(age)?\s+(increase|rise|gain))", re.I)
@@ -681,7 +698,7 @@ _COMPLETE_CLAIM = re.compile(r"\ball\s+(?:\d+\s+)?(?:requested\s+|supported\s+)?
 
 
 _CMP_WORDS = re.compile(r"\b(highest|lowest|smallest|largest|most resilient|least resilient|more resilient|"
-                        r"less resilient|ranks?|ranked|best|worst)\b", re.I)
+                        r"less resilient|ranks?|ranked|best|worst|μικρότερη|μεγαλύτερη|υψηλότερ\w+|χαμηλότερ\w+)\b", re.I)
 _NEG = re.compile(r"\b(not|never|no|cannot|isn't|doesn't|does not|do not)\b", re.I)
 
 
@@ -726,7 +743,7 @@ def check_consistency(text: str, res: dict[str, Any]) -> list[str]:
             return after[0] if after else None
 
         for m in _R2_VAL.finditer(sent):
-            val = float(m.group(1))
+            val = _float(m.group(1))
             o = owner(m.start())
             if o is None:
                 if not any(abs(val - r) < 5e-4 for r in all_r2):
@@ -741,7 +758,7 @@ def check_consistency(text: str, res: dict[str, Any]) -> list[str]:
             o = owner(m.start())
             if o and by[o]["status"] == "completed":
                 exp = by[o]["resilience_level"]["mean_drawdown"]
-                if exp is None or abs(float(m.group(1)) - exp * 100) > 0.051:
+                if exp is None or abs(_float(m.group(1)) - exp * 100) > 0.051:
                     out.append(f"wrong mean drawdown for sector {o}: text says {m.group(1)}%, "
                                f"structured result is {None if exp is None else round(exp * 100, 1)}%")
         for m in _N_VAL.finditer(sent):
@@ -751,8 +768,9 @@ def check_consistency(text: str, res: dict[str, Any]) -> list[str]:
                            f"structured result is {by[o]['explanatory_power']['n_regression']}")
         for m in _CTRY_VAL.finditer(sent):
             o = owner(m.start())
-            if o and by[o]["status"] == "completed" and int(m.group(1)) != by[o]["sample"]["n_countries"]:
-                out.append(f"wrong country count for sector {o}: text says {m.group(1)}, "
+            n = m.group(1) or m.group(2)
+            if o and by[o]["status"] == "completed" and int(n) != by[o]["sample"]["n_countries"]:
+                out.append(f"wrong country count for sector {o}: text says {n}, "
                            f"structured result is {by[o]['sample']['n_countries']}")
         for m in _SRC_VAL.finditer(sent):
             o = owner(m.start())
@@ -761,7 +779,8 @@ def check_consistency(text: str, res: dict[str, Any]) -> list[str]:
                 out.append(f"wrong source-row count for sector {o}: text says {m.group(1)} of {m.group(2)}, "
                            f"structured result is {cv['source_rows']} of {cv['panel_rows']}")
         named_exp = [c for _, c in refs if c in exp_codes]
-        if named_exp and _CMP_WORDS.search(sent) and not re.search(r"exploratory|excluded|synthetic|not (?:be )?compared", sent, re.I):
+        if named_exp and _CMP_WORDS.search(sent) and not re.search(
+                r"exploratory|excluded|synthetic|not (?:be )?compared|διερευνητικ|συνθετικ|έξω από", sent, re.I):
             out.append(f"uses exploratory sector {named_exp[0]} (synthetic-filled data) in a comparison or ranking: "
                        f"“{sent.strip()[:120]}”")
         m = _CAUSAL_R2.search(sent)
@@ -773,8 +792,8 @@ def check_consistency(text: str, res: dict[str, Any]) -> list[str]:
         if res.get("status") != "complete" and _COMPLETE_CLAIM.search(sent):
             out.append(f"claims the all-sector analysis is complete although the result is {res.get('status')}: "
                        f"“{sent.strip()[:120]}”")
-    if exp_codes and text and not (re.search(r"exploratory", text, re.I) and re.search(r"synthetic", text, re.I)):
+    if exp_codes and text and not (re.search(r"exploratory|διερευνητικ", text, re.I) and re.search(r"synthetic|συνθετικ", text, re.I)):
         out.append("does not disclose that some sectors rest on synthetic-filled data (exploratory)")
-    if res.get("status") != "complete" and text and not re.search(r"\b(partial|not analy[sz]ed|no requested sector)\b", text, re.I):
+    if res.get("status") != "complete" and text and not re.search(r"\b(partial|not analy[sz]ed|no requested sector|μερικό|δεν αναλύθηκ\w+|κανένας ζητούμενος)\b", text, re.I):
         out.append("does not state that the result is partial although sectors failed")
     return out[:12]

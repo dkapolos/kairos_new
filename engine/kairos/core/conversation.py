@@ -284,7 +284,7 @@ def converse(message: str, session: dict | None, *, quarter: str, on_progress=No
         s = prev
         s.home_country = None                 # active slots start empty: they are EXTRACTED, REUSED (disclosed) or ASKED
         s.original_question = msg
-        s.suggested_sector = product_hint(msg)
+        s.suggested_sector = _hint(msg)
         _resolve_home_for_new_question(s, msg, home_country, notes)
         if sector:
             hit = resolve_sector(sector)
@@ -292,6 +292,20 @@ def converse(message: str, session: dict | None, *, quarter: str, on_progress=No
                 s.sector, s.section = hit["sector"], hit["section"]
                 _log(s, "sector", s.sector, "extracted", "request field")
     return _run(s, quarter, on_progress, answer_fn, notes, context)
+
+
+def _hint(msg: str) -> dict | None:
+    """A product word that may name the user's sector. Not the words of a what-if ("energy prices +10%"), of the
+    user's own game, or of a sector the question rules out."""
+    from .router import sector_words
+    from .scenario import mask
+    from .user_game import has_user_game
+    if has_user_game(msg):
+        return None
+    hit = product_hint(mask(msg))
+    if hit and (hit["sector"] in sector_words(msg)["excluded"] or hit["section"] in sector_words(msg)["excluded"]):
+        return None
+    return hit
 
 
 def _resolve_home_for_new_question(s: Session, msg: str, home_arg: str | None, notes: list[str]) -> None:
@@ -318,6 +332,10 @@ def _resolve_home_for_new_question(s: Session, msg: str, home_arg: str | None, n
 def _skill_needs_sector(skill_id: str | None) -> bool:
     from .router import _SECTOR_AGNOSTIC_SKILLS
     return bool(skill_id) and skill_id not in _SECTOR_AGNOSTIC_SKILLS
+
+
+# answers that rest on several sectors, or on none
+_MANY_SECTORS = ("resilience_all", "resilience_discussion", "capital_labour", "multi_workflow", "user_game")
 
 
 def _run(s: Session, quarter: str, on_progress, answer_fn, notes: list[str],
@@ -365,11 +383,14 @@ def _run(s: Session, quarter: str, on_progress, answer_fn, notes: list[str],
         notes.append(confirm_line(s.last_fuzzy, _home_label(s.home_country, el_), el_))
         s.hint_confirm = False
     # provenance of a sector the question itself supplied (explicit letter/label, or a product word)
-    if r.get("skill_id") not in ("resilience_all", "resilience_discussion", "capital_labour") and not any(e["slot"] == "sector" for e in s.slot_log):
+    if r.get("skill_id") not in _MANY_SECTORS and not any(e["slot"] == "sector" for e in s.slot_log):
         # (an all-sectors answer has no single sector to record: never carry one into the session)
         from .router import extract_sectors
         named = extract_sectors(s.original_question or "")
-        hint = s.suggested_sector
+        ran = r.get("sectors_used")
+        if ran is not None:                       # what was analysed decides what is announced, not the question's words
+            named = [x for x in named if x in ran]
+        hint = s.suggested_sector if s.suggested_sector and named and s.suggested_sector["section"] == named[0][0] else None
         if hint and named and not s.answered_clarifications:       # a product word: confirm in ONE line, proceed
             s.sector, s.section = named[0], hint["section"]
             s.last_fuzzy = {**hint, "sector": named[0]}
