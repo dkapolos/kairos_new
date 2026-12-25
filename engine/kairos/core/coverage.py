@@ -6,6 +6,7 @@ Every answer carries ``coverage``:
     not_executed                                [{"workflow", "reason", "kind": "unsupported"|"skipped"|"failed"}]
     requested_sectors / analyzed_sectors / excluded_sectors / missing_sectors / added_sectors
     scenario_inputs / applied_scenario_inputs / unapplied_scenario_inputs
+    countries                                   [{"country", "with_result", "without_result"}] for each country the question asks about
     substitutions                               a skill that ran in place of another one, with the reason
     coverage_status                             "complete" | "partial" | "failed"
 
@@ -20,6 +21,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import country_request as CR
 from . import greek_text as G
 from . import nace
 from . import scenario as SC
@@ -66,7 +68,7 @@ LABELS = {
     "upstream_exposure": ("άμεση και upstream έκθεση από πίνακες εισροών–εκροών", "direct and upstream exposure from input–output tables"),
     "cost_transmission_channels": ("κανάλια μετάδοσης κόστους", "cost transmission channels"),
     "adaptation_options": ("αξιολόγηση επιλογών προσαρμογής", "assessment of adaptation options"),
-    "investment_flows": ("κινήσεις πραγματικών επενδύσεων (ροή)", "real investment flows"),
+    "investment_flows": ("ετήσιες πραγματικές επενδύσεις", "annual real investment"),
     "subsector_comparison": ("σύγκριση επιμέρους υποκλάδων", "comparison of single sub-sectors"),
 }
 _NOT_A_FUNCTION = ("εκτός των λειτουργιών της τρέχουσας εφαρμογής", "is not a function of the current application")
@@ -90,8 +92,8 @@ REASONS = {
                                    "there are no pass-through coefficients to cost, output or value added"),
     "adaptation_options": ("unsupported", "η ροή δεν αξιολογεί αναδιαπραγμάτευση, αποθέματα ή διαφοροποίηση· δεν προστέθηκαν γενικές συμβουλές",
                            "the workflow does not assess renegotiation, inventories or diversification; no generic advice was added"),
-    "investment_flows": ("unsupported", "η ροή μετρά το πραγματικό απόθεμα κεφαλαίου, όχι τη ροή των επενδύσεων",
-                         "the workflow measures the real capital stock, not investment flows"),
+    "investment_flows": ("unsupported", "η ανάλυση χρησιμοποιεί το πραγματικό απόθεμα κεφαλαίου, όχι τις επενδύσεις κάθε έτους",
+                         "the workflow uses the real capital stock, not the investment of each year"),
     "model_confidence_set": ("skipped", "η επίδειξη υπολογίζει μόνο τα διαστήματα bootstrap· ζήτησέ το ως χωριστή ερώτηση",
                              "the showcase computes only the bootstrap intervals; ask for it as a separate question"),
     "subsector_comparison": ("unsupported", "τα δεδομένα δίνουν μόνο την ενιαία ομάδα, όχι τους επιμέρους υποκλάδους",
@@ -245,17 +247,22 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     inputs = SC.parse(question)
     applied, unapplied = SC.split(inputs, executed, el)
 
+    countries = [] if clarify else [{**c, "name": CR.name(c["country"], el)} for c in
+                                     CR.results(question, [p for p in parts if p["skill_id"] in executed])]
+    country_gap = any(c["without_result"] for c in countries)
+
     subs = [result["rerouted_from"]] if result.get("rerouted_from") else []
     sector_free = not analyzed and all(p["skill_id"] in _sector_agnostic() for p in parts)
     sector_gap = bool(gone and not sector_free) or bool(ran_on_excluded) or bool(cons["unsupported"] and not clarify)
     only_one = cons["forbid_single_sector"] and len(analyzed) == 1 and not (len(want) == 1)
     if clarify or not executed:
         status = "failed"
-    elif missing or unapplied or sector_gap or only_one:
+    elif missing or unapplied or sector_gap or only_one or country_gap:
         status = "partial"
     else:
         status = "complete"
     return {
+        "countries": countries,
         "requested_workflows": requested, "executed_workflows": executed, "also_covered": also,
         "components": components, "not_executed": missing,
         "requested_sectors": want, "analyzed_sectors": analyzed, "excluded_sectors": cons["excluded_sectors"],
@@ -290,6 +297,10 @@ def _gaps(c: dict[str, Any], el: bool) -> list[str]:
     if c["unsupported_sectors"]:
         s = ", ".join(c["unsupported_sectors"])
         out.append(f"μη υποστηριζόμενοι κωδικοί: {s}" if el else f"unsupported sector codes: {s}")
+    for x in c.get("countries") or []:
+        if x["without_result"]:
+            s, who = ", ".join(label(w, el) for w in x["without_result"]), CR.name(x["country"], el)
+            out.append(f"χωρίς χωριστό αποτέλεσμα για τη χώρα της ερώτησης, {who}: {s}" if el else f"no separate result for the country in the question, {who}: {s}")
     if c["unapplied_scenario_inputs"]:
         s = "· ".join(SC.label(i, el) for i in c["unapplied_scenario_inputs"])
         out.append(f"δεν εφαρμόστηκαν οι παράμετροι του σεναρίου ({s})" if el else f"scenario inputs not applied ({s})")
@@ -328,6 +339,19 @@ def _sector_phrase(c: dict[str, Any], el: bool) -> str:
     return ("κλάδοι " if el else "sectors ") + ", ".join(secs)
 
 
+def country_lines(c: dict[str, Any], el: bool) -> list[str]:
+    """For each country the question asks about: which workflows have figures for it, and which have none."""
+    L = []
+    for x in c.get("countries") or []:
+        who = CR.name(x["country"], el)
+        yes, no = (", ".join(label(w, el) for w in x[k]) for k in ("with_result", "without_result"))
+        bits = ([f"Τιμές για τη χώρα δίνουν: {yes}." if el else f"Figures for it come from: {yes}."] if yes else [])
+        bits += [f"Χωρίς χωριστό αποτέλεσμα για τη χώρα: {no}." if el else f"No separate result for it: {no}."] if no else []
+        if bits:
+            L.append((f"Χώρα της ερώτησης: {who}. " if el else f"Country in the question: {who}. ") + " ".join(bits))
+    return L
+
+
 def opening(c: dict[str, Any], el: bool) -> str:
     """The first lines of a partial answer: what ran, on which sectors, and what was not applied."""
     if c["coverage_status"] != "partial":
@@ -344,6 +368,7 @@ def opening(c: dict[str, Any], el: bool) -> str:
                   f"Το σενάριο δεν εφαρμόστηκε ({s}). Καμία διαθέσιμη ροή δεν δέχεται αυτή την παράμετρο και κανένα αποτέλεσμα παρακάτω δεν δείχνει "
                   "την επίδρασή της.") if el else
                  f"The scenario was not applied ({s}). No available workflow takes such an input and no result below shows its effect.")
+    L += country_lines(c, el)
     if c["assumed_sectors"]:
         s = ", ".join(c["assumed_sectors"])
         L.append(f"Η επίδειξη πλαισίου τρέχει για έναν κλάδο κάθε φορά. Δεν όρισες ποιον, οπότε έτρεξε στον κλάδο αναφοράς {s}. Τα "

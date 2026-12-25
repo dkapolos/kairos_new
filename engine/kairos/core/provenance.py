@@ -78,7 +78,7 @@ def sha_file(path: Path) -> str | None:
 # ------------------------------------------------------------------ one request, one snapshot of the live inputs
 @contextlib.contextmanager
 def request_scope() -> Iterator[dict[str, Any]]:
-    scope: dict[str, Any] = {"shared": {}, "forecasts": []}
+    scope: dict[str, Any] = {"shared": {}, "forecasts": [], "baselines": {}}
     token = _SCOPE.set(scope)
     try:
         yield scope
@@ -110,7 +110,8 @@ def forecast_record(sector: str, quarter: str, live: bool, panel_ts: Any, nowcas
         "panel_sha256": sha_series(panel_ts[[c for c in ("country", "year", "VA_Q", "EMP", "I_GFCF", "CRISIS") if c in panel_ts.columns]]),
         "model_input_sha256": meta.get("windows_sha256"), "fdi_countries": meta.get("fdi_countries_used"),
         "crisis_index": {"value": nowcast.get("macro_crisis_prob"), "source_as_of": nowcast.get("data_through"),
-                         "sources": list(nowcast.get("sources") or []), "unavailable_sources": list(nowcast.get("unavailable_sources") or [])},
+                         "sources": list(nowcast.get("sources") or []),
+                         **{k: list(nowcast.get(k) or []) for k in ("unavailable_sources", "excluded_sources", "reused_sources")}},
         "live_inputs": inputs,
         "by_country": {c: {"growth": d["adjusted_growth"], "base": d["base_annual_growth"], "crisis_prob": float(d["crisis_prob"])}
                        for c, d in detail.items()},
@@ -128,15 +129,29 @@ def _log_path(sector: str, quarter: str, live: bool) -> Path:
 
 
 def register_forecast(rec: dict[str, Any]) -> dict[str, Any]:
-    """Compare with the previous record on this instance, then become the previous record. Failure to read or write
-    the file never touches the forecast: the comparison is then reported as unavailable."""
+    """Compare with the last record of an EARLIER request on this instance, then become the last record. Failure to read
+    or write the file never touches the forecast: the comparison is then reported as unavailable.
+
+    One request can compute the same forecast several times (the showcase does). All of them are compared with the same
+    earlier record, and a repeat of the same inputs and result keeps the first record, so that the text of the answer
+    and its structured record name the same runs."""
     path = _log_path(rec["sector"], rec["reference_quarter"], rec["live"])
-    previous = None
-    try:
-        if path.exists():
-            previous = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    scope = _SCOPE.get()
+    if scope is not None:
+        twin = next((r for r in scope["forecasts"] if all(r[k] == rec[k] for k in ("sector", "reference_quarter", "live", "inputs_sha256", "result_sha256"))), None)
+        if twin is not None:
+            return copy.deepcopy(twin)
+    if scope is not None and path in scope["baselines"]:
+        previous = scope["baselines"][path]
+    else:
         previous = None
+        try:
+            if path.exists():
+                previous = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            previous = None
+        if scope is not None:
+            scope["baselines"][path] = previous
     rec["change"] = explain_change(previous, rec)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -145,7 +160,6 @@ def register_forecast(rec: dict[str, Any]) -> dict[str, Any]:
         os.replace(tmp, path)
     except OSError:
         pass
-    scope = _SCOPE.get()
     if scope is not None:
         scope["forecasts"].append(rec)
     return rec
@@ -154,7 +168,7 @@ def register_forecast(rec: dict[str, Any]) -> dict[str, Any]:
 def explain_change(old: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
     """Which recorded inputs differ, and how much of the change in each forecast each part accounts for."""
     if not old:
-        return {"compared_with": None, "status": "no_previous_run", "changed_inputs": [], "by_country": {}}
+        return {"compared_with": None, "status": "no_previous_run", "changed_inputs": [], "by_country": {}, "same_sources": None}
     changed: list[dict[str, Any]] = []
     oc, nc = old["crisis_index"], new["crisis_index"]
     if oc["value"] != nc["value"]:
@@ -186,7 +200,8 @@ def explain_change(old: dict[str, Any] | None, new: dict[str, Any]) -> dict[str,
         status = "same_result"
     else:
         status = "explained" if changed else "unexplained"
-    return {"compared_with": old["computed_at"], "status": status, "changed_inputs": changed, "by_country": diffs}
+    return {"compared_with": old["computed_at"], "status": status, "changed_inputs": changed, "by_country": diffs,
+            "same_sources": set(oc["sources"]) == set(nc["sources"])}
 
 
 # ------------------------------------------------------------------ the record of an answer
@@ -230,6 +245,24 @@ def _describe(c: dict[str, Any], el: bool) -> str:
     return name + (f" ({'· '.join(parts)})" if parts else "")
 
 
+def _source_lines(ci: dict[str, Any], synthetic: bool, el: bool) -> list[str]:
+    """Which sources are missing from the index and why, and what that means for comparing it with another run."""
+    L = []
+    gone, out, old = ci["unavailable_sources"], ci.get("excluded_sources") or [], ci.get("reused_sources") or []
+    if gone:
+        L.append(("Δεν απάντησαν σε αυτή την εκτέλεση: " if el else "Did not answer in this run: ") + ", ".join(gone) + ".")
+    if out:
+        L.append(("Απάντησαν αλλά δεν μπήκαν στον δείκτη, γιατί η σειρά τους είναι αραιή ή σύντομη: " if el else
+                  "Answered but are not in the index, because their series is sparse or short: ") + ", ".join(out) + ".")
+    if old:
+        L.append(("Δεν απάντησαν τώρα και χρησιμοποιήθηκε η τελευταία λήψη τους: " if el else "Did not answer now, so their last download was used: ")
+                 + ", ".join(f"{e['source']} ({e['downloaded_at'].replace('T', ' ').replace('+00:00', ' UTC')})" for e in old) + ".")
+    if gone and not synthetic:
+        L.append("Ο δείκτης εξαρτάται από το ποιες πηγές απαντούν. Με άλλο σύνολο πηγών αλλάζει η τιμή του και ό,τι υπολογίζεται από αυτήν." if el else
+                 "The index depends on which sources answer. A different set of sources changes its value and everything computed from it.")
+    return L
+
+
 def forecast_text(rec: dict[str, Any], el: bool, name: Callable[[str], str] = str) -> str:
     """The provenance paragraph of a forecast answer, and the explanation of a change when there is one."""
     ci, m = rec["crisis_index"], rec["model"]
@@ -241,14 +274,12 @@ def forecast_text(rec: dict[str, Any], el: bool, name: Callable[[str], str] = st
         L = [f"Προέλευση της πρόβλεψης: μοντέλο {m['name'] or dash}, βάρη {m['weights_sha256'] or dash}, τρίμηνο αναφοράς {rec['reference_quarter']}. "
              + (f"Δείκτης κρίσης {v}, από συνθετική σειρά, χωρίς επαρκή ζωντανά δεδομένα. Δεν περιγράφει την τρέχουσα συγκυρία." if synthetic else
                 f"Δείκτης κρίσης {v}, με δεδομένα έως {ci['source_as_of'] or dash}. Πηγές: {src}.")]
-        if ci["unavailable_sources"]:
-            L.append("Δεν απάντησαν σε αυτή την εκτέλεση: " + ", ".join(ci["unavailable_sources"]) + ".")
+        L += _source_lines(ci, synthetic, el)
     else:
         L = [f"Forecast provenance: model {m['name'] or dash}, weights {m['weights_sha256'] or dash}, reference quarter {rec['reference_quarter']}. "
              + (f"Crisis index {v}, from a synthetic series, without enough live data. It does not describe current conditions." if synthetic else
                 f"Crisis index {v}, with data through {ci['source_as_of'] or dash}. Sources: {src}.")]
-        if ci["unavailable_sources"]:
-            L.append("Did not answer in this run: " + ", ".join(ci["unavailable_sources"]) + ".")
+        L += _source_lines(ci, synthetic, el)
     ch = rec.get("change") or {}
     if ch.get("status") in ("explained", "unexplained"):
         top = sorted(ch["by_country"].items(), key=lambda kv: -abs(kv[1]["change"]))[:2]
@@ -266,4 +297,7 @@ def forecast_text(rec: dict[str, Any], el: bool, name: Callable[[str], str] = st
             L.append(f"Η πρόβλεψη άλλαξε από την προηγούμενη καταγεγραμμένη εκτέλεση ({when}): {moves}, χωρίς καταγεγραμμένη αλλαγή στις εισόδους. Η αιτία "
                      "παραμένει ανεξήγητη." if el else
                      f"The forecast moved since the last recorded run ({when}): {moves}, with no recorded change in its inputs. The cause is unexplained.")
-    return " ".join(L)
+        if ch.get("same_sources") is False:
+            L.append("Οι δύο εκτελέσεις δεν είχαν τις ίδιες πηγές, οπότε οι τιμές του δείκτη δεν είναι άμεσα συγκρίσιμες." if el else
+                     "The two runs did not have the same sources, so their index values are not directly comparable.")
+    return " ".join(L).replace("π.μ..", "π.μ.")

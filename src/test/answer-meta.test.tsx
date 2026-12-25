@@ -125,6 +125,27 @@ describe("coverage panel", () => {
     expect(row(box, "Sectors analysed")).toHaveTextContent("none");
   });
 
+  it("says for which workflows the country of the question has figures", () => {
+    render(
+      <CoveragePanel
+        coverage={{
+          ...partial,
+          countries: [
+            {
+              country: "GRC",
+              name: "Ελλάδα",
+              with_result: ["resilience_all"],
+              without_result: ["showcase"],
+            },
+          ],
+        }}
+      />,
+    );
+    expect(row(screen.getByTestId("coverage"), "Χώρα της ερώτησης")).toHaveTextContent(
+      "Ελλάδα. Τιμές από: θεσμική ανθεκτικότητα ανά κλάδο. Χωρίς χωριστό αποτέλεσμα από: επίδειξη πλαισίου σε έναν κλάδο",
+    );
+  });
+
   it("renders nothing for an engine that does not send coverage, or while a question is being clarified", () => {
     const { container, rerender } = render(<CoveragePanel coverage={undefined} />);
     expect(container).toBeEmptyDOMElement();
@@ -172,6 +193,39 @@ describe("run identifiers", () => {
     expect(row(container, "Crisis index")).toHaveTextContent("0.41, data through 2026-11-30");
     expect(row(container, "Sources without an answer")).toHaveTextContent("IMF_WEO");
     expect(row(container, "Forecast model")).toHaveTextContent("LSTM, weights 0123456789abcdef");
+  });
+
+  it("names the sources that were reused or left out, in the language of the answer", () => {
+    const forecast = {
+      crisis_index: {
+        value: 0.41,
+        source_as_of: "2026-11-30",
+        sources: ["GDELT"],
+        excluded_sources: ["IMF_WEO"],
+        reused_sources: [{ source: "GDELT", downloaded_at: "2026-12-25T10:00:00+00:00" }],
+      },
+    };
+    const { container } = render(
+      <dl>
+        <ProvenanceRows
+          lang="el"
+          provenance={{
+            ...run,
+            code_commit: null,
+            forecast,
+            unavailable: { code_commit: "the build did not record a commit" },
+          }}
+        />
+      </dl>,
+    );
+    expect(row(container, "Δείκτης κρίσης")).toHaveTextContent("0,41, δεδομένα έως 2026-11-30");
+    expect(row(container, "Απάντησαν αλλά δεν μπήκαν στον δείκτη")).toHaveTextContent("IMF_WEO");
+    expect(row(container, "Χρησιμοποιήθηκε η τελευταία λήψη για")).toHaveTextContent(
+      "GDELT (2026-12-25 10:00:00 UTC)",
+    );
+    expect(row(container, "Έκδοση κώδικα (commit)")).toHaveTextContent(
+      "άγνωστο (η δημιουργία του image δεν κατέγραψε commit)",
+    );
   });
 });
 
@@ -230,11 +284,53 @@ describe("chat", () => {
     };
     await ask("Εκτέλεσε την πλήρη ανάλυση");
     await waitFor(() => expect(screen.getByTestId("coverage")).toBeInTheDocument());
-    const note = screen.getByText(/Automatic review: partial/).closest(".kx-review");
+    const note = screen.getByText(/Αυτόματος έλεγχος: ελλιπής/).closest(".kx-review");
     expect(note).toHaveClass("kx-badge-warn");
-    expect(screen.queryByText(/Automatic review: sound/)).toBeNull();
+    expect(screen.queryByText(/Αυτόματος έλεγχος: χωρίς κενά/)).toBeNull();
     expect(screen.getByTestId("run-line")).toHaveTextContent("kairos-api-00042-abc");
-    expect(screen.getByText("Job ID").parentElement).toHaveTextContent("3f1c9a7e5b2d4c60");
+    expect(screen.getByText("Κωδικός εκτέλεσης (job ID)").parentElement).toHaveTextContent(
+      "3f1c9a7e5b2d4c60",
+    );
+  });
+
+  const answer = (text: string, language: "el" | "en") => ({
+    status: "done",
+    result: {
+      skill_id: "resilience_all",
+      text,
+      routed_to: "x",
+      model: "stub",
+      session: null,
+      router_critic: { verdict: "sound", reasoning: "r" },
+      coverage: { coverage_status: "complete", language },
+      provenance: run,
+      table: { columns: ["sector", "mean_drawdown", "new_key"], rows: [["M", 0.041, 1]] },
+      chart: { x: "sector", y: "mean_drawdown", data: [{ sector: "M", mean_drawdown: 0.041 }] },
+    },
+  });
+
+  it("frames a Greek answer in Greek: role, review, details, run line, table headers, decimals", async () => {
+    jobs = answer("Η μέση πτώση είναι μικρή.", "el");
+    await ask("Πόσο ανθεκτικός είναι ο κλάδος M;");
+    await waitFor(() => expect(screen.getAllByText("Μέση πτώση")).toHaveLength(2)); // chart and table
+    expect(screen.getByText(/ανά κλάδο/)).toBeInTheDocument();
+    for (const text of ["Ερώτηση", "Ανάλυση", "Κλάδος", "0,041", "Στοιχεία της ανάλυσης"])
+      expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.getByText("new_key")).toBeInTheDocument(); // an unknown key is shown, not hidden
+    expect(screen.getByTestId("run-line")).toHaveTextContent("Εκτέλεση 3f1c9a7e5b2d4c60");
+    const chat = screen.getByText("Ανάλυση").closest(".kx-msg") as HTMLElement;
+    for (const word of ["Analysis details", "Automatic review", "Routed to", "Revision "])
+      expect(chat).not.toHaveTextContent(word);
+  });
+
+  it("keeps English labels and the engine's own column names in an English answer", async () => {
+    jobs = answer("The mean fall is small.", "en");
+    await ask("How resilient is sector M?");
+    await waitFor(() => expect(screen.getAllByText("mean_drawdown")).toHaveLength(2));
+    expect(screen.getByText(/by sector/)).toBeInTheDocument();
+    expect(screen.getByText("0.041")).toBeInTheDocument();
+    expect(screen.getByText("Analysis details")).toBeInTheDocument();
+    expect(screen.getByTestId("run-line")).toHaveTextContent("Job 3f1c9a7e5b2d4c60");
   });
 
   it("keeps the job ID of a failed run and claims nothing else about it", async () => {

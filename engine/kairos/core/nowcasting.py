@@ -20,9 +20,13 @@ import io
 import numpy as np
 import pandas as pd
 
-from .live_cache import cached_fetch
+from .live_cache import cached_fetch, collect_reuse
 
 warnings.filterwarnings("ignore")
+
+# A source that does not answer keeps its last download for up to a day (every series here is monthly or slower), and
+# the answer names it. Which sources are in the panel changes the index, so dropping one moved the forecast by itself.
+REUSE_S = 86400.0
 
 
 # ----------------------------- fetchers -----------------------------
@@ -69,7 +73,7 @@ SOURCE_LABELS = {
 }
 
 
-@cached_fetch()
+@cached_fetch(reuse_s=REUSE_S)
 def fetch_eurostat_sector(sector: str = "M", geo: str = "EU27_2020") -> pd.Series | None:
     """Monthly production index for a given NACE sector and geo.
 
@@ -155,7 +159,7 @@ def fetch_eurostat_sector(sector: str = "M", geo: str = "EU27_2020") -> pd.Serie
         return None
 
 
-@cached_fetch()
+@cached_fetch(reuse_s=REUSE_S)
 def fetch_eurostat_monthly(indicator: str = "EI_BSIN_M_R2",
                            geo: str = "EU27_2020") -> pd.Series | None:
     """Eurostat monthly business/industry sentiment. Returns a monthly Series.
@@ -177,7 +181,7 @@ def fetch_eurostat_monthly(indicator: str = "EI_BSIN_M_R2",
         return None
 
 
-@cached_fetch()
+@cached_fetch(reuse_s=REUSE_S)
 def fetch_google_trends(terms: list[str] | None = None,
                         geo: str = "") -> pd.Series | None:
     """Google Trends interest for crisis-related terms. Requires pytrends."""
@@ -194,7 +198,7 @@ def fetch_google_trends(terms: list[str] | None = None,
         return None
 
 
-@cached_fetch()
+@cached_fetch(reuse_s=REUSE_S)
 def fetch_unemployment(geo: str = "EU27_2020") -> pd.Series | None:
     """Monthly unemployment rate (SA, total) from Eurostat UNE_RT_M.
     A true high-frequency crisis signal: rises sharply in downturns."""
@@ -233,7 +237,7 @@ def fetch_unemployment(geo: str = "EU27_2020") -> pd.Series | None:
     return out if len(out) >= 24 else None
 
 
-@cached_fetch()
+@cached_fetch(reuse_s=REUSE_S)
 def fetch_retail_trade(geo: str = "EU27_2020") -> pd.Series | None:
     """Monthly retail trade volume (SA) from Eurostat STS_TRTU_M — a real-economy
     demand signal. Higher = healthier (already activity-aligned)."""
@@ -266,7 +270,7 @@ def fetch_retail_trade(geo: str = "EU27_2020") -> pd.Series | None:
     return out if len(out) >= 24 else None
 
 
-@cached_fetch()
+@cached_fetch(reuse_s=REUSE_S)
 def fetch_credit_spread() -> pd.Series | None:
     """Euro-area credit-risk proxy: the spread between the 10Y yield curve for ALL
     euro-area government issuers and the AAA-only curve. This gap widens when
@@ -303,7 +307,7 @@ def fetch_credit_spread() -> pd.Series | None:
     return None
 
 
-@cached_fetch()
+@cached_fetch(reuse_s=REUSE_S)
 def fetch_policy_uncertainty() -> pd.Series | None:
     """European Economic Policy Uncertainty index (policyuncertainty.com).
     Inverted so higher = healthier (lower uncertainty)."""
@@ -331,7 +335,7 @@ def fetch_policy_uncertainty() -> pd.Series | None:
         return None
 
 
-@cached_fetch()
+@cached_fetch(reuse_s=REUSE_S)
 def fetch_ecb_ciss() -> pd.Series | None:
     """ECB Composite Indicator of Systemic Stress (CISS), euro area. A
     purpose-built, ECB-maintained systemic-stress index (not a hand-rolled
@@ -357,7 +361,7 @@ def fetch_ecb_ciss() -> pd.Series | None:
         return None
 
 
-@cached_fetch()
+@cached_fetch(reuse_s=REUSE_S)
 def fetch_imf_gdp_growth(area: str = "EU") -> pd.Series | None:
     """IMF World Economic Outlook real GDP growth (NGDP_RPCH), EU aggregate.
     Annual, and — unlike every other source here — includes IMF's own
@@ -378,7 +382,7 @@ def fetch_imf_gdp_growth(area: str = "EU") -> pd.Series | None:
         return None
 
 
-@cached_fetch()
+@cached_fetch(reuse_s=REUSE_S)
 def fetch_yahoo_volatility(ticker: str = "^STOXX50E", window: int = 21) -> pd.Series | None:
     """Rolling annualized realized volatility of a EU equity index (Euro Stoxx
     50) — a classic market-based stress signal that tends to spike ahead of
@@ -410,7 +414,7 @@ def fetch_yahoo_volatility(ticker: str = "^STOXX50E", window: int = 21) -> pd.Se
         return None
 
 
-@cached_fetch()
+@cached_fetch(reuse_s=REUSE_S)
 def fetch_gdelt_tone(query: str = "economy crisis", months: int = 60) -> pd.Series | None:
     """GDELT 2.0 average tone timeline (daily → monthly). Uses the public CSV
     timeline endpoint; returns None if unreachable."""
@@ -469,10 +473,29 @@ def _parse_quarter(q: str | None) -> pd.Timestamp | None:
         return None
 
 
+_FETCHER_SOURCE = {
+    "fetch_eurostat_sector": "Eurostat", "fetch_eurostat_monthly": "Eurostat", "fetch_google_trends": "GoogleTrends",
+    "fetch_gdelt_tone": "GDELT", "fetch_yield_curve": "YieldCurve", "fetch_unemployment": "Unemployment",
+    "fetch_retail_trade": "RetailTrade", "fetch_credit_spread": "CreditSpread", "fetch_policy_uncertainty": "PolicyUncertainty",
+    "fetch_ecb_ciss": "ECB_CISS", "fetch_imf_gdp_growth": "IMF_WEO", "fetch_yahoo_volatility": "YahooVolatility",
+}
+
+
 def _assemble(live: bool, sector: str = "M",
               as_of: pd.Timestamp | None = None) -> tuple[pd.DataFrame, list[str]]:
+    """The monthly panel and the sources in it. ``attrs["delivered"]`` lists the sources that answered, in the panel or
+    not, and ``attrs["reused"]`` those among them that are an earlier download."""
+    delivered: list[str] = []
+    with collect_reuse() as events:
+        df, sources = _build_panel(live, sector, as_of, delivered)
+    df.attrs["delivered"] = list(delivered)
+    df.attrs["reused"] = [{"source": _FETCHER_SOURCE.get(e["fetcher"], e["fetcher"]), "downloaded_at": e["downloaded_at"]} for e in events]
+    return df, sources
+
+
+def _build_panel(live: bool, sector: str, as_of: pd.Timestamp | None,
+                 sources_used: list[str]) -> tuple[pd.DataFrame, list[str]]:
     cols = {}
-    sources_used = []
     if live:
         es = fetch_eurostat_sector(sector)          # sector-specific production
         es_is_sector_specific = es is not None
@@ -658,8 +681,8 @@ def _assemble(live: bool, sector: str = "M",
     return df, final_sources
 
 
-# sources asked for on every live run; one that is missing from the result did not answer (or lacked history).
-# OECD_CLI is not fetched by design and NewsAggregator joins only once enough months have accumulated.
+# sources asked for on every live run. One that is missing from the panel either did not answer, or answered with a
+# series that cannot enter it (too short, or too sparse: IMF_WEO is annual); the two are reported apart. OECD_CLI is not fetched by design and NewsAggregator joins only once enough months have accumulated.
 _EXPECTED_LIVE = ("GoogleTrends", "GDELT", "YieldCurve", "Unemployment", "RetailTrade", "CreditSpread",
                   "PolicyUncertainty", "ECB_CISS", "IMF_WEO", "YahooVolatility")
 
@@ -672,6 +695,18 @@ def _describe_inputs(raw: dict, columns: list[str], labels: dict[str, str]) -> l
              "n_months": int(len(raw[c])), "sha256": sha_series(raw[c])} for c in columns if c in raw]
 
 
+def _source_status(sources: list[str], delivered: list[str], reused: list[dict]) -> dict[str, list]:
+    """What happened to every source of a live run that is not simply "fresh and in the panel"."""
+    def has(name: str, names: list[str]) -> bool:
+        return any(n == name or n.startswith(name + "[") for n in names)
+
+    synthetic = any(s.lower().startswith("synthetic") for s in sources)
+    expected = ("Eurostat", *_EXPECTED_LIVE)
+    return {"unavailable_sources": [s for s in expected if not has(s, delivered)],
+            "excluded_sources": [s for s in expected if has(s, delivered) and (synthetic or not has(s, sources))],
+            "reused_sources": [e for e in reused if synthetic or has(e["source"], sources)]}
+
+
 def nowcast(live: bool = True, sector: str = "M", as_of: pd.Timestamp | None = None) -> dict:
     """Return a nowcast dict for a given sector: common factor, activity, crisis prob.
 
@@ -680,6 +715,8 @@ def nowcast(live: bool = True, sector: str = "M", as_of: pd.Timestamp | None = N
     in 2021Q2") rather than always using the latest live data."""
     df, sources = _assemble(live, sector, as_of=as_of)
     inputs = list(df.attrs.pop("inputs", []))
+    status = _source_status(sources, df.attrs.pop("delivered", []), df.attrs.pop("reused", [])) if live else \
+        {"unavailable_sources": [], "excluded_sources": [], "reused_sources": []}
     # standardize
     z = (df - df.mean()) / (df.std() + 1e-9)
     z = z.dropna(axis=1, how="all")            # drop any all-NaN columns
@@ -743,7 +780,7 @@ def nowcast(live: bool = True, sector: str = "M", as_of: pd.Timestamp | None = N
         "data_through": str(f.index[-1].date()),
         # provenance of the live inputs (core/provenance.py)
         "inputs": inputs,
-        "unavailable_sources": [s for s in _EXPECTED_LIVE if s not in sources] if live else [],
+        **status,
     }
 
 

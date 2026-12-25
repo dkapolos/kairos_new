@@ -309,16 +309,24 @@ Added after four questions put to the live application exposed nine issues; the 
 | `core/workflow_plan.py` | Lists the workflows a question asks for. Runs at most `resilience_all`, `capital_labour` and `showcase` together. News refresh and the Twin are never part of a plan because they store state. |
 | `core/scenario.py` | Reads the shocks a user states (for example +20% on imported inputs). No workflow accepts such an input, so each one is reported as not applied. |
 | `core/coverage.py` | Compares what was asked with what the structured result contains. `coverage_status` is `complete`, `partial` or `failed`, and the automatic review says "sound" only when it is `complete`. |
+| `core/country_request.py` | Reads the country of the question (names and adjectives, not languages) and copies its values from each structured result. A workflow without a figure for it makes the coverage partial. |
 | `core/user_game.py` | Solves a 2x2 game given by the user, in exact fractions, without a model. The fixed `competition` game is a different workflow and is unchanged. |
 | `core/provenance.py` | Job and request ID, `K_REVISION`, the image's commit, the reference quarter, and the inputs of each forecast with their dates and hashes. |
 | `core/greek_text.py`, `core/narrative_guards.py` | Greek templates for the deterministic answers, and the claims a narrative may not make. |
 
 **API additions (all additive).** `coverage`, `provenance`; for a plan, `skill_id: "multi_workflow"` with `sections`
-and `sectors`; for a custom game, `skill_id: "user_game"` with `user_game`. `sector` is the sector that was analysed, or
+and `sectors`; for a custom game, `skill_id: "user_game"` with `user_game`. `routed_to` is in the language of the answer
+and `router_rationale` keeps the router's own words. `sector` is the sector that was analysed, or
 `null` when there was none or more than one; the value sent by the client stays in `requested_sector`.
 
-**Forecast provenance.** Every forecast is compared with the last one recorded on the same instance for the same sector,
-quarter and data mode (`<out_dir>/forecast_provenance/`). A change is explained input by input, or reported as
+**Live sources of the crisis index.** The index depends on which sources are in its panel. A source that does not answer
+keeps its last download for up to a day (`nowcasting.REUSE_S`), in the memory of the instance only, and the answer names
+it with its time. `crisis_index` lists apart the sources that did not answer (`unavailable_sources`), those that answered
+with a series the panel cannot use (`excluded_sources`; IMF_WEO is annual) and those reused (`reused_sources`).
+
+**Forecast provenance.** Every forecast is compared with the last one an earlier request recorded on the same instance for
+the same sector, quarter and data mode (`<out_dir>/forecast_provenance/`). `change.same_sources` says whether the two
+indices rest on the same sources. A change is explained input by input, or reported as
 unexplained. The record is local to an instance: it is not uploaded to a bucket, so the first forecast of a new
 instance has nothing to compare with and says so.
 

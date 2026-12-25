@@ -297,8 +297,19 @@ def _name(code: str) -> str:
     return RA.sector_name(code)
 
 
-def analyse_sector(df: pd.DataFrame, code: str, period: tuple[int, int] = DEFAULT_PERIOD) -> dict[str, Any]:
-    """The structured result for one sector code."""
+def country_rows(cells: dict[str, dict], countries: list[str]) -> dict[str, dict[str, Any] | None]:
+    """The trend growth rates already computed for each requested country (ISO3), or None when it lacks the common years."""
+    from ..data.loader import _geo_to_iso3
+    by = {_geo_to_iso3(geo): c for geo, c in cells.items()}
+    return {iso: {"capital": by[iso]["g"]["capital"], "employment": by[iso]["g"]["employment"], "hours": by[iso]["g"]["hours"],
+                  "value_added": by[iso]["g"]["value_added"], "n_years": by[iso]["n_years"], "synthetic_years": by[iso]["synthetic_years"]}
+            if iso in by else None for iso in countries}
+
+
+def analyse_sector(df: pd.DataFrame, code: str, period: tuple[int, int] = DEFAULT_PERIOD,
+                   asked: list[str] | None = None) -> dict[str, Any]:
+    """The structured result for one sector code. ``asked``: also list these countries' own rates, which the
+    median above is taken from; without it the result has no such field."""
     base = {"sector": code, "name": _name(code), "level": RA.level_of(code), "period": list(period)}
     sub = df[df["sector"] == code]
     cells = {}
@@ -382,6 +393,8 @@ def analyse_sector(df: pd.DataFrame, code: str, period: tuple[int, int] = DEFAUL
                                                 "stock alone does not measure automation susceptibility"},
         "warnings": warnings, "unsupported_interpretations": _UNSUPPORTED,
     }
+    if asked:
+        out["requested_countries"] = country_rows(cells, asked)
     return out
 
 
@@ -421,7 +434,8 @@ _UNSUPPORTED = ["causal effect of capital on employment", "an elasticity of subs
 # ------------------------------------------------------------ orchestration
 def run_capital_labour(sectors: list[str] | None = None, *, scope: str = "sections",
                        period: tuple[int, int] = DEFAULT_PERIOD, df: pd.DataFrame | None | bool = True,
-                       on_progress: Callable[[int, int, str], None] | None = None) -> dict[str, Any]:
+                       on_progress: Callable[[int, int, str], None] | None = None,
+                       countries: list[str] | None = None) -> dict[str, Any]:
     """Single-, multi- or all-sector run (the same registry and scope semantics as the resilience workflow).
     ``df=True`` reads the configured workbooks; pass a frame (tests) or None for 'no data'."""
     requested, unsupported = RA.resolve_requested(sectors, scope)
@@ -444,7 +458,7 @@ def run_capital_labour(sectors: list[str] | None = None, *, scope: str = "sectio
                             "warnings": ["the EU KLEMS workbooks are not available to this service; no synthetic values are substituted"],
                             "unsupported_interpretations": _UNSUPPORTED})
         else:
-            results.append(analyse_sector(frame, code, period))
+            results.append(analyse_sector(frame, code, period, countries))
     return assemble(requested, results, aud, subst, period, scope if sectors is None else "explicit")
 
 
@@ -478,6 +492,9 @@ def assemble(requested: list[str], results: list[dict], aud: dict, subst: dict, 
     return out
 
 
+MIN_SECTORS_FOR_RHO = 8       # below this a rank correlation is computed but not stated: with four sectors it takes few values and 1.00 is common
+
+
 def compare(observed: list[dict]) -> dict[str, Any]:
     """Cross-sector descriptive statistics over fully observed sectors only."""
     if len(observed) < 3:
@@ -492,7 +509,8 @@ def compare(observed: list[dict]) -> dict[str, Any]:
     overlap = RA._overlaps([r["sector"] for r in observed])
     return {"n_sectors": len(observed), "ranked_by_capital_per_hour_growth": rank,
             "correlation": {"statistic": "Spearman rank correlation of sector median capital growth and employment growth",
-                            "value": rho, "n": len(observed),
+                            "value": rho, "n": len(observed), "min_n_to_report": MIN_SECTORS_FOR_RHO,
+                            "reported_in_text": rho is not None and len(observed) >= MIN_SECTORS_FOR_RHO,
                             "interpretation": "a descriptive cross-sector association; it is not a substitution elasticity and says "
                                               "nothing about causation or automation"},
             "overlapping_sectors": overlap}
@@ -680,7 +698,9 @@ def synthesize(res: dict[str, Any], intents: list[str] | None = None, asks_proxy
     if cmp_.get("correlation") and cmp_["correlation"]["value"] is not None:
         c = cmp_["correlation"]
         L += ["", f"Across the {c['n']} observed sectors, the rank correlation between median capital growth and median employment growth "
-                  f"is {c['value']:.2f}. This is a descriptive cross-sector association, not a substitution elasticity."]
+                  f"is {c['value']:.2f}. This is a descriptive cross-sector association, not a substitution elasticity."
+              if c["n"] >= MIN_SECTORS_FOR_RHO else
+              f"No cross-sector rank correlation is stated: {c['n']} sectors are too few for one (at least {MIN_SECTORS_FOR_RHO} are needed)."]
     if exp:
         L += ["", "Exploratory sectors (synthetic-filled values enter the result; excluded from the above): "
               + ", ".join(f"sector {r['sector']}" for r in exp) + "."]

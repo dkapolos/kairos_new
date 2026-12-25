@@ -517,8 +517,8 @@ def extract_rca_hint(question: str) -> str | None:
             return code
     return None
 
-# EN + Greek country names -> ISO3, for scoping an on-demand news fetch
-# (router.answer()'s "news" branch) to the country a question actually names.
+# EN + Greek country names -> ISO3, for the home country of a business (core/home_base.py). What a question asks
+# about, adjectives included, is read by extract_countries() below.
 # Covers the same 23-country EU KLEMS/VoC panel loader.py's VOC dict does —
 # no reason for this router to recognize a country outside that panel.
 _COUNTRY_WORDS = {
@@ -560,14 +560,10 @@ _LIVE_FETCH_WORDS = (
 
 
 def extract_countries(question: str) -> list[str]:
-    """ISO3 country codes named in the question (EN or Greek name), in the
-    order first mentioned."""
-    q = question.lower()
-    found = []
-    for w, iso3 in _COUNTRY_WORDS.items():
-        if w in q and iso3 not in found:
-            found.append(iso3)
-    return found
+    """ISO3 codes of the countries the question asks about, by name or by adjective ("ελληνικούς κλάδους", "Greek
+    firms"), in the order first mentioned (core/country_request.py)."""
+    from .country_request import extract
+    return extract(question)
 
 
 # words that are an ordinary part of a sentence unless something next to them makes them a sector
@@ -1153,8 +1149,8 @@ def _answer_one(question: str, sector: str | None = None, quarter: str = current
         chosen = opts.get("sectors") or req_["sectors"] or None
         if chosen is None and multi_sector is None and cons["excluded_sectors"]:
             chosen = expand_all(cons["excluded_sectors"])
-        cl = CL.run_capital_labour(chosen,
-                                   scope=opts.get("scope", "sections"), on_progress=on_progress)
+        cl = CL.run_capital_labour(chosen, scope=opts.get("scope", "sections"), on_progress=on_progress,
+                                   countries=extract_countries(question))
         cl["request"] = {"intents": req_["intents"], "asks_unsupported_proxy": req_["asks_unsupported_proxy"]}
         extra["capital_labour"] = cl
         extra["sectors_used"] = list(cl["requested_sectors"])

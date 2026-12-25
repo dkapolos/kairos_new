@@ -602,7 +602,8 @@ def _turn(req: AskRequest, on_progress=None) -> dict[str, Any]:
         asked = sess.get("original_question") or req.question
         cov = result.get("coverage") or build_coverage(asked, {**result, "intended_skill": result.get("intended_skill") or sess.get("skill_id")},
                                                        question_language(asked) == "el")
-        return {"skill_id": "clarify", "routed_to": result["rationale"],
+        from .core.greek_text import routed as routed_el
+        return {"skill_id": "clarify", "routed_to": routed_el(result) if question_language(asked) == "el" else result["rationale"],
                 "sector": None, "requested_sector": None,
                 "needs_clarification": True, "slot": result.get("slot"),
                 "model": req.model or get_llm().model,
@@ -756,6 +757,31 @@ def _forecast_note(result: dict, question: str) -> str:
     return provenance.forecast_text(rec, el, greek_text.country if el else str)
 
 
+# their Greek text already has a line for each country the question names
+_GREEK_TEXT_NAMES_COUNTRY = ("supply_chain_risk", "forecast_growth", "crisis_nowcast")
+
+
+def _country_note(result: dict, summary: dict, question: str) -> str:
+    """What the structured result holds for the country the question asks about (values copied, never computed)."""
+    from .core.country_request import note
+    already = summary.get("language") == "el" and result.get("skill_id") in _GREEK_TEXT_NAMES_COUNTRY
+    return note(result, question, question_language(question) == "el", already)
+
+
+def _greek_table(table: pd.DataFrame | None) -> pd.DataFrame | None:
+    """The same rows with the sector names and the direction labels in Greek. Column keys and numbers do not change."""
+    from .core import capital_labour as CL, greek_text as G
+    if table is None or not len(table):
+        return table
+    out = table.copy()
+    if {"sector", "name"} <= set(out.columns):
+        out["name"] = [G.sector_name(str(s)) for s in out["sector"]]
+    if "co_movement" in out.columns:
+        el = {en: G.CATEGORY_EL[k] for k, en in CL.CATEGORIES.items()}
+        out["co_movement"] = [el.get(v, v) for v in out["co_movement"]]
+    return out
+
+
 def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, Any]:
     from .core import coverage as COV
     el = question_language(question) == "el"
@@ -771,7 +797,7 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
             part = {**part, "coverage": cov, "question": question}
             sm = {**summarize(part), "analyzed_sectors": COV.analyzed_sectors(part)}
             t, q = _checked_text(req, part, sm, question)
-            t = "\n\n".join(x for x in (t, _forecast_note(part, question)) if x)
+            t = "\n\n".join(x for x in (t, _country_note(part, sm, question), _forecast_note(part, question)) if x)
             pieces.append((part, sm))
             if q:
                 qas.append({**q, "workflow": part["skill_id"]})
@@ -786,12 +812,18 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
     else:
         summary = {**summarize(result), "analyzed_sectors": (cov or {}).get("analyzed_sectors")}
         text, qa = _checked_text(req, result, summary, question)
-        text = "\n\n".join(x for x in (text, _forecast_note(result, question)) if x)
+        text = "\n\n".join(x for x in (text, _country_note(result, summary, question), _forecast_note(result, question)) if x)
     if cov:
         # a partial answer opens with what ran and what was not applied, and closes with the list of what did not run
         text = "\n\n".join(x for x in (COV.opening(cov, el), text, COV.closing(cov, el)) if x)
     text, leaked = strip_chart_residue(text)     # defence in depth: axis ticks never belong in text
     routed = result.get("rationale") or result.get("skill_id", "")
+    if el:
+        from .core.greek_text import routed as routed_el
+        routed = routed_el(result)
+        summary["table"] = _greek_table(summary.get("table"))
+        for x, (_, sm) in zip(sections, pieces):
+            x["table"] = _df_to_json(_greek_table(sm.get("table")))
     # Several skills resolve the ACTUAL sector to analyze from the question
     # text (extract_sectors()) rather than using req.sector verbatim — e.g.
     # router.py's "resilience"/"convergence"/"cross_country" branches etc.
@@ -815,6 +847,7 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
     body = {
         "skill_id": result.get("skill_id"),
         "routed_to": routed,
+        "router_rationale": result.get("rationale"),       # the router's own words, in English; routed_to is in the answer's language
         "sector": actual_sector,
         "requested_sector": req.sector,
         "model": req.model or get_llm().model,

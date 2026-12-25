@@ -29,6 +29,7 @@ def no_network(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", no_dns)
     from kairos.core import live_cache
     live_cache._CACHE.clear()            # nothing fetched by an earlier test may leak in
+    live_cache._LAST_GOOD.clear()
     yield
     live_cache._CACHE.clear()
 
