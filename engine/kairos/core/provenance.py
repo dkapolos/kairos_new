@@ -236,14 +236,17 @@ def forecast_text(rec: dict[str, Any], el: bool, name: Callable[[str], str] = st
     dash = "άγνωστο" if el else "unknown"
     v = dash if ci["value"] is None else str(ci["value"]).replace(".", "," if el else ".")
     src = ", ".join(ci["sources"]) or dash
+    synthetic = any(s.lower().startswith("synthetic") for s in ci["sources"])      # the nowcast then uses no live series at all
     if el:
         L = [f"Προέλευση της πρόβλεψης: μοντέλο {m['name'] or dash}, βάρη {m['weights_sha256'] or dash}, τρίμηνο αναφοράς {rec['reference_quarter']}. "
-             f"Δείκτης κρίσης {v}, με δεδομένα έως {ci['source_as_of'] or dash}. Πηγές: {src}."]
+             + (f"Δείκτης κρίσης {v}, από συνθετική σειρά, χωρίς επαρκή ζωντανά δεδομένα. Δεν περιγράφει την τρέχουσα συγκυρία." if synthetic else
+                f"Δείκτης κρίσης {v}, με δεδομένα έως {ci['source_as_of'] or dash}. Πηγές: {src}.")]
         if ci["unavailable_sources"]:
             L.append("Δεν απάντησαν σε αυτή την εκτέλεση: " + ", ".join(ci["unavailable_sources"]) + ".")
     else:
         L = [f"Forecast provenance: model {m['name'] or dash}, weights {m['weights_sha256'] or dash}, reference quarter {rec['reference_quarter']}. "
-             f"Crisis index {v}, with data through {ci['source_as_of'] or dash}. Sources: {src}."]
+             + (f"Crisis index {v}, from a synthetic series, without enough live data. It does not describe current conditions." if synthetic else
+                f"Crisis index {v}, with data through {ci['source_as_of'] or dash}. Sources: {src}.")]
         if ci["unavailable_sources"]:
             L.append("Did not answer in this run: " + ", ".join(ci["unavailable_sources"]) + ".")
     ch = rec.get("change") or {}

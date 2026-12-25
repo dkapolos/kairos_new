@@ -228,3 +228,11 @@ def test_the_build_records_the_commit_and_never_a_mutable_default():
     docker, build = (engine / "Dockerfile").read_text(), (engine / "cloudbuild.yaml").read_text()
     assert 'ARG KAIROS_CODE_COMMIT=""' in docker and "ENV KAIROS_CODE_COMMIT=${KAIROS_CODE_COMMIT}" in docker
     assert "KAIROS_CODE_COMMIT=${_COMMIT}" in build and "_COMMIT: ''" in build
+
+
+def test_a_crisis_index_from_the_synthetic_fallback_is_never_presented_as_live():
+    rec = {"computed_at": "x", "reference_quarter": "2026Q4", "model": {"name": "LSTM", "weights_sha256": "a"}, "change": {"status": "no_previous_run"},
+           "crisis_index": {"value": 0.415, "source_as_of": "2023-12-01", "sources": ["Eurostat", "synthetic(insufficient-overlap)"], "unavailable_sources": ["GDELT"]}}
+    el, en = P.forecast_text(rec, True), P.forecast_text(rec, False)
+    assert "από συνθετική σειρά, χωρίς επαρκή ζωντανά δεδομένα" in el and "2023-12-01" not in el and "GDELT" in el
+    assert "from a synthetic series, without enough live data" in en

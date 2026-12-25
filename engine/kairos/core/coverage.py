@@ -190,7 +190,8 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
                 if problem is None:
                     covered.add(wf)
                 else:
-                    miss(_missing(wf, el, (f"το βήμα {name} δεν έδωσε αποτέλεσμα: " if el else f"step {name} gave no result: ") + problem, "failed"))
+                    miss(_missing(wf, el, f"το βήμα {name} δεν έδωσε αποτέλεσμα («{problem.rstrip('. ')}»)" if el
+                                  else f"step {name} gave no result (\"{problem.rstrip('. ')}\")", "failed"))
         else:
             covered |= WP.provides(sid)
         for f_ in (part.get(sid) or {}).get("failed_sectors") or [] if sid in ("resilience_all", "capital_labour") else []:
@@ -359,5 +360,5 @@ def closing(c: dict[str, Any], el: bool) -> str:
             L.append(("• μέσα από αυτές: " if el else "• through these: ") + ", ".join(label(w, el) for w in c["also_covered"]))
         L.append("")
     L += ["## Τι δεν εκτελέστηκε" if el else "## What did not run"]
-    L += [f"• {m['label']}: {m['reason']}." for m in c["not_executed"]]
+    L += [f"• {m['label']}: {m['reason'].rstrip('. ')}." for m in c["not_executed"]]
     return "\n".join(L)
