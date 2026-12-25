@@ -195,7 +195,10 @@ def capital_labour(res: dict[str, Any], asks_proxy: bool = False) -> str:
         L.append(f"Διερευνητικά, με συνθετικές τιμές, εκτός σύγκρισης: {_klados([r['sector'] for r in exp])}.")
     c = (res.get("comparison") or {}).get("correlation")
     if c and c.get("value") is not None:
-        L.append(f"Σε {c['n']} κλάδους, η συσχέτιση κατάταξης της αύξησης κεφαλαίου με την αύξηση απασχόλησης είναι {num(c['value'], 2)}. "
+        from .capital_labour import MIN_SECTORS_FOR_RHO as least
+        L.append(f"Με {c['n']} κλάδους δεν δίνεται συσχέτιση κατάταξης ανάμεσα στην αύξηση κεφαλαίου και στην αύξηση απασχόλησης. Χρειάζονται τουλάχιστον {least}."
+                 if c["n"] < least else
+                 f"Σε {c['n']} κλάδους, η συσχέτιση κατάταξης της αύξησης κεφαλαίου με την αύξηση απασχόλησης είναι {num(c['value'], 2)}. "
                  "Είναι περιγραφική συσχέτιση, όχι ελαστικότητα υποκατάστασης.")
     L += ["", f"Οι κοινές κινήσεις δεν δείχνουν υποκατάσταση, αυτοματοποίηση ή αιτιακή επίδραση. Ελαστικότητα υποκατάστασης: {NOT_ESTIMABLE_EL}, γιατί δεν "
               "υπάρχει κόστος χρήσης κεφαλαίου. Επιδεκτικότητα στην αυτοματοποίηση: δεν αξιολογείται, γιατί δεν υπάρχει κατάλληλη μεταβλητή."]
@@ -298,6 +301,12 @@ def _sec(state: dict[str, Any], result: dict[str, Any]) -> str:
     return (result.get("sectors_used") or [state.get("sector")])[0]
 
 
+# core/supply_chain.py: the first tier, from the top, whose modelled variance passes its limit; Tier-1 when none does
+_TIER_EL = {"Tier-3": "ενίσχυση της διακύμανσης πάνω από το όριο ως την τρίτη βαθμίδα προμηθευτών",
+            "Tier-2": "ενίσχυση της διακύμανσης πάνω από το όριο ως τη δεύτερη βαθμίδα προμηθευτών",
+            "Tier-1": "ενίσχυση της διακύμανσης κάτω από τα όρια στη δεύτερη και στην τρίτη βαθμίδα"}
+
+
 def supply_chain(state: dict[str, Any], result: dict[str, Any], countries: list[str]) -> str:
     sc = state["supply_chain"]
     risk, by, sec = sc["risk_score"], sc["by_country"], _sec(state, result)
@@ -310,7 +319,7 @@ def supply_chain(state: dict[str, Any], result: dict[str, Any], countries: list[
             d = by[c]
             L.append(f"{country(c)}: δείκτης {num(risk[c])} στα 100, θέση {order.index(c) + 1} από {len(order)}, HHI {num(d['hhi'])}"
                      + (f", μερίδιο μεγαλύτερου προμηθευτή {pct(d['top_supplier_share'])}" if d.get("top_supplier_share") is not None else "")
-                     + (f", επίπεδο που δεσμεύει {d['binding_tier']}" if d.get("binding_tier") else "") + ".")
+                     + (f", {_TIER_EL[d['binding_tier']]}" if d.get("binding_tier") in _TIER_EL else "") + ".")
     L += ["", "Τι είναι παρατηρημένο και τι όχι:",
           "• Παρατηρημένο: ο δείκτης CPI κάθε χώρας.",
           "• Από υπόδειγμα: η πιθανότητα κρίσης ανά χώρα και η ενίσχυση της διακύμανσης από βαθμίδα σε βαθμίδα.",
@@ -345,6 +354,14 @@ def crisis_nowcast(state: dict[str, Any], result: dict[str, Any], countries: lis
     L = [f"Ένδειξη κρίσης στον κλάδο {sec} ({sector_name(sec)}). Μακροοικονομικό σήμα: {num(nc.get('macro_crisis_prob'))} στην κλίμακα 0–1. Σε επιφυλακή: "
          + (", ".join(country(c) for c in al) or "καμία χώρα") + "."]
     L += [f"{country(c)}: πιθανότητα {pct(float(cp[c]))}." for c in countries if c in cp]
+    src = nc.get("sources") or []
+    if any(x.lower().startswith("synthetic") for x in src):
+        L.append("Το σήμα προέρχεται από συνθετική σειρά, χωρίς επαρκή ζωντανά δεδομένα. Δεν περιγράφει την τρέχουσα συγκυρία.")
+    elif src:
+        from .provenance import _source_lines
+        L.append(" ".join([f"Δεδομένα έως {nc.get('data_through') or 'άγνωστο'}. Πηγές: {', '.join(src)}."]
+                          + _source_lines({"unavailable_sources": nc.get("unavailable_sources") or [], "excluded_sources": nc.get("excluded_sources"),
+                                           "reused_sources": nc.get("reused_sources")}, False, True)))
     return "\n".join(L)
 
 
@@ -366,3 +383,31 @@ def resilience(rb: dict[str, Any]) -> str | None:
     return (f"Θεσμική ανθεκτικότητα στον κλάδο {sec} ({sector_name(sec)}). Πιο ανθεκτικές χώρες: {f(rank['most_resilient'][:3])}. Λιγότερο ανθεκτικές: "
             f"{f(rank['least_resilient'][:2])}." + (f" Το θεσμικό υπόδειγμα έχει R²={num(r2, 3)} μέσα στο δείγμα. Αυτό είναι μέτρο προσαρμογής, όχι μερίδιο "
                                                     "εξάρτησης ούτε αιτιακή ένδειξη." if r2 is not None else ""))
+
+
+# --------------------------------------------------------------- how the workflow was chosen
+_RULE_EL = {
+    "user_game": "η ερώτηση δίνει δικό της πίνακα αποδοχών", "supply_chain_risk": "η ερώτηση αφορά την εφοδιαστική αλυσίδα ή το κόστος εισροών",
+    "capital_labour": "η ερώτηση αφορά τις κοινές κινήσεις κεφαλαίου και εργασίας", "resilience_all": "η ερώτηση αφορά την ανθεκτικότητα πολλών κλάδων",
+    "resilience_discussion": "η ερώτηση ζητά συζήτηση υπαρχόντων αποτελεσμάτων, χωρίς νέα ανάλυση",
+    "variable_analysis": "η ερώτηση ονομάζει μεταβλητές των δεδομένων", "full_recommendation": "η ερώτηση συγκρίνει τρόπους εισόδου σε μια αγορά",
+}
+_SOURCE_EL = {"rule": "Η επιλογή έγινε με κανόνα", "llm": "Η επιλογή έγινε από γλωσσικό μοντέλο", "keyword": "Η επιλογή έγινε με λέξεις-κλειδιά",
+              "session": "Η ροή ορίστηκε από το αίτημα ή από τη συνομιλία που προηγήθηκε"}
+_SLOT_EL = {"sector_codes": "Ένας κωδικός κλάδου της ερώτησης δεν υποστηρίζεται.", "sector": "Η ερώτηση δεν ορίζει κλάδο.",
+            "home_country": "Η ερώτηση αναφέρει υπάρχουσα επιχείρηση χωρίς χώρα έδρας.",
+            "structured_results": "Δεν υπάρχουν ακόμη αποτελέσματα για συζήτηση."}
+
+
+def routed(result: dict[str, Any]) -> str:
+    """Which workflow answers and how it was chosen, in Greek. The router's own English rationale stays in `rationale`."""
+    from .coverage import label
+    if result.get("needs_clarification"):
+        return _SLOT_EL.get(result.get("slot") or "", "Χρειάζεται διευκρίνιση.")
+    sid = result.get("skill_id") or ""
+    if result.get("components"):
+        return "Η ερώτηση ζητά πολλές ροές. Επιλέχθηκαν: " + ", ".join(label(p["skill_id"], True) for p in result["components"]) + "."
+    how = _SOURCE_EL.get(result.get("router_source") or "", "")
+    if result.get("router_source") == "rule" and sid in _RULE_EL:
+        how += f": {_RULE_EL[sid]}"
+    return f"Ροή: {label(sid, True)}." + (f" {how}." if how else "")

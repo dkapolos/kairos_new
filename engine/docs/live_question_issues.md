@@ -39,3 +39,20 @@ recorded no crisis index, source list, model hash or job identifier for the fore
 
 From now on every forecast carries a record of its inputs (`core/provenance.py`), and a difference from the last
 recorded run is explained input by input, or reported as unexplained.
+
+## Points left open by the second run, and their state
+
+The same questions were put to production again on 2026-12-25, on revision `kairos-api-00028-zah` (commit `156926f`).
+Every acceptance check passed, and five further points were recorded. Their tests are in
+`tests/test_country_and_sources.py`; no calculation, parameter or validated result was changed.
+
+| Point | Where | Cause | State |
+|---|---|---|---|
+| "ελληνικούς κλάδους" was not read as Greece, and the coverage did not say when a workflow had no figure for the country of the question | `core/country_request.py` (new), `core/coverage.py`, `api.py` `_country_note` | Only country names were recognised, by substring, and no part of the contract mentioned a country | fixed: names, inflections and adjectives of the 23 countries, not languages ("στα ελληνικά"). `coverage.countries` lists the workflows with and without figures. The answer copies the country's values from the structured results |
+| The crisis index moved from 0.071 to 0.46 within a quarter of an hour because GDELT and YieldCurve answered again | `core/live_cache.py`, `core/nowcasting.py`, `core/provenance.py` | A source that does not answer leaves the panel, and the index depends on which series are in it | reduced and declared: a source keeps its last download for up to a day on the same instance, with its time in the answer. If two runs still rest on different sources, the answer says that their index values are not directly comparable. A new instance has no earlier download |
+| IMF_WEO was listed under "did not answer" in every run | `core/nowcasting.py` `_source_status` | A source that answered with an annual series, too sparse for a monthly panel, was reported like one that was silent | fixed: `unavailable_sources` and `excluded_sources` are separate |
+| A rank correlation of 1.00 over four sectors | `core/capital_labour.py` `compare`, `core/greek_text.py` | The statistic was stated for three sectors or more | fixed: stated in the text for eight sectors or more. The structured value stays, with `reported_in_text` |
+| The text of an answer and its structured record named different earlier forecasts | `core/provenance.py` `register_forecast` | The showcase computes the forecast several times, and each one was compared with the one before it | fixed: one baseline per request, from an earlier request |
+| English labels, table headers and routing line around a Greek answer | `src/components/kairos/labels.ts`, `core/greek_text.py` `routed` | The interface had one language | fixed: they follow the language of the answer. `router_rationale` keeps the router's own words |
+
+A user's shock (+20%, +10%) is still not computed: no workflow accepts one, and the answer says so.

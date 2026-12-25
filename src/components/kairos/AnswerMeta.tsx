@@ -8,6 +8,7 @@
 import type { ReactNode } from "react";
 
 import { Icon, ICONS } from "./Icon.jsx";
+import { LABELS, type Lang } from "./labels";
 
 type Missing = {
   workflow: string;
@@ -29,6 +30,7 @@ export type Coverage = {
   assumed_sectors?: string[];
   applied_scenario_inputs?: Input[];
   unapplied_scenario_inputs?: Input[];
+  countries?: { country: string; name?: string; with_result: string[]; without_result: string[] }[];
   meaning?: string;
 };
 export type Provenance = {
@@ -47,6 +49,8 @@ export type Provenance = {
       source_as_of?: string | null;
       sources?: string[];
       unavailable_sources?: string[];
+      excluded_sources?: string[];
+      reused_sources?: { source: string; downloaded_at: string }[];
     };
     model?: { name?: string | null; weights_sha256?: string | null };
   } | null;
@@ -69,6 +73,9 @@ const TEXT = {
     none: "none",
     assumed: "reference sector, not named in the question",
     noResult: "no result",
+    country: "Country in the question",
+    figures: "figures from",
+    noFigures: "no separate result from",
     kind: { unsupported: "not supported", skipped: "not run", failed: "failed" },
   },
   el: {
@@ -86,6 +93,9 @@ const TEXT = {
     none: "κανένας",
     assumed: "κλάδος αναφοράς, δεν ορίστηκε στην ερώτηση",
     noResult: "χωρίς αποτέλεσμα",
+    country: "Χώρα της ερώτησης",
+    figures: "τιμές από",
+    noFigures: "χωρίς χωριστό αποτέλεσμα από",
     kind: { unsupported: "δεν υποστηρίζεται", skipped: "δεν εκτελέστηκε", failed: "απέτυχε" },
   },
 } as const;
@@ -102,7 +112,9 @@ export function CoveragePanel({ coverage }: { coverage?: Coverage | null | undef
     missing_sectors = [],
     assumed_sectors = [],
   } = coverage;
-  const { applied_scenario_inputs = [], unapplied_scenario_inputs = [] } = coverage;
+  const { applied_scenario_inputs = [], unapplied_scenario_inputs = [], countries = [] } = coverage;
+  const names = (workflows: string[]) =>
+    workflows.map((w) => components.find((c) => c.workflow === w)?.label ?? w).join(", ");
   const status = coverage.coverage_status;
   return (
     <details
@@ -146,6 +158,17 @@ export function CoveragePanel({ coverage }: { coverage?: Coverage | null | undef
             <dd>{excluded_sectors.join(", ")}</dd>
           </div>
         )}
+        {countries.length > 0 && (
+          <Row name={t.country}>
+            {countries.map((c) => (
+              <li key={c.country}>
+                {c.name ?? c.country}
+                {c.with_result.length > 0 && `. ${cap(t.figures)}: ${names(c.with_result)}`}
+                {c.without_result.length > 0 && `. ${cap(t.noFigures)}: ${names(c.without_result)}`}
+              </li>
+            ))}
+          </Row>
+        )}
         {applied_scenario_inputs.length > 0 && (
           <Row name={t.applied}>
             {applied_scenario_inputs.map((i, k) => (
@@ -178,54 +201,68 @@ export function CoveragePanel({ coverage }: { coverage?: Coverage | null | undef
   );
 }
 
+type RunProps = { provenance?: Provenance | null | undefined; lang?: Lang };
+
 /** One visible line: which job produced the answer, on which deployed revision, and when. */
-export function RunLine({ provenance }: { provenance?: Provenance | null | undefined }) {
+export function RunLine({ provenance, lang = "en" }: RunProps) {
   if (!provenance) return null;
+  const t = LABELS[lang];
   const { job_id, request_id, service_revision, generated_at } = provenance;
   return (
-    <p className="kx-runline" data-testid="run-line">
-      <span>{job_id ? `Job ${job_id}` : `Request ${request_id ?? "unknown"}`}</span>
-      <span>Revision {service_revision ?? "unknown"}</span>
+    <p className="kx-runline" lang={lang} data-testid="run-line">
+      <span>{job_id ? `${t.job} ${job_id}` : `${t.request} ${request_id ?? t.unknown}`}</span>
+      <span>
+        {t.revision} {service_revision ?? t.unknown}
+      </span>
       {generated_at && <span>{utc(generated_at)}</span>}
     </p>
   );
 }
 
 /** The rows of "Analysis details" that identify the run and the inputs of its forecast. */
-export function ProvenanceRows({ provenance }: { provenance?: Provenance | null | undefined }) {
+export function ProvenanceRows({ provenance, lang = "en" }: RunProps) {
   if (!provenance) return null;
   const p = provenance;
+  const t = LABELS[lang];
   const ci = p.forecast?.crisis_index;
   const model = p.forecast?.model;
+  const commitSource = p.code_commit_source
+    ? (t.commitSource[p.code_commit_source] ?? p.code_commit_source)
+    : "";
   const rows: [string, string][] = [
-    ["Job ID", known(p, "job_id")],
+    [t.jobId, known(p, "job_id", lang)],
     [
-      "Request ID",
-      known(p, "request_id") +
-        (p.request_id && p.request_id_origin === "client" ? " (set by the client)" : ""),
+      t.requestId,
+      known(p, "request_id", lang) +
+        (p.request_id && p.request_id_origin === "client" ? ` (${t.byClient})` : ""),
     ],
-    ["Service revision", known(p, "service_revision")],
+    [t.serviceRevision, known(p, "service_revision", lang)],
     [
-      "Code commit",
-      known(p, "code_commit") +
-        (p.code_commit && p.code_commit_source ? ` (${p.code_commit_source})` : ""),
+      t.codeCommit,
+      known(p, "code_commit", lang) + (p.code_commit && commitSource ? ` (${commitSource})` : ""),
     ],
   ];
-  if (p.reference_quarter) rows.push(["Reference quarter", p.reference_quarter]);
-  if (p.generated_at) rows.push(["Generated", utc(p.generated_at)]);
+  if (p.reference_quarter) rows.push([t.quarter, p.reference_quarter]);
+  if (p.generated_at) rows.push([t.generated, utc(p.generated_at)]);
   if (model)
     rows.push([
-      "Forecast model",
-      `${model.name ?? "unknown"}, weights ${model.weights_sha256 ?? "unknown"}`,
+      t.forecastModel,
+      `${model.name ?? t.unknown}, ${t.weights} ${model.weights_sha256 ?? t.unknown}`,
     ]);
   if (ci) {
     rows.push([
-      "Crisis index",
-      `${ci.value ?? "unknown"}, data through ${ci.source_as_of ?? "unknown"}`,
+      t.crisisIndex,
+      `${ci.value == null ? t.unknown : number(ci.value, lang)}, ${t.dataThrough} ${ci.source_as_of ?? t.unknown}`,
     ]);
-    rows.push(["Live sources", ci.sources?.join(", ") || "none"]);
+    rows.push([t.liveSources, ci.sources?.join(", ") || t.none]);
     if (ci.unavailable_sources?.length)
-      rows.push(["Sources without an answer", ci.unavailable_sources.join(", ")]);
+      rows.push([t.noAnswerSources, ci.unavailable_sources.join(", ")]);
+    if (ci.excluded_sources?.length) rows.push([t.excludedSources, ci.excluded_sources.join(", ")]);
+    if (ci.reused_sources?.length)
+      rows.push([
+        t.reusedSources,
+        ci.reused_sources.map((s) => `${s.source} (${utc(s.downloaded_at)})`).join(", "),
+      ]);
   }
   return (
     <>
@@ -239,10 +276,18 @@ export function ProvenanceRows({ provenance }: { provenance?: Provenance | null 
   );
 }
 
-function known(p: Provenance, key: "job_id" | "request_id" | "service_revision" | "code_commit") {
+function known(
+  p: Provenance,
+  key: "job_id" | "request_id" | "service_revision" | "code_commit",
+  lang: Lang,
+) {
   const why = p.unavailable?.[key];
-  return p[key] ?? (why ? `unknown (${why})` : "unknown");
+  const t = LABELS[lang];
+  return p[key] ?? (why ? `${t.unknown} (${t.why[why] ?? why})` : t.unknown);
 }
+
+const number = (v: number, lang: Lang) => (lang === "el" ? String(v).replace(".", ",") : String(v));
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 function utc(iso: string) {
   const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:\+00:00|Z)$/.exec(iso);

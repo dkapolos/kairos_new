@@ -8,6 +8,7 @@ import {
 import TwinView from "./TwinView.jsx";
 import { CoveragePanel, ProvenanceRows, RunLine } from "./AnswerMeta";
 import { Icon, ICONS } from "./Icon.jsx";
+import { LABELS, answerLang, chartCaption, columnLabel } from "./labels";
 import { API, AUTH_HEADERS, PALETTE, currentQuarter } from "./config";
 
 /**
@@ -159,20 +160,22 @@ function SignalMark({ size = 26 }) {
   );
 }
 
-function DataTable({ table, units }) {
+function DataTable({ table, units, lang = "en" }) {
   if (!table || !table.columns) return null;
+  const t = LABELS[lang];
+  const show = (s) => (lang === "el" ? String(s).replace(".", ",") : s);
   const fmt = (v) =>
     typeof v === "number"
-      ? Number.isInteger(v) ? v : v.toFixed(Math.abs(v) < 1 ? 3 : 2)
+      ? Number.isInteger(v) ? v : show(v.toFixed(Math.abs(v) < 1 ? 3 : 2))
       : v === null || v === undefined ? "—" : String(v);
   return (
-    <div className="kx-tablewrap" tabIndex={0} role="group" aria-label="Result table">
+    <div className="kx-tablewrap" tabIndex={0} role="group" aria-label={t.table}>
       <table className="kx-table">
         <thead>
           <tr>{table.columns.map((c, i) => (
             <th key={i} scope="col" title={units?.[c] || undefined}
               className={typeof table.rows[0]?.[i] === "number" ? "num" : undefined}>
-              {c}{units?.[c] ? <small className="kx-unit"> ({units[c]})</small> : null}
+              {columnLabel(c, lang)}{units?.[c] ? <small className="kx-unit"> ({units[c]})</small> : null}
             </th>
           ))}</tr>
         </thead>
@@ -185,13 +188,13 @@ function DataTable({ table, units }) {
         </tbody>
       </table>
       {table.rows.length > 24 && (
-        <div className="kx-tablenote">+{table.rows.length - 24} more rows</div>
+        <div className="kx-tablenote">+{table.rows.length - 24} {t.moreRows}</div>
       )}
     </div>
   );
 }
 
-function ChartView({ chart, unit }) {
+function ChartView({ chart, unit, lang = "en" }) {
   if (!chart || !chart.data || !chart.data.length) return null;
   const { x, y, data } = chart;
   const vals = data.map((d) => d[y]).filter((v) => typeof v === "number");
@@ -200,19 +203,21 @@ function ChartView({ chart, unit }) {
   // Those are part of the picture, not of the answer: role="img" + aria-label gives screen
   // readers one description instead of the raw ticks, and .kx-chart's user-select:none keeps
   // them out of copy/paste and out of any text extraction of the message.
-  const label = `${y}${unit ? ` (${unit})` : ""} by ${x}: ` +
+  const { name: yName, by } = chartCaption(y, x, lang);
+  const label = `${yName}${unit ? ` (${unit})` : ""} ${by}: ` +
     data.slice(0, 5).map((d) => `${d[x]} ${typeof d[y] === "number" ? d[y] : "n/a"}`).join(", ");
   return (
     <figure className="kx-chart" role="img" aria-label={label}>
       <figcaption className="kx-chartcap">
-        <span><strong>{y}</strong>{unit ? ` (${unit})` : ""} by {x}</span>
+        <span><strong>{yName}</strong>{unit ? ` (${unit})` : ""} {by}</span>
       </figcaption>
       <ResponsiveContainer width="100%" height={Math.min(56 + data.length * 30, 460)}>
         <BarChart data={data} layout="vertical" margin={{ top: 8, right: 24, bottom: 8, left: 4 }}>
           <CartesianGrid horizontal={false} stroke={PALETTE.line} />
           <XAxis type="number" domain={[min < 0 ? "auto" : 0, max > 0 ? "auto" : 0]}
             tick={{ fill: PALETTE.soft, fontSize: 12 }} tickLine={false}
-            tickFormatter={(v) => (typeof v === "number" ? String(Number(v.toPrecision(3))) : v)}
+            tickFormatter={(v) => (typeof v !== "number" ? v
+              : lang === "el" ? String(Number(v.toPrecision(3))).replace(".", ",") : String(Number(v.toPrecision(3))))}
             stroke={PALETTE.line} />
           <YAxis type="category" dataKey={x} width={76} interval={0} tickLine={false}
             tick={{ fill: PALETTE.text, fontSize: 12 }} stroke={PALETTE.line} />
@@ -222,7 +227,7 @@ function ChartView({ chart, unit }) {
             contentStyle={{ background: PALETTE.surface, border: `1px solid ${PALETTE.line}`,
               borderRadius: 8, color: PALETTE.text, fontSize: 13 }}
             labelStyle={{ color: PALETTE.soft }} itemStyle={{ color: PALETTE.text }}
-            formatter={(v) => [unit && typeof v === "number" ? `${v} ${unit}` : v, y]} />
+            formatter={(v) => [unit && typeof v === "number" ? `${v} ${unit}` : v, yName]} />
           <Bar dataKey={y} radius={[0, 2, 2, 0]} maxBarSize={22}>
             {data.map((d, i) => (
               <Cell key={i} fill={d[y] < 0 ? PALETTE.warn : PALETTE.teal} />
@@ -280,12 +285,15 @@ function Message({ m }) {
     return (
       <div className="kx-msgrow user">
         <div className="kx-msg">
-          <div className="kx-role">Question</div>
+          <div className="kx-role">{LABELS[answerLang(null, m.text)].question}</div>
           <div className="kx-question">{m.text}</div>
         </div>
       </div>
     );
   }
+  const lang = answerLang(m.coverage, m.text);
+  const t = LABELS[lang];
+  const verdictName = (v) => t.verdict[v] ?? v;
   const review = m.routerCritic && m.routerCritic.verdict && m.routerCritic.verdict !== "not_evaluated"
     ? m.routerCritic : null;
   const hasDetails = m.routed_to || m.model || review || m.rerouted_from || m.provenance;
@@ -295,56 +303,56 @@ function Message({ m }) {
         <div className="kx-author">
           <SignalMark size={18} />
           <span>KAIROS</span>
-          <span className="kx-role">{m.error && !m.text ? "Could not answer" : "Analysis"}</span>
+          <span className="kx-role">{m.error && !m.text ? t.noAnswer : t.analysis}</span>
         </div>
         {/* Anything that questions the answer stays in view, above it. */}
         {m.rerouted_from && (
           <div className="kx-review kx-badge-warn" role="note">
             <Icon d={ICONS.reroute} />
-            <span>Rerouted from '{m.rerouted_from.skill_title}' (automatic review: {m.rerouted_from.reasoning})</span>
+            <span>{t.rerouted} '{m.rerouted_from.skill_title}' ({t.review.toLowerCase()}: {m.rerouted_from.reasoning})</span>
           </div>
         )}
         {review && review.verdict !== "sound" && (
           <div className="kx-review kx-badge-warn" role="note">
             <Icon d={ICONS.warning} />
-            <span>Automatic review: {review.verdict}
+            <span>{t.review}: {verdictName(review.verdict)}
               {review.reasoning ? ` — ${review.reasoning}` : ""}</span>
           </div>
         )}
         {m.verdict?.stance && (
           <div className={`kx-verdict kx-verdict-${m.verdict.stance}`}>
-            <span className="kx-verdict-label">Stance</span>
+            <span className="kx-verdict-label">{t.stance}</span>
             <strong>{m.verdict.stance}</strong>
             <span className="kx-verdict-on">
-              {m.verdict.defensive ? `Least-bad: ${m.verdict.least_bad}` : m.verdict.cell}
+              {m.verdict.defensive ? `${t.leastBad}: ${m.verdict.least_bad}` : m.verdict.cell}
             </span>
           </div>
         )}
         {m.text && <AnswerText text={m.text} />}
-        {m.chart && <ChartView chart={m.chart} unit={m.units?.[m.chart.y]} />}
-        {m.table && <DataTable table={m.table} units={m.units} />}
+        {m.chart && <ChartView chart={m.chart} unit={m.units?.[m.chart.y]} lang={lang} />}
+        {m.table && <DataTable table={m.table} units={m.units} lang={lang} />}
         {m.error && <div className="kx-error" role="alert">{m.error}</div>}
         <CoveragePanel coverage={m.coverage} />
         {hasDetails && (
           <details className="kx-details">
-            <summary><Icon d={ICONS.chevron} />Analysis details</summary>
+            <summary><Icon d={ICONS.chevron} />{t.details}</summary>
             <dl>
-              {m.routed_to && <div><dt>Routed to</dt><dd>{m.routed_to}</dd></div>}
-              {m.model && <div><dt>Model</dt><dd>{m.model}</dd></div>}
+              {m.routed_to && <div><dt>{t.routedTo}</dt><dd>{m.routed_to}</dd></div>}
+              {m.model && <div><dt>{t.model}</dt><dd>{m.model}</dd></div>}
               {review && (
                 <div>
-                  <dt>Automatic review</dt>
-                  <dd>{review.verdict}{review.reasoning ? ` — ${review.reasoning}` : ""}</dd>
+                  <dt>{t.review}</dt>
+                  <dd>{verdictName(review.verdict)}{review.reasoning ? ` — ${review.reasoning}` : ""}</dd>
                 </div>
               )}
               {m.rerouted_from && (
-                <div><dt>Rerouted from</dt><dd>{m.rerouted_from.skill_title}</dd></div>
+                <div><dt>{t.rerouted}</dt><dd>{m.rerouted_from.skill_title}</dd></div>
               )}
-              <ProvenanceRows provenance={m.provenance} />
+              <ProvenanceRows provenance={m.provenance} lang={lang} />
             </dl>
           </details>
         )}
-        <RunLine provenance={m.provenance} />
+        <RunLine provenance={m.provenance} lang={lang} />
       </div>
     </div>
   );

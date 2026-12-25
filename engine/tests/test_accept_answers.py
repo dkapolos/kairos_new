@@ -24,10 +24,11 @@ def failed(name, body, **kw):
 
 
 def test_the_answers_of_this_version_pass(answers):
-    # the stubbed workbook is not the licensed one, so the two checks on its values are exempt here
-    data = {"mean drawdown and R² equal the validated values", "621 of 621 observed rows in each sector"}
+    # the stubbed workbook is not the licensed one and the stubbed showcase is empty, so the checks on their values are exempt here
+    data = {"4_four_sectors": {"mean drawdown and R² equal the validated values", "621 of 621 observed rows in each sector"},
+            "1_general": {"every workflow that ran gives figures for Greece"}, "1_general_adapted": {"every workflow that ran gives figures for Greece"}}
     for n, b in answers.items():
-        assert set(failed(n, b)) <= (data if n == "4_four_sectors" else set()), (n, failed(n, b))
+        assert set(failed(n, b)) <= data.get(n, set()), (n, failed(n, b))
 
 
 @pytest.mark.parametrize("name,edit,expect", [
@@ -35,6 +36,11 @@ def test_the_answers_of_this_version_pass(answers):
     ("1_general", lambda b: b["coverage"].update(unapplied_scenario_inputs=[]), "+20% and +10% are declared as not applied"),
     ("1_general", lambda b: b["router_critic"].update(verdict="sound"), "coverage is partial and the review is not 'sound'"),
     ("2_supply_chain", lambda b: b.update(skill_id="variable_analysis"), "supply_chain_risk ran and nothing replaced it"),
+    ("2_supply_chain", lambda b: b["coverage"].update(countries=[]), "the country of the question is Greece and every workflow is accounted for"),
+    ("2_supply_chain", lambda b: b["coverage"]["countries"][0].update(with_result=[], without_result=["supply_chain_risk"]),
+     "every workflow that ran gives figures for Greece"),
+    ("2_supply_chain", lambda b: b.update(routed_to="Explicit supply-chain question"), "the routing line is in the language of the answer"),
+    ("4_four_sectors", lambda b: b["capital_labour"]["comparison"]["correlation"].update(reported_in_text=True), "no rank correlation is stated for four sectors"),
     ("3_custom_game", lambda b: b["coverage"].update(analyzed_sectors=["N"]), "no analysis of sector N or any other"),
     ("3_custom_game", lambda b: b["user_game"].update(pure_nash_equilibria=[["N", "N"]]), "pure equilibria (I,I) and (N,N)"),
     ("3_custom_game", lambda b: b.update(text=b["text"] + " DEFENSIVE EXIT"), "the fixed game and its policy do not appear"),

@@ -80,7 +80,7 @@ def agent_nowcasting(s: KairosState) -> KairosState:
         "as_of_requested": nc.get("as_of_requested"),
         "data_through": nc.get("data_through"),
         "inputs": nc.get("inputs") or [],
-        "unavailable_sources": nc.get("unavailable_sources") or [],
+        **{k: nc.get(k) or [] for k in ("unavailable_sources", "excluded_sources", "reused_sources")},
         **proj,
     }
     _log(s, f"[Agent 1.5] Nowcast (sources={nc['sources']}, macro CP={macro_cp}) "

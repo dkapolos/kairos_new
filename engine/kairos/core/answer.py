@@ -613,6 +613,8 @@ def _summarize(result: dict) -> dict:
         df = cell_df({"crisis_prob": nc["crisis_prob"]}).sort_values("crisis_prob", ascending=False)
         out["text"] = (f"Macro crisis signal: {nc.get('macro_crisis_prob')}. "
                        f"On alert: {', '.join(nc['alert_countries']) or 'none'}.")
+        if any(str(x).lower().startswith("synthetic") for x in nc.get("sources") or []):
+            out["text"] += " The signal comes from a synthetic series, without enough live data. It does not describe current conditions."
         # Make a backtest (as_of an earlier quarter) visibly different from a
         # live "latest" nowcast, instead of both looking identical. Compare
         # the requested quarter to the actual current one directly — checking

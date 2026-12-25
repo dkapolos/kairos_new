@@ -135,7 +135,7 @@ def fetch_oecd_cli(country_iso3: str = "EA20") -> pd.Series | None:
     return None
 
 
-@cached_fetch()
+@cached_fetch(reuse_s=86400.0)            # one of the crisis index's sources: see nowcasting.REUSE_S
 def fetch_yield_curve(country: str = "EA") -> pd.Series | None:
     """Term spread (10y minus short rate), monthly. Inversion (negative) is the
     classic recession leading signal. Uses ECB SDW for the euro area.
