@@ -572,6 +572,7 @@ def _assemble(live: bool, sector: str = "M",
             pass
         if len(s) >= 12:                       # source must have its own history
             aligned[name] = s
+    raw = dict(aligned)                        # before any gap filling: what each source really delivered
     if not aligned:
         syn = _synthetic_hf()
         return syn, (sources_used + ["synthetic(no-usable-history)"]) if sources_used \
@@ -653,7 +654,22 @@ def _assemble(live: bool, sector: str = "M",
                                        if s.lower().startswith("eurostat")), "Eurostat"),
                      **SOURCE_LABELS}
     final_sources = [col_to_source.get(c, c) for c in df.columns]
+    df.attrs["inputs"] = _describe_inputs(raw, list(df.columns), col_to_source)
     return df, final_sources
+
+
+# sources asked for on every live run; one that is missing from the result did not answer (or lacked history).
+# OECD_CLI is not fetched by design and NewsAggregator joins only once enough months have accumulated.
+_EXPECTED_LIVE = ("GoogleTrends", "GDELT", "YieldCurve", "Unemployment", "RetailTrade", "CreditSpread",
+                  "PolicyUncertainty", "ECB_CISS", "IMF_WEO", "YahooVolatility")
+
+
+def _describe_inputs(raw: dict, columns: list[str], labels: dict[str, str]) -> list[dict]:
+    """One record per live series in the panel: which source, its last observation, and a hash of its values as
+    delivered (before gap filling). Records only; no value is changed."""
+    from .provenance import sha_series
+    return [{"column": c, "source": labels.get(c, c), "last_observation": str(raw[c].index.max().date()),
+             "n_months": int(len(raw[c])), "sha256": sha_series(raw[c])} for c in columns if c in raw]
 
 
 def nowcast(live: bool = True, sector: str = "M", as_of: pd.Timestamp | None = None) -> dict:
@@ -663,6 +679,7 @@ def nowcast(live: bool = True, sector: str = "M", as_of: pd.Timestamp | None = N
     that date — a real point-in-time nowcast (e.g. "what would we have said
     in 2021Q2") rather than always using the latest live data."""
     df, sources = _assemble(live, sector, as_of=as_of)
+    inputs = list(df.attrs.pop("inputs", []))
     # standardize
     z = (df - df.mean()) / (df.std() + 1e-9)
     z = z.dropna(axis=1, how="all")            # drop any all-NaN columns
@@ -724,6 +741,9 @@ def nowcast(live: bool = True, sector: str = "M", as_of: pd.Timestamp | None = N
         # and what's the actual last data point it's based on.
         "as_of_requested": str(as_of.date()) if as_of is not None else None,
         "data_through": str(f.index[-1].date()),
+        # provenance of the live inputs (core/provenance.py)
+        "inputs": inputs,
+        "unavailable_sources": [s for s in _EXPECTED_LIVE if s not in sources] if live else [],
     }
 
 

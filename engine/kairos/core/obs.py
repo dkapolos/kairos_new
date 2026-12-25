@@ -24,6 +24,9 @@ from typing import Any
 
 _REQUEST_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "kairos_request_id", default=None)
+_REQUEST_ID_GENERATED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "kairos_request_id_generated", default=False)
+_JOB_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar("kairos_job_id", default=None)
 _CONFIGURED = False
 
 
@@ -31,12 +34,32 @@ def get_request_id() -> str | None:
     return _REQUEST_ID.get()
 
 
-def set_request_id(value: str | None) -> contextvars.Token:
+def set_request_id(value: str | None, generated: bool = False) -> contextvars.Token:
+    """`generated`: this server made the id up. A client may supply its own (X-Request-ID) for correlation;
+    the two are never presented as the same thing."""
+    _REQUEST_ID_GENERATED.set(bool(value) and generated)
     return _REQUEST_ID.set(value)
+
+
+def request_id_is_generated() -> bool:
+    return _REQUEST_ID_GENERATED.get()
 
 
 def reset_request_id(token: contextvars.Token) -> None:
     _REQUEST_ID.reset(token)
+
+
+def get_job_id() -> str | None:
+    """The background job this code runs in, set by the worker (core/jobs.py, core/jobs_durable.py)."""
+    return _JOB_ID.get()
+
+
+def set_job_id(value: str | None) -> contextvars.Token:
+    return _JOB_ID.set(value)
+
+
+def reset_job_id(token: contextvars.Token) -> None:
+    _JOB_ID.reset(token)
 
 
 class _JsonFormatter(logging.Formatter):
