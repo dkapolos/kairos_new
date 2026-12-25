@@ -74,11 +74,12 @@ from slowapi.util import get_remote_address
 from .core import jobs
 from .core.router import answer
 from .core.answer import summarize, explain_validated, translate_deterministic_text
-from .core.text_qa import strip_chart_residue
+from .core.text_qa import question_language, strip_chart_residue, strip_fences
 from .core.live_context import set_live
 from .core.llm import get_llm
 from .core.model_context import set_model_override
-from .core.obs import fields, get_logger, reset_request_id, set_request_id
+from .core.obs import (fields, get_logger, get_request_id, request_id_is_generated, reset_request_id,
+                       set_request_id)
 from .core.state import current_quarter
 from .data.loader import NACE_SECTORS
 
@@ -131,7 +132,7 @@ class RequestLogMiddleware:
             return
         supplied = dict(scope.get("headers") or []).get(b"x-request-id", b"").decode("latin-1")
         rid = supplied if _REQUEST_ID_OK.match(supplied) else uuid.uuid4().hex[:16]
-        token = set_request_id(rid)
+        token = set_request_id(rid, generated=rid != supplied)
         started = time.monotonic()
         status = 500
 
@@ -562,6 +563,16 @@ def _validate_model(req: AskRequest) -> None:
 
 
 def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
+    """One turn, with the two records every answer carries: `coverage` (what ran, what did not and why) and
+    `provenance` (job and request id, deployed revision and commit, and what a forecast rested on)."""
+    from .core import provenance
+    with provenance.request_scope() as scope:
+        out = _turn(req, on_progress)
+        out["provenance"] = _json_safe(provenance.run_record(req.quarter, scope["forecasts"]))
+    return out
+
+
+def _turn(req: AskRequest, on_progress=None) -> dict[str, Any]:
     """One conversational turn: slot filling + router continuity live in core/conversation.py."""
     from .core.conversation import converse, is_non_answer, rescue
     set_live(req.live)
@@ -579,18 +590,24 @@ def _run_ask(req: AskRequest, on_progress=None) -> dict[str, Any]:
                                 context=(req.resilience_context or prior_results) if discussion else None)
     # keep a compact copy of the latest structured resilience result in the session, so a later
     # discussion-only request can use it without the client resending it
-    fresh = _digest(result.get("resilience_all")) if result.get("skill_id") == "resilience_all" else None
+    fresh = next((_digest(p["resilience_all"]) for p in result.get("components") or [result]
+                  if p.get("skill_id") == "resilience_all" and p.get("resilience_all")), None)
     keep = fresh or (_digest(req.resilience_context) if req.resilience_context else None) or prior_results
     if keep:
         sess["resilience_results"] = keep
     notes = result.get("conversation_notes") or []
     if result.get("needs_clarification"):
         text = "\n\n".join([*notes, result["clarification"]])
+        from .core.coverage import build as build_coverage
+        asked = sess.get("original_question") or req.question
+        cov = result.get("coverage") or build_coverage(asked, {**result, "intended_skill": result.get("intended_skill") or sess.get("skill_id")},
+                                                       question_language(asked) == "el")
         return {"skill_id": "clarify", "routed_to": result["rationale"],
                 "sector": None, "requested_sector": None,
                 "needs_clarification": True, "slot": result.get("slot"),
                 "model": req.model or get_llm().model,
                 "text": text, "table": None, "chart": None, "session": sess, "slots": sess.get("slot_log"),
+                "coverage": _json_safe(cov),
                 "router_critic": result.get("router_critic"),
                 "rerouted_from": result.get("rerouted_from"), "critic": None}
     out = _compose_answer(req, result, sess["original_question"] or req.question)
@@ -619,46 +636,51 @@ def _all_sectors_turn(req: AskRequest, on_progress=None, skill_id: str = "resili
     return result, sess.to_dict()
 
 
-def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, Any]:
-    summary = summarize(result)
+# These skip the explain() narrative pass: their text is a deterministic summary that already says what it
+# rests on. Where a Greek template exists it is written in Greek (core/greek_text.py); the rest is translated
+# with every number and code masked (answer.translate_deterministic_text).
+_NO_EXPLAIN_SKILLS = ("showcase", "data_sources", "source_diagnostic",
+                      "rl_evaluation", "news", "leading_diagnostic",
+                      "resilience_all",      # deterministic synthesis; validated below, never rewritten by an LLM
+                      "resilience_discussion", "capital_labour", "user_game")
+
+
+def _checked_text(req: AskRequest, result: dict, summary: dict, question: str) -> tuple[str, dict[str, Any] | None]:
+    """The text of ONE workflow's answer after its checks, and the record of those checks."""
+    sid = result.get("skill_id")
     text = summary.get("text", "") or ""
-    # List-style skills skip the explain() narrative pass (their text is
-    # already self-describing) — but that text is a deterministic,
-    # English-only f-string, so without a separate step it stayed English
-    # even for a Greek question, purely because of which skill the router
-    # picked. translate_deterministic_text() closes that gap with a
-    # translation-only pass (no added narrative), same "match the
-    # question's language" rule explain() itself follows.
-    _NO_EXPLAIN_SKILLS = ("showcase", "data_sources", "source_diagnostic",
-                         "rl_evaluation", "news", "leading_diagnostic",
-                         "resilience_all",      # deterministic synthesis; validated below, never rewritten by an LLM
-                         "resilience_discussion", "capital_labour")
     qa: dict[str, Any] | None = None
-    if req.explain and result.get("skill_id") not in _NO_EXPLAIN_SKILLS:
+    written = summary.get("language") == question_language(question)       # already in the user's language
+    unapplied = (result.get("coverage") or {}).get("unapplied_scenario_inputs")
+    if req.explain and sid not in _NO_EXPLAIN_SKILLS and unapplied:
+        # The question asks about a shock that no workflow applied. A model asked to explain these results would
+        # read them as its effect, so the deterministic text stands alone.
+        qa = {"kind": "narrative", "passed": True, "violations": [], "withheld": False, "skipped": "scenario_not_applied"}
+    elif req.explain and sid not in _NO_EXPLAIN_SKILLS:
         try:
-            # explain + post-generation QA (verdict/RCA/number consistency, script, truncation);
+            # explain + post-generation QA (verdict/RCA/number consistency, claims, script, truncation);
             # regenerates on violations and withholds the narrative if it still fails.
             extra, qa = explain_validated(question, result, summary)
             if extra:
                 text = text + "\n\n" + extra if text else extra
             elif qa.get("withheld"):
-                text += ("\n\nNarrative explanation withheld: it failed the automatic consistency "
+                text += ("\n\nΤο επεξηγηματικό κείμενο παραλείφθηκε, γιατί δεν πέρασε τους αυτόματους ελέγχους συνέπειας. Τα δομημένα "
+                         "αποτελέσματα δεν επηρεάζονται." if written and question_language(question) == "el" else
+                         "\n\nNarrative explanation withheld: it failed the automatic consistency "
                          "checks (verdict, RCA, numbers, text). The structured analysis above is "
                          "unaffected.")
         except Exception:  # noqa: BLE001
             # Still non-fatal (the structured answer is returned as before),
             # but no longer invisible.
-            _log.warning("narrative explanation failed", exc_info=True,
-                         extra=fields(skill_id=result.get("skill_id")))
-    elif req.explain and result.get("skill_id") in _NO_EXPLAIN_SKILLS:
+            _log.warning("narrative explanation failed", exc_info=True, extra=fields(skill_id=sid))
+    elif req.explain and not written:
         try:
             text = translate_deterministic_text(question, text)
         except Exception:  # noqa: BLE001
-            _log.warning("answer translation failed", exc_info=True,
-                         extra=fields(skill_id=result.get("skill_id")))
-    if result.get("skill_id") == "resilience_all":
-        # every sector's numbers and labels in the final text (translated or not) must match the
-        # structured results; otherwise fall back to the English text generated from them
+            _log.warning("answer translation failed", exc_info=True, extra=fields(skill_id=sid))
+    if sid == "resilience_all":
+        # every sector's numbers and labels in the final text must match the structured results;
+        # otherwise fall back to the English text generated from them
         from .core.resilience_all import check_consistency
         ra = summary.get("cross_sector") or {}
         violations = check_consistency(text, ra) if text else []
@@ -670,7 +692,7 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
         if violations:
             text = ("The cross-sector narrative was withheld: it failed the automatic consistency checks. "
                     "The structured results in `cross_sector` are unaffected.")
-    if result.get("skill_id") == "resilience_discussion":
+    if sid == "resilience_discussion":
         # numbers, sample-size wording and hypothesis labels must match the structured results they came from
         from .core.resilience_discussion import check_discussion
         disc = result.get("resilience_discussion") or {}
@@ -683,7 +705,7 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
         if violations:
             text = ("The discussion was withheld: it failed the automatic consistency checks against the structured "
                     "results. Nothing was recomputed.")
-    if result.get("skill_id") == "capital_labour":
+    if sid == "capital_labour":
         # every sector figure and every claim must match the structured result; otherwise fall back to the
         # English text generated from it
         from .core import capital_labour as CL
@@ -698,6 +720,76 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
         if violations:
             text = ("The capital–labour narrative was withheld: it failed the automatic consistency checks. "
                     "The structured results in `capital_labour` are unaffected.")
+    return strip_fences(text), qa
+
+
+def _sector_table(parts: list[tuple[dict, dict]]) -> pd.DataFrame | None:
+    """One row per sector from the workflows that report by sector, side by side. Values are copied, not computed."""
+    frames = []
+    for result, summary in parts:
+        t = summary.get("table")
+        if result.get("skill_id") not in ("resilience_all", "capital_labour") or t is None or len(t) == 0:
+            continue
+        frames.append(t.rename(columns={"n_countries": "n_countries_" + ("resilience" if result["skill_id"] == "resilience_all" else "capital_labour")}))
+    if not frames:
+        return None
+    out = frames[0]
+    for f in frames[1:]:
+        out = out.merge(f.drop(columns=["name"], errors="ignore"), on="sector", how="outer", sort=False)
+    order = {s: i for i, s in enumerate(dict.fromkeys(s for f in frames for s in f["sector"]))}
+    return out.sort_values("sector", key=lambda c: c.map(order)).reset_index(drop=True)
+
+
+def _forecast_note(result: dict, question: str) -> str:
+    """The provenance paragraph of an answer whose subject is a forecast."""
+    from .core import greek_text, provenance
+    if result.get("skill_id") not in ("forecast_growth", "showcase"):
+        return ""
+    state = result.get("state") or {}
+    if result["skill_id"] == "showcase":
+        block = (result.get("showcase") or {}).get("blocks", {}).get("forecast") or {}
+        state = block.get("result") if isinstance(block.get("result"), dict) else {}
+    rec = (state.get("forecast") or {}).get("provenance")
+    if not rec:
+        return ""
+    el = question_language(question) == "el"
+    return provenance.forecast_text(rec, el, greek_text.country if el else str)
+
+
+def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, Any]:
+    from .core import coverage as COV
+    el = question_language(question) == "el"
+    cov = result.get("coverage")
+    components = result.get("components")
+    pieces: list[tuple[dict, dict]] = []
+    sections: list[dict[str, Any]] = []
+    if components:
+        qas = []
+        for part in components:
+            if part.get("component_error"):
+                continue
+            part = {**part, "coverage": cov, "question": question}
+            sm = {**summarize(part), "analyzed_sectors": COV.analyzed_sectors(part)}
+            t, q = _checked_text(req, part, sm, question)
+            t = "\n\n".join(x for x in (t, _forecast_note(part, question)) if x)
+            pieces.append((part, sm))
+            if q:
+                qas.append({**q, "workflow": part["skill_id"]})
+            sections.append({"workflow": part["skill_id"], "title": COV.label(part["skill_id"], el), "text": strip_chart_residue(t)[0],
+                             "table": _df_to_json(sm.get("table")), "chart": _chart_to_json(sm.get("chart"))})
+        text = "\n\n".join(f"## {x['title'][:1].upper()}{x['title'][1:]}\n{x['text']}" for x in sections)
+        qa = {"kind": "multi_workflow", "passed": all(q["passed"] for q in qas), "violations": [v for q in qas for v in q["violations"]],
+              "withheld": any(q["withheld"] for q in qas), "components": qas} if qas else None
+        showcase_verdict = next((sm.get("verdict") for _, sm in pieces if sm.get("verdict")), None)
+        summary: dict[str, Any] = {"table": _sector_table(pieces), "chart": next((sm["chart"] for p, sm in pieces if p["skill_id"] == "resilience_all" and sm.get("chart")), None),
+                                   "verdict": showcase_verdict}
+    else:
+        summary = {**summarize(result), "analyzed_sectors": (cov or {}).get("analyzed_sectors")}
+        text, qa = _checked_text(req, result, summary, question)
+        text = "\n\n".join(x for x in (text, _forecast_note(result, question)) if x)
+    if cov:
+        # a partial answer opens with what ran and what was not applied, and closes with the list of what did not run
+        text = "\n\n".join(x for x in (COV.opening(cov, el), text, COV.closing(cov, el)) if x)
     text, leaked = strip_chart_residue(text)     # defence in depth: axis ticks never belong in text
     routed = result.get("rationale") or result.get("skill_id", "")
     # Several skills resolve the ACTUAL sector to analyze from the question
@@ -710,9 +802,10 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
     # contract level, instead of only being visible by reading the text).
     sectors_used = result.get("sectors_used")
     all_mode = result.get("skill_id") == "resilience_all"
-    # an all-sectors answer has no single sector: never report the first one as "the" sector
-    actual_sector = (None if all_mode or result.get("skill_id") in ("resilience_discussion", "capital_labour")
-                     else (sectors_used[0] if sectors_used else req.sector))
+    # an all-sectors answer has no single sector: never report the first one as "the" sector. The list comes from
+    # the run itself; the request's own sector is reported separately (`requested_sector`), never as the analysed one.
+    actual_sector = (None if all_mode or components or result.get("skill_id") in ("resilience_discussion", "capital_labour")
+                     else (sectors_used[0] if sectors_used else (req.sector if sectors_used is None else None)))
     # The critic/automatic-review verdicts (kairos/agents/critic.py) were only
     # ever surfaced in the Streamlit dashboard/chat — every React/API consumer
     # was blind to them even though it's a core part of what this session
@@ -738,7 +831,18 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
         "critic": (result.get("state") or {}).get("critic"),
         "home_country": (result.get("home_base") or {}).get("home_country"),
         "option_evaluation": _option_evaluation_json((result.get("state") or {}).get("option_evaluation")),
+        "coverage": _json_safe(cov),
     }
+    if result.get("skill_id") == "user_game":
+        body["user_game"] = summary.get("user_game")
+    if components:      # additive: a multi-workflow answer, part by part, with each part's structured result
+        body["sectors"] = sectors_used
+        body["sections"] = _json_safe(sections)
+        for part, sm in pieces:
+            if part["skill_id"] == "resilience_all":
+                body["cross_sector"] = _json_safe(sm.get("cross_sector"))
+            if part["skill_id"] == "capital_labour":
+                body["capital_labour"] = _json_safe(sm.get("capital_labour"))
     if result.get("skill_id") == "capital_labour":      # additive: present only for capital–labour answers
         body["sectors"] = sectors_used
         body["capital_labour"] = _json_safe(summary.get("capital_labour"))
@@ -1071,7 +1175,9 @@ def ask_async(request: Request, req: AskRequest, _auth: None = Depends(require_a
         # so the interface can use it without any recomputation. `result` is the same body /jobs/{id} would carry;
         # `job_id` is null, so a client that does not know `result` fails visibly instead of polling a job.
         return {"job_id": None, "status": "done", "inline": True, "result": _run_ask(req)}
-    job_id = _create_job_or_429("ask", req.model_dump(), request)
+    # the id of THIS request travels with the job, so the answer can name it (AskRequest ignores the extra key)
+    job_id = _create_job_or_429("ask", {**req.model_dump(), "_request_id": get_request_id(),
+                                        "_request_id_generated": request_id_is_generated()}, request)
     jobs.submit(job_id)
     return {"job_id": job_id}
 
@@ -1087,7 +1193,11 @@ def job_status(request: Request, job_id: str, _auth: None = Depends(require_api_
 
 # ---------------------------------------------------------------- job handlers
 def _ask_handler(payload: dict[str, Any], on_progress) -> dict[str, Any]:
-    return _run_ask(AskRequest(**payload), on_progress=on_progress)
+    token = set_request_id(payload.get("_request_id"), generated=bool(payload.get("_request_id_generated")))
+    try:
+        return _run_ask(AskRequest(**{k: v for k, v in payload.items() if not k.startswith("_")}), on_progress=on_progress)
+    finally:
+        reset_request_id(token)
 
 
 def _news_refresh_handler(payload: dict[str, Any], on_progress) -> dict[str, Any]:

@@ -1,0 +1,368 @@
+"""Greek answers for the deterministic workflows, WRITTEN from the structured results.
+
+These answers used to be English text passed through a language model for translation, which introduced
+misspelt words, stray code fences and once a stronger claim than the source made. Every sentence below is
+fixed text with values copied from the same structured result the English text is written from, so no model
+is involved and nothing needs repairing. Numbers use the Greek decimal comma; NACE codes, variable codes and
+R² are never altered.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from . import nace
+
+SECTIONS_EL = {
+    "A": "Γεωργία, δασοκομία και αλιεία", "B": "Ορυχεία και λατομεία", "C": "Μεταποίηση",
+    "D": "Ηλεκτρισμός και φυσικό αέριο", "E": "Ύδρευση και διαχείριση αποβλήτων", "F": "Κατασκευές",
+    "G": "Χονδρικό και λιανικό εμπόριο", "H": "Μεταφορά και αποθήκευση", "I": "Καταλύματα και εστίαση",
+    "J": "Ενημέρωση και επικοινωνία", "K": "Χρηματοπιστωτικές και ασφαλιστικές δραστηριότητες",
+    "L": "Διαχείριση ακίνητης περιουσίας", "M": "Επαγγελματικές, επιστημονικές και τεχνικές δραστηριότητες",
+    "N": "Διοικητικές και υποστηρικτικές δραστηριότητες", "O": "Δημόσια διοίκηση και άμυνα", "P": "Εκπαίδευση",
+    "Q": "Υγεία και κοινωνική μέριμνα", "R": "Τέχνες, διασκέδαση και ψυχαγωγία", "S": "Άλλες υπηρεσίες",
+}
+BANDS_EL = {
+    "C10-C12": "Τρόφιμα, ποτά και καπνός", "D-E": "Ενέργεια, ύδρευση και απόβλητα", "J62-J63": "Πληροφορική",
+    "M-N": "Επαγγελματικές και διοικητικές δραστηριότητες", "O-Q": "Δημόσια διοίκηση, εκπαίδευση και υγεία",
+    "R-S": "Τέχνες, ψυχαγωγία και άλλες υπηρεσίες",
+}
+COUNTRY_EL = {
+    "AUT": "Αυστρία", "BEL": "Βέλγιο", "DNK": "Δανία", "FIN": "Φινλανδία", "DEU": "Γερμανία", "NLD": "Ολλανδία",
+    "SWE": "Σουηδία", "FRA": "Γαλλία", "ITA": "Ιταλία", "ESP": "Ισπανία", "PRT": "Πορτογαλία", "GRC": "Ελλάδα",
+    "BGR": "Βουλγαρία", "HRV": "Κροατία", "CZE": "Τσεχία", "EST": "Εσθονία", "HUN": "Ουγγαρία", "LVA": "Λετονία",
+    "LTU": "Λιθουανία", "POL": "Πολωνία", "ROU": "Ρουμανία", "SVK": "Σλοβακία", "SVN": "Σλοβενία",
+}
+MANY = 8                                 # above this many sectors, per-sector details beyond the level go on one line
+NOT_ESTIMABLE_EL = "Δεν εκτιμάται με τα διαθέσιμα δεδομένα"
+
+
+def sector_name(code: str) -> str:
+    if code in SECTIONS_EL:
+        return SECTIONS_EL[code]
+    if code in BANDS_EL:
+        return BANDS_EL[code]
+    return f"υποκλάδος του {code[0]}, {SECTIONS_EL[code[0]]}" if code[:1] in SECTIONS_EL else code
+
+
+def country(code: str) -> str:
+    return COUNTRY_EL.get(code, code)
+
+
+def num(x: Any, nd: int | None = None) -> str:
+    if x is None:
+        return "μ.δ."
+    s = f"{x:.{nd}f}" if nd is not None else str(x)
+    return s.replace(".", ",")
+
+
+def pct(x: float | None, nd: int = 1, signed: bool = False) -> str:
+    if x is None:
+        return "μ.δ."
+    v = 100 * float(x)
+    if abs(v) < 0.5 * 10 ** (-nd):
+        v = 0.0
+    return (f"{v:+.{nd}f}%" if signed else f"{v:.{nd}f}%").replace(".", ",")
+
+
+def _klados(codes: list[str]) -> str:
+    return ("κλάδος " if len(codes) == 1 else "κλάδοι ") + ", ".join(codes)
+
+
+# --------------------------------------------------------------- resilience by sector
+_REASON_EL = (
+    ("the source workbook has no value-added rows", "το αρχείο δεδομένων δεν έχει παρατηρήσεις προστιθέμενης αξίας"),
+    ("too few cells with data", "πολύ λίγες χώρες με δεδομένα"), ("no countries with data", "καμία χώρα με δεδομένα"),
+    ("unsupported sector code", "μη υποστηριζόμενος κωδικός κλάδου"), ("analysis error", "σφάλμα ανάλυσης"),
+)
+
+
+def reason(text: str | None) -> str:
+    t = text or ""
+    return next((el for en, el in _REASON_EL if en in t), t or "άγνωστη αιτία")
+
+
+def resilience_all(res: dict[str, Any]) -> str:
+    done = [s for s in res["sectors"] if s["status"] == "completed"]
+    obs = [s for s in done if s["evidence_class"] == "observed"]
+    exp = [s for s in done if s["evidence_class"] != "observed"]
+    req = res["requested_sectors"]
+    L: list[str] = []
+    bad = ", ".join(f"κλάδος {f['sector']} ({reason(f['reason'])})" for f in res["failed_sectors"])
+    if res["status"] == "failed":
+        return f"Διακλαδική θεσμική ανθεκτικότητα: κανένας ζητούμενος κλάδος δεν αναλύθηκε ({bad})."
+    head = "Διακλαδική θεσμική ανθεκτικότητα"
+    L.append(f"{head}: αναλύθηκαν και οι {len(req)} κλάδοι που ζητήθηκαν." if res["status"] == "complete" and len(req) > 1
+             else f"{head}: αναλύθηκε ο κλάδος που ζητήθηκε." if res["status"] == "complete"
+             else f"{head}, μερικό αποτέλεσμα: αναλύθηκαν {len(done)} από {len(req)} κλάδους. Δεν αναλύθηκαν: {bad}.")
+    L.append((f"Παρατηρήσεις: {len(obs)} κλάδοι στηρίζονται εξ ολοκλήρου σε πραγματικά δεδομένα" if len(obs) != 1
+              else "Παρατηρήσεις: 1 κλάδος στηρίζεται εξ ολοκλήρου σε πραγματικά δεδομένα")
+             + (f" και {len(exp)} εν μέρει σε συνθετικές τιμές. Συγκρίνονται μόνο οι πρώτοι." if exp else "."))
+    cmp_ = res["comparison"]
+    by = {s["sector"]: s for s in obs}
+    if not obs:
+        L += ["", "Κανένας κλάδος δεν στηρίζεται εξ ολοκλήρου σε παρατηρήσεις, οπότε δεν γίνεται σύγκριση."]
+    else:
+        lv = cmp_["ranked_by_resilience_level"]
+        L += ["", "## Επίπεδο ανθεκτικότητας",
+              "Μετρά πόσο έπεσε η πραγματική προστιθέμενη αξία γύρω από τις κρίσεις. Μικρότερη πτώση σημαίνει μεγαλύτερη ανθεκτικότητα."]
+        L += [f"• κλάδος {r['sector']} ({sector_name(r['sector'])}): μέση πτώση {pct(r['mean_drawdown'])}" for r in lv]
+        if len(lv) >= 2:
+            L.append(f"Η μικρότερη μέση πτώση είναι στον κλάδο {lv[0]['sector']} και η μεγαλύτερη στον κλάδο {lv[-1]['sector']}. Η βαθμολογία "
+                     "0–100 κανονικοποιείται μέσα σε κάθε κλάδο, γι’ αυτό μεταξύ κλάδων συγκρίνεται μόνο η μέση πτώση.")
+        r2s = cmp_["ranked_by_r2"]
+        L += ["", "## Ερμηνευτική ικανότητα του θεσμικού υποδείγματος (R²)",
+              "Το R² δείχνει πόσο καλά περιγράφει το υπόδειγμα (CPI, ECI, τύποι VoC) τις διαφορές ανάμεσα στις χώρες, μέσα στο ίδιο δείγμα. "
+              "Δεν είναι επίπεδο ανθεκτικότητας, ούτε μερίδιο εξάρτησης, ούτε ένδειξη αιτιότητας."]
+        many = len(obs) > MANY
+        if many:                                  # nineteen bullets three times over is not readable: one line, same values
+            L.append(", ".join(f"κλάδος {r['sector']} R²={num(r['r2'], 3)}" for r in r2s) + ".")
+        else:
+            L += [f"• κλάδος {r['sector']}: R²={num(r['r2'], 3)}" + (f", n παλινδρόμησης = {by[r['sector']]['explanatory_power']['n_regression']}"
+                                                                   if by[r["sector"]]["explanatory_power"]["n_regression"] is not None else "") for r in r2s]
+        none = [s["sector"] for s in obs if s["explanatory_power"]["r2"] is None]
+        if none:
+            L.append(f"Δεν υπάρχει R² για: {_klados(none)}.")
+        het = cmp_["heterogeneity"]
+        L += ["", "## Δείγμα και περιορισμοί"]
+        gaps = [s for s in obs if s["data_coverage"] and s["data_coverage"]["source_rows"] != s["data_coverage"]["panel_rows"]]
+        if many and not gaps:
+            L.append("Κάθε κλάδος έχει πλήρη κάλυψη πηγής στο ετήσιο πάνελ.")
+        for s in gaps if many else obs:
+            cv, most, least = s["data_coverage"], s["most_resilient_countries"][:1], s["least_resilient_countries"][:1]
+            L.append(f"• κλάδος {s['sector']}: πίνακας {s['sample']['n_countries']} χωρών"
+                     + (f", παρατηρήσεις πηγής {cv['source_rows']} από {cv['panel_rows']}" if cv else "")
+                     + (f", μεγαλύτερη ανθεκτικότητα {country(most[0]['country'])} ({most[0]['voc']})" if most else "")
+                     + (f", μικρότερη {country(least[0]['country'])} ({least[0]['voc']})" if least else ""))
+        ns = het["n_regression_range"]
+        if ns and len(obs) > 1:
+            L.append(f"Οι παλινδρομήσεις έχουν ίδιο μέγεθος δείγματος (n = {ns[0]})." if ns[0] == ns[1]
+                     else f"Τα δείγματα των παλινδρομήσεων διαφέρουν (n από {ns[0]} έως {ns[1]}).")
+        if len(obs) > 1:
+            L.append(("Η εξειδίκευση του υποδείγματος είναι κοινή" if het["same_specification"] and het["specifications"]
+                      else "Η εξειδίκευση του υποδείγματος διαφέρει μεταξύ κλάδων, άρα τα R² συγκρίνονται δυσκολότερα")
+                     + (" και καλύπτεται ο ίδιος αριθμός κρίσεων." if het["same_crisis_coverage"] else " και η κάλυψη των κρίσεων διαφέρει."))
+            ov = het["overlapping_sectors"]
+            if ov:
+                L.append("Επικαλυπτόμενοι κλάδοι, όχι ανεξάρτητες παρατηρήσεις: " + (", ".join(f"{a} και {b}" for a, b in ov) if len(ov) <= 6
+                         else f"{len(ov)} ζεύγη, στα δομημένα αποτελέσματα") + ".")
+    if exp:
+        L += ["", "## Διερευνητικά αποτελέσματα",
+              "Σε αυτούς τους κλάδους μπαίνουν συνθετικές τιμές. Μένουν έξω από κάθε σύγκριση και κατάταξη."]
+        L += [f"• κλάδος {s['sector']} ({sector_name(s['sector'])}), διερευνητικό: μέση πτώση {pct(s['resilience_level']['mean_drawdown'])}, "
+              f"R²={num(s['explanatory_power']['r2'], 3)}" + (f", παρατηρήσεις πηγής {s['data_coverage']['source_rows']} από {s['data_coverage']['panel_rows']}"
+                                                              if s["data_coverage"] else "") for s in exp]
+    L += ["", "Η ανάλυση δίνει p-values των συντελεστών, όχι διάστημα εμπιστοσύνης για το R². Τα αποτελέσματα είναι περιγραφικά, από λίγες χώρες "
+              "και λίγες κρίσεις, και δεν τεκμηριώνουν αιτιακό μηχανισμό."]
+    return "\n".join(L)
+
+
+# --------------------------------------------------------------- capital and labour
+CATEGORY_EL = {
+    "capital_up_labour_down": "κεφάλαιο πάνω, απασχόληση κάτω", "capital_up_labour_up": "και τα δύο πάνω",
+    "capital_down_labour_down": "και τα δύο κάτω", "capital_down_labour_up": "κεφάλαιο κάτω, απασχόληση πάνω",
+    "indeterminate": "χωρίς σαφή κατεύθυνση",
+}
+
+
+def _g(x: float | None) -> str:
+    return "μ.δ." if x is None else f"{100 * x:+.2f}%".replace(".", ",")
+
+
+def capital_labour(res: dict[str, Any], asks_proxy: bool = False) -> str:
+    done = [r for r in res["sectors"] if r["status"] == "completed"]
+    obs = [r for r in done if r["evidence_class"] == "observed"]
+    exp = [r for r in done if r["evidence_class"] != "observed"]
+    p0, p1 = res["period"]
+    if not done:
+        return (f"Κοινές κινήσεις κεφαλαίου και εργασίας: δεν υπάρχει διαθέσιμο αποτέλεσμα για τους κλάδους που ζητήθηκαν. Δεν χρησιμοποιήθηκαν "
+                f"συνθετικές τιμές. Υποκατάσταση: {NOT_ESTIMABLE_EL}. Επιδεκτικότητα στην αυτοματοποίηση: δεν αξιολογείται.")
+    L = [f"Κοινές κινήσεις κεφαλαίου και εργασίας, {p0}–{p1} (EU KLEMS). Δίνεται ο μέσος ετήσιος ρυθμός τάσης, ως διάμεσος των χωρών. Το κεφάλαιο "
+         "είναι το πραγματικό απόθεμα, όχι η ροή των επενδύσεων."]
+    if res["status"] == "partial":
+        L.append(f"Μερικό αποτέλεσμα: αναλύθηκαν {len(done)} από {len(res['requested_sectors'])} κλάδους. Δεν αναλύθηκαν: "
+                 + ", ".join(f"κλάδος {f['sector']}" for f in res["failed_sectors"]) + ".")
+    for r in obs:
+        g = r["growth_per_year"]
+        L.append(f"• κλάδος {r['sector']} ({sector_name(r['sector'])}): κεφάλαιο {_g(g['capital'])}, απασχόληση {_g(g['employment'])}, ώρες {_g(g['hours'])}, "
+                 f"πραγματική προστιθέμενη αξία {_g(g['value_added'])}. Κατεύθυνση: {CATEGORY_EL[r['co_movement']['category']]} "
+                 f"({r['sample']['n_countries']} χώρες).")
+    down = [r["sector"] for r in obs if r["co_movement"]["output_decline"]]
+    if down:
+        L.append(f"Στους κλάδους {', '.join(down)} πέφτει και η πραγματική προστιθέμενη αξία, οπότε η πτώση της απασχόλησης δεν αποδίδεται σε υποκατάσταση."
+                 if len(down) > 1 else
+                 f"Στον κλάδο {down[0]} πέφτει και η πραγματική προστιθέμενη αξία, οπότε η πτώση της απασχόλησης δεν αποδίδεται σε υποκατάσταση.")
+    if exp:
+        L.append(f"Διερευνητικά, με συνθετικές τιμές, εκτός σύγκρισης: {_klados([r['sector'] for r in exp])}.")
+    c = (res.get("comparison") or {}).get("correlation")
+    if c and c.get("value") is not None:
+        L.append(f"Σε {c['n']} κλάδους, η συσχέτιση κατάταξης της αύξησης κεφαλαίου με την αύξηση απασχόλησης είναι {num(c['value'], 2)}. "
+                 "Είναι περιγραφική συσχέτιση, όχι ελαστικότητα υποκατάστασης.")
+    L += ["", f"Οι κοινές κινήσεις δεν δείχνουν υποκατάσταση, αυτοματοποίηση ή αιτιακή επίδραση. Ελαστικότητα υποκατάστασης: {NOT_ESTIMABLE_EL}, γιατί δεν "
+              "υπάρχει κόστος χρήσης κεφαλαίου. Επιδεκτικότητα στην αυτοματοποίηση: δεν αξιολογείται, γιατί δεν υπάρχει κατάλληλη μεταβλητή."]
+    if asks_proxy:
+        L.append("Για ρομπότ, περιεχόμενο εργασιών ή έκθεση στην τεχνητή νοημοσύνη δεν υπάρχει μεταβλητή στα δεδομένα.")
+    return "\n".join(L)
+
+
+# --------------------------------------------------------------- showcase
+_BLOCK_EL = {
+    "forecast": "πρόβλεψη ανάπτυξης", "nowcast": "ένδειξη κρίσης", "supply_chain": "εφοδιαστική αλυσίδα", "cross_sector": "διάχυση μεταξύ κλάδων",
+    "valuation": "αποτίμηση", "competition": "ανταγωνισμός", "robustness": "οικονομετρικοί έλεγχοι", "source_diagnostic": "διάγνωση πηγών",
+    "resilience_annual": "ετήσια ανθεκτικότητα", "resilience_walkforward": "ανθεκτικότητα εκτός δείγματος", "resilience_quarterly": "τριμηνιαία ανθεκτικότητα",
+    "recovery": "ταχύτητα ανάκαμψης", "governance": "διακυβέρνηση", "cross_country": "διάχυση μεταξύ χωρών", "convergence": "σύγκλιση",
+    "mc2_backtest": "backtest κρίσεων (MC-2)", "mc3_bootstrap": "διαστήματα bootstrap (MC-3)", "variable_analysis": "οικονομετρική ανάλυση μεταβλητών",
+}
+_STANCE_EL = {"ABANDON": "ABANDON (καμία είσοδος δεν συνιστάται τώρα)", "HOLD": "HOLD (όχι άμεση είσοδος)", "EXERCISE": "EXERCISE (είσοδος)"}
+_DIRECTION_EL = {
+    "higher governance → more resilient": "υψηλότερη διακυβέρνηση συμβαδίζει με μεγαλύτερη ανθεκτικότητα",
+    "higher governance → less resilient": "υψηλότερη διακυβέρνηση συμβαδίζει με μικρότερη ανθεκτικότητα", "no clear direction": "χωρίς σαφή κατεύθυνση",
+}
+_CONVERGENCE_EL = {"institutions add signal beyond convergence": "οι θεσμοί προσθέτουν πληροφορία πέρα από τη σύγκλιση"}
+
+
+def _money(x: Any) -> str:
+    return f"{float(x):,.1f}".replace(",", " ").replace(".", ",").replace(" ", ".") + " εκατ. €"
+
+
+def showcase(sh: dict[str, Any]) -> str:
+    from .coverage import _block_problem
+    blocks = sh.get("blocks") or {}
+    ok = [b for b, v in blocks.items() if _block_problem(v) is None]
+    no = [b for b in blocks if b not in ok]
+    sec = sh.get("sector")
+
+    def g(name: str) -> dict[str, Any]:
+        r = blocks[name].get("result") if name in ok else None
+        return r if isinstance(r, dict) else {}
+
+    L = [f"Επίδειξη πλαισίου στον κλάδο {sec} ({sector_name(sec)}). Αποτέλεσμα έδωσαν {len(ok)} από {len(blocks)} βήματα. Η ολοκλήρωση ενός βήματος δεν "
+         "αποτελεί επιστημονική επικύρωση. Μέρος των εισόδων είναι προσομοιωμένο ή συνθετικό."]
+    v = sh.get("verdict")
+    if v:
+        L.append(f"• Στάση πολιτικής: {_STANCE_EL.get(v['stance'], v['stance'])}. "
+                 + (f"Λιγότερο δυσμενής επιλογή: {country(v['least_bad'])}." if v.get("defensive") and v.get("least_bad") else
+                    f"Πρώτη χώρα: {country(v['cell'])}." if v.get("cell") else ""))
+    gr = (g("forecast").get("forecast") or {}).get("annual_growth") or {}
+    if gr:
+        top, lo = max(gr, key=gr.get), min(gr, key=gr.get)
+        L.append(f"• Πρόβλεψη ανάπτυξης: υψηλότερη {country(top)} ({pct(gr[top], signed=True)}), χαμηλότερη {country(lo)} ({pct(gr[lo], signed=True)}).")
+    nc = g("nowcast").get("nowcast") or {}
+    cp = nc.get("crisis_prob")
+    if isinstance(cp, dict) and cp:
+        vals = [float(x) for x in cp.values()]
+        L.append(f"• Ένδειξη κρίσης: μέση πιθανότητα {pct(sum(vals) / len(vals), 0)} σε {len(vals)} χώρες, {sum(x >= 0.4 for x in vals)} σε αυξημένη επιφυλακή.")
+    sc = g("supply_chain").get("supply_chain") or {}
+    if sc.get("risk_score"):
+        w = max(sc["risk_score"], key=sc["risk_score"].get)
+        L.append(f"• Εφοδιαστική αλυσίδα: υψηλότερος δείκτης κινδύνου {country(w)} ({num(sc['risk_score'][w])} στα 100). Τα μερίδια προμηθευτών είναι προσομοιωμένα.")
+    cs = g("cross_sector").get("cross_sector") or {}
+    if cs:
+        L.append(f"• Διάχυση μεταξύ κλάδων: R²={num((cs.get('spillover', {}).get('overall') or {}).get('r2'))}, "
+                 f"{sum(bool(x.get('significant')) for x in cs.get('granger', []))} στατιστικά σημαντικές σχέσεις Granger.")
+    npv = {c: d for c, d in (g("valuation").get("npv") or {}).items() if isinstance(d, dict) and isinstance(d.get("expanded_npv"), (int, float))}
+    if npv:
+        b = max(npv, key=lambda c: npv[c]["expanded_npv"])
+        L.append(f"• Αποτίμηση: μεγαλύτερη διευρυμένη NPV {country(b)} ({_money(npv[b]['expanded_npv'])}). Η απόλυτη NPV ακολουθεί το μέγεθος του κλάδου.")
+    rl = g("competition").get("competitive_rl") or {}
+    if rl.get("recommended_competitive_stance"):
+        L.append(f"• Ανταγωνισμός (σταθερό παίγνιο και πολιτική RL): {rl['recommended_competitive_stance']}.")
+    ra = g("resilience_annual")
+    if ra:
+        L.append(f"• Ετήσια θεσμική ανθεκτικότητα: R²={num((ra.get('regression') or {}).get('r2'))}, υψηλότερη μέση βαθμολογία ο τύπος {ra.get('most_resilient_voc', 'μ.δ.')}.")
+    rq = g("resilience_quarterly")
+    if "r2" in rq:
+        L.append(f"• Τριμηνιαία ανθεκτικότητα (n={rq.get('n_observations')}): R²={num(rq['r2'])}, διάστημα 95% [{num(rq.get('r2_ci_low'))}· {num(rq.get('r2_ci_high'))}].")
+    if "r2" in g("recovery"):
+        L.append(f"• Ταχύτητα ανάκαμψης: R²={num(g('recovery')['r2'])}.")
+    gv = g("governance")
+    if "r2_governance_index" in gv:
+        L.append(f"• Διακυβέρνηση (WGI): R²={num(gv['r2_governance_index'])}, {_DIRECTION_EL.get(gv.get('direction', ''), 'συσχέτιση χωρίς αιτιακή ερμηνεία')}.")
+    cv = g("convergence")
+    if cv.get("verdict"):
+        L.append(f"• Σύγκλιση: {_CONVERGENCE_EL.get(cv['verdict'], cv['verdict'])}.")
+    mc = g("mc2_backtest").get("metrics") or {}
+    if {"detection_rate", "fp_rate"} <= set(mc):
+        L.append(f"• Backtest κρίσεων (MC-2, {g('mc2_backtest').get('n_sims')} προσομοιώσεις): εντοπισμός {pct(mc['detection_rate']['mean'], 0)}, "
+                 f"ψευδείς συναγερμοί {pct(mc['fp_rate']['mean'], 0)}.")
+    va = g("variable_analysis")
+    if va.get("pair"):
+        L.append(f"• Μεταβλητές {va['pair'].replace(' vs ', ' και ')}: ελαστικότητα {num(va.get('fe_loglog_elasticity'))}, συσχέτιση επιπέδων {num(va.get('level_correlation'))}. "
+                 "Περιγράφουν κοινή κίνηση, όχι αιτία.")
+    if no:
+        L.append("• Δεν έδωσαν αποτέλεσμα: " + ", ".join(_BLOCK_EL.get(b, b) for b in no) + ".")
+    return "\n".join(L)
+
+
+# --------------------------------------------------------------- single-sector summaries
+def _sec(state: dict[str, Any], result: dict[str, Any]) -> str:
+    return (result.get("sectors_used") or [state.get("sector")])[0]
+
+
+def supply_chain(state: dict[str, Any], result: dict[str, Any], countries: list[str]) -> str:
+    sc = state["supply_chain"]
+    risk, by, sec = sc["risk_score"], sc["by_country"], _sec(state, result)
+    order = sorted(risk, key=risk.get, reverse=True)
+    L = [f"Κίνδυνος εφοδιαστικής αλυσίδας στον κλάδο {sec} ({sector_name(sec)}), γενική εικόνα χωρίς σενάριο.",
+         f"Υψηλότερος δείκτης κινδύνου: {country(order[0])} ({num(risk[order[0]])} στα 100, HHI {num(by[order[0]]['hhi'])}). Χώρες πάνω από το όριο 55: "
+         + (", ".join(country(c) for c in sc["bottlenecks"]) or "καμία") + "."]
+    for c in countries:
+        if c in risk:
+            d = by[c]
+            L.append(f"{country(c)}: δείκτης {num(risk[c])} στα 100, θέση {order.index(c) + 1} από {len(order)}, HHI {num(d['hhi'])}"
+                     + (f", μερίδιο μεγαλύτερου προμηθευτή {pct(d['top_supplier_share'])}" if d.get("top_supplier_share") is not None else "")
+                     + (f", επίπεδο που δεσμεύει {d['binding_tier']}" if d.get("binding_tier") else "") + ".")
+    L += ["", "Τι είναι παρατηρημένο και τι όχι:",
+          "• Παρατηρημένο: ο δείκτης CPI κάθε χώρας.",
+          "• Από υπόδειγμα: η πιθανότητα κρίσης ανά χώρα και η ενίσχυση της διακύμανσης από βαθμίδα σε βαθμίδα.",
+          "• Προσομοιωμένο: τα μερίδια προμηθευτών, και άρα ο HHI, παράγονται ανά τύπο VoC. Δεν είναι στοιχεία εισαγωγών ή προμηθευτών.",
+          "Ο δείκτης είναι συγκριτικός. Δεν μετρά κόστος, παραγωγή ή προστιθέμενη αξία."]
+    return "\n".join(L)
+
+
+def variable_analysis(va: dict[str, Any]) -> str | None:
+    if "error" in va or "pair" not in va:
+        return None
+    g = "· ".join(f"{k}: p={num(v)}" for k, v in (va.get("granger_pvalues") or {}).items()) or "μ.δ."
+    return (f"{va['pair'].replace(' vs ', ' και ')}, κλάδος {va.get('sector')} (n={va['n_obs']}, {va['n_countries']} χώρες). Συσχέτιση επιπέδων {num(va['level_correlation'])}, "
+            f"συσχέτιση ρυθμών μεταβολής {num(va['growth_correlation'])}. Ελαστικότητα λογαρίθμων με σταθερές επιδράσεις χώρας {num(va['fe_loglog_elasticity'])}, "
+            f"R² εντός χωρών {num(va['fe_within_r2'])}. Granger: {g}. Το R² δείχνει κοινή διακύμανση, όχι μερίδιο εξάρτησης. Η ελαστικότητα συνδέει δύο "
+            "όγκους και δεν δίνει το αποτέλεσμα μιας μεταβολής τιμών. Το Granger δείχνει χρονική προήγηση, όχι αιτία.")
+
+
+def forecast_growth(state: dict[str, Any], result: dict[str, Any], countries: list[str]) -> str:
+    fc, sec = state["forecast"]["annual_growth"], _sec(state, result)
+    order = sorted(fc, key=fc.get, reverse=True)
+    L = [f"Πρόβλεψη ετήσιας ανάπτυξης στον κλάδο {sec} ({sector_name(sec)}), μετά τη διόρθωση για την πιθανότητα κρίσης. Υψηλότερη: {country(order[0])} "
+         f"({pct(fc[order[0]], signed=True)}). Χαμηλότερη: {country(order[-1])} ({pct(fc[order[-1]], signed=True)})."]
+    L += [f"{country(c)}: {pct(fc[c], signed=True)}, θέση {order.index(c) + 1} από {len(order)}." for c in countries if c in fc]
+    return "\n".join(L)
+
+
+def crisis_nowcast(state: dict[str, Any], result: dict[str, Any], countries: list[str]) -> str:
+    nc, sec = state["nowcast"], _sec(state, result)
+    cp = nc["crisis_prob"]
+    al = nc.get("alert_countries") or []
+    L = [f"Ένδειξη κρίσης στον κλάδο {sec} ({sector_name(sec)}). Μακροοικονομικό σήμα: {num(nc.get('macro_crisis_prob'))} στην κλίμακα 0–1. Σε επιφυλακή: "
+         + (", ".join(country(c) for c in al) or "καμία χώρα") + "."]
+    L += [f"{country(c)}: πιθανότητα {pct(float(cp[c]))}." for c in countries if c in cp]
+    return "\n".join(L)
+
+
+def competition(state: dict[str, Any], result: dict[str, Any]) -> str:
+    gt, rl, sec = state["game_theory"], state["competitive_rl"], _sec(state, result)
+    eq = "· ".join(" / ".join(map(str, n["profile"])) for n in gt["nash_equilibria"]) or "καμία"
+    return (f"Ανταγωνισμός στον κλάδο {sec} ({sector_name(sec)}). Το σταθερό παίγνιο του KAIROS (EXPAND, HOLD, EXIT, με αποδοχές που ορίζει το ίδιο το σύστημα) έχει "
+            f"ισορροπία Nash: {eq}. Επίπεδο κρίσης που χρησιμοποιήθηκε: {num(gt['crisis_level'])}. Χωριστά, η πολιτική ενισχυτικής μάθησης προτείνει: "
+            f"{rl['recommended_competitive_stance']} (εκπαιδευμένη: {'ναι' if rl['trained'] else 'όχι'}). Και τα δύο αφορούν προσομοίωση, όχι πραγματικές εταιρείες.")
+
+
+def resilience(rb: dict[str, Any]) -> str | None:
+    rank, voc = rb.get("ranking") or {}, rb.get("voc") or {}
+    if not rank.get("most_resilient"):
+        return None
+    f = lambda rows: ", ".join(f"{country(c['country'])} ({c['voc']})" for c in rows)  # noqa: E731
+    r2 = (voc.get("regression") or {}).get("r2")
+    sec = rank.get("sector")
+    return (f"Θεσμική ανθεκτικότητα στον κλάδο {sec} ({sector_name(sec)}). Πιο ανθεκτικές χώρες: {f(rank['most_resilient'][:3])}. Λιγότερο ανθεκτικές: "
+            f"{f(rank['least_resilient'][:2])}." + (f" Το θεσμικό υπόδειγμα έχει R²={num(r2, 3)} μέσα στο δείγμα. Αυτό είναι μέτρο προσαρμογής, όχι μερίδιο "
+                                                    "εξάρτησης ούτε αιτιακή ένδειξη." if r2 is not None else ""))
