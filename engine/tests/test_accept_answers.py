@@ -8,9 +8,15 @@ import accept_answers as ACC
 from test_live_question_regressions import AUTH, world  # noqa: F401  (fixture)
 
 
+_ANSWERS: dict = {}
+
+
 @pytest.fixture
-def answers(world):  # noqa: F811
-    return {n: world.client.post("/ask", json={"question": q}, headers=AUTH).json() for n, q in ACC.QUESTIONS.items()}
+def answers(request):
+    if not _ANSWERS:                             # asked once for the whole file; every test gets its own copy
+        client = request.getfixturevalue("world").client
+        _ANSWERS.update({n: client.post("/ask", json={"question": q}, headers=AUTH).json() for n, q in ACC.QUESTIONS.items()})
+    return copy.deepcopy(_ANSWERS)
 
 
 def failed(name, body, **kw):

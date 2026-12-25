@@ -1,5 +1,6 @@
 """Shared test fixtures."""
 import socket
+import sys
 
 import pytest
 
@@ -30,3 +31,13 @@ def no_network(monkeypatch):
     live_cache._CACHE.clear()            # nothing fetched by an earlier test may leak in
     yield
     live_cache._CACHE.clear()
+
+
+@pytest.fixture(autouse=True)
+def _own_request_budget():
+    """The service-wide limit (120 requests in any 60 s) counts the whole process. Each test starts with an empty
+    count, otherwise a fast machine makes one test spend the budget of the next and turns its answers into 429s."""
+    api = sys.modules.get("kairos.api")
+    if api is not None:
+        api._global_hits.clear()
+    yield
