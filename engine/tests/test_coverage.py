@@ -174,3 +174,19 @@ def test_an_unsupported_code_in_a_greek_question_is_answered_in_greek(world):
     b = world.ask("Σύγκρινε την ανθεκτικότητα στους κλάδους C10–C13, M και F")
     assert b["needs_clarification"] and b["text"].startswith("Δεν αντιστοιχίζεται") and "C10-C13" in b["text"].replace("–", "-")
     assert b["coverage"]["coverage_status"] == "failed" and b["coverage"]["analyzed_sectors"] == []
+
+
+@pytest.mark.parametrize("raw,leak", [
+    ("HTTPSConnectionPool(host='internal.example.run.app', port=443): Max retries exceeded", "run.app"),
+    ("403 GET https://storage.googleapis.com/some-bucket/state/x.json", "some-bucket"), ("no object gs://some-bucket/data/x.xlsx", "some-bucket"),
+    ("[Errno 2] No such file: '/app/outputs/secret/model.pt'", "/app/outputs"), ("denied for runtime@project.iam.gserviceaccount.com", "gserviceaccount"),
+])
+def test_a_module_message_is_shown_without_addresses_paths_or_accounts(raw, leak):
+    from kairos.core.coverage import public_message
+    assert leak in raw and leak not in public_message(raw) and "[…]" in public_message(raw)
+
+
+def test_an_ordinary_module_message_is_kept():
+    from kairos.core.coverage import public_message
+    for m in ("Eurostat quarterly data unavailable (need live fetch).", "within-R²/n = 0.2/23, and/or too few rows"):
+        assert public_message(m) == m

@@ -37,7 +37,9 @@ _MONTHS = re.compile(r"(\d{1,3})\s*(μήν\w*|months?|τρίμην\w*|quarters?|
 # a percentage is a scenario input only when the text is hypothetical, not when it reports or asks about a figure
 _HYPOTHETICAL = re.compile(r"σενάρι\w*|υποθετικ\w*|υπόθεσ\w*|υποθέσ\w*|\bαν\s+(?:αυξηθ|μειωθ|ανέβ|πέσ)\w*|\bshock\w*|σοκ\b|"
                            r"\bscenarios?\b|what[- ]if|\bsuppose\b|\bassum\w+|\bhypothetical\w*|\bif\b[^.?!\n]{0,60}"
-                           rf"(?:{_UP}|{_DOWN})|stress[- ]?test", re.I)
+                           rf"(?:{_UP}|{_DOWN})|stress[- ]?test"
+                           rf"|(?:επίδρασ|επίπτωσ|συνέπει)\w*\s+(?:από\s+)?(?:μιας?|ενός|έναν?)\b[^.;!?\n]{{0,30}}?(?:{_UP}|{_DOWN})"
+                           rf"|(?:effects?|impact|consequences?)\s+of\s+an?\b[^.;!?\n]{{0,30}}?(?:{_UP}|{_DOWN})", re.I)
 _SENT = re.compile(r"[.;!?\n](?=\s|$)")
 
 

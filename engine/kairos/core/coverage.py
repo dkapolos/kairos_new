@@ -17,6 +17,7 @@ review shown to the user: "sound" needs complete coverage; a language model can 
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from . import greek_text as G
@@ -117,6 +118,14 @@ _RESULT_KEYS = {
 }
 
 
+_INTERNAL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+|[\w.+-]+@[\w-]+\.[\w.-]+|(?<![\w.])/(?:[\w.@-]+/)+[\w.@-]*|\bhost='[^']*'", re.I)
+
+
+def public_message(text: Any) -> str:
+    """A module's own message, without addresses, paths or accounts: the contract is shown to the user."""
+    return _INTERNAL.sub("[…]", str(text))[:160]
+
+
 def _error_of(result: dict[str, Any]) -> str | None:
     """The module's own "no result" message, when a workflow returned one instead of a result."""
     sid = result.get("skill_id")
@@ -128,7 +137,7 @@ def _error_of(result: dict[str, Any]) -> str | None:
         return g.get("error") if g.get("status") != "solved" else None
     r = result.get(_RESULT_KEYS.get(sid, sid))
     if isinstance(r, dict) and r.get("error"):
-        return str(r["error"])[:160]
+        return public_message(r["error"])
     return None
 
 
@@ -144,9 +153,9 @@ def analyzed_sectors(result: dict[str, Any]) -> list[str]:
 
 def _block_problem(block: dict[str, Any]) -> str | None:
     if not block.get("ok"):
-        return str(block.get("error") or "error")[:160]
+        return public_message(block.get("error") or "error")
     r = block.get("result")
-    return str(r["error"])[:160] if isinstance(r, dict) and r.get("error") else None
+    return public_message(r["error"]) if isinstance(r, dict) and r.get("error") else None
 
 
 # ------------------------------------------------------------------ the contract
@@ -196,7 +205,7 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
             covered |= WP.provides(sid)
         for f_ in (part.get(sid) or {}).get("failed_sectors") or [] if sid in ("resilience_all", "capital_labour") else []:
             miss({"workflow": f"{sid} [{f_['sector']}]", "label": f"{label(sid, el)}, {'κλάδος' if el else 'sector'} {f_['sector']}",
-                  "reason": str(f_.get("reason") or "no result")[:160], "kind": "failed"})
+                  "reason": public_message(f_.get("reason") or "no result"), "kind": "failed"})
 
     for n in notes or []:                         # a reason specific to this run comes before the general one
         miss(n)

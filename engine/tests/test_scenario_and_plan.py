@@ -111,3 +111,18 @@ def test_a_locked_decision_is_not_rerouted_on_a_models_opinion(no_network, monke
 
 def test_business_location_advice_is_not_captured_by_the_supply_chain_rule():
     assert not WP.is_supply_chain_request("Where should I expand my company given supply chain risk in sector C?")
+
+
+@pytest.mark.parametrize("q,param,value", [
+    ("Ποια είναι η επίδραση μιας αύξησης 20% στις τιμές εισαγόμενων εισροών στον κλάδο C;", "imported_input_cost", 20.0),
+    ("Ποιες είναι οι συνέπειες από μια πτώση 5% στη ζήτηση για τον κλάδο F;", "demand", -5.0),
+    ("What is the impact of a 10% increase in energy prices on sector C?", "energy_price", 10.0),
+])
+def test_an_effect_question_states_a_shock_too(q, param, value):
+    assert [(i["parameter"], i["value"]) for i in SC.parse(q)] == [(param, value)]
+
+
+@pytest.mark.parametrize("q", ["Ποια είναι η επίδραση των θεσμών στην πτώση 5% που καταγράφηκε στον κλάδο M;",
+                               "What was the impact of the 2009 crisis, when output fell 5%, on sector M?"])
+def test_a_reported_figure_is_not_a_shock(q):
+    assert SC.parse(q) == []
