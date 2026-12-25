@@ -21,6 +21,10 @@ RUN groupadd --system --gid 10001 kairos \
  && chown -R kairos:kairos /app/outputs /app/data \
  && chmod 0750 /app/outputs /app/data
 ENV KAIROS_OUT_DIR=/app/outputs KAIROS_DATA_DIR=/app/data
+# The commit this image was built from, shown in every answer's provenance. Passed by engine/cloudbuild.yaml;
+# without it the answer says the commit is unknown (the image has no .git to ask).
+ARG KAIROS_CODE_COMMIT=""
+ENV KAIROS_CODE_COMMIT=${KAIROS_CODE_COMMIT}
 USER 10001:10001
 
 EXPOSE 8000

@@ -143,7 +143,7 @@ europe-west1`. The previous local scripts ran hourly; six-hourly is the conserva
 Build and test (nothing is deployed):
 
     gcloud builds submit engine --config engine/cloudbuild.yaml --region europe-west1 \
-      --project kairos-api-aa6ab8 --substitutions _TAG=<tag>
+      --project kairos-api-aa6ab8 --substitutions _TAG=<tag>,_COMMIT=$(git rev-parse HEAD)
 
 The pipeline builds the image and runs the full suite inside it as the non-root runtime user
 (uid 10001) before pushing. Package versions are pinned to the production image in
@@ -287,7 +287,7 @@ single-sector pick). Every dash spelling (`-`, `–`, `—`, `‑`, `−`) is a 
 inside an explicit list. A code-shaped mention that is not supported (`X99`, `C10–C13`, `R–T`) produces a
 clarification (slot `sector_codes`) and runs nothing — no neighbouring sector is substituted. Without resilience
 intent the question is routed as before. Sectors named only by words ("manufacturing and finance") are not read as a
-list; use codes or `sectors`. The clarification text is English only.
+list; use codes or `sectors`. The clarification is written in the language of the question.
 
 **Validation against the real EU KLEMS workbook (2026-12-13, owner's local copy, read-only, aggregates only).**
 `sectors: ["C10-C12","R-S","M"]` ran as three separate analyses in about 17 s; all three were `observed` (621 of 621
@@ -297,3 +297,70 @@ memory about 0.6 GB: 40 sectors `observed`, 12 `exploratory` (each missing real 
 countries inside the crisis windows; CPI and ECI were complete). The full run is slow enough for `/ask/async`
 (its progress callback reports one step per sector); use that, not `/ask`, for `all`. When many sectors are compared the
 narrative states the number of overlapping pairs and leaves the list in `comparison.heterogeneity.overlapping_sectors`.
+
+## 13. Coverage, custom games, provenance and text checks
+
+Added after four questions put to the live application exposed nine issues; the cause and the test of each are in
+`docs/live_question_issues.md`. No calculation, parameter or validated result was changed.
+
+| Module | What it does |
+|---|---|
+| `core/sector_request.py` | Reads what a sentence says about a sector code: requested, excluded ("εκτός του M"), or "not only M" (M stays allowed). Single letters count only in a sector context, so `N = μη επένδυση` is not sector N. |
+| `core/workflow_plan.py` | Lists the workflows a question asks for. Runs at most `resilience_all`, `capital_labour` and `showcase` together. News refresh and the Twin are never part of a plan because they store state. |
+| `core/scenario.py` | Reads the shocks a user states (for example +20% on imported inputs). No workflow accepts such an input, so each one is reported as not applied. |
+| `core/coverage.py` | Compares what was asked with what the structured result contains. `coverage_status` is `complete`, `partial` or `failed`, and the automatic review says "sound" only when it is `complete`. |
+| `core/user_game.py` | Solves a 2x2 game given by the user, in exact fractions, without a model. The fixed `competition` game is a different workflow and is unchanged. |
+| `core/provenance.py` | Job and request ID, `K_REVISION`, the image's commit, the reference quarter, and the inputs of each forecast with their dates and hashes. |
+| `core/greek_text.py`, `core/narrative_guards.py` | Greek templates for the deterministic answers, and the claims a narrative may not make. |
+
+**API additions (all additive).** `coverage`, `provenance`; for a plan, `skill_id: "multi_workflow"` with `sections`
+and `sectors`; for a custom game, `skill_id: "user_game"` with `user_game`. `sector` is the sector that was analysed, or
+`null` when there was none or more than one; the value sent by the client stays in `requested_sector`.
+
+**Forecast provenance.** Every forecast is compared with the last one recorded on the same instance for the same sector,
+quarter and data mode (`<out_dir>/forecast_provenance/`). A change is explained input by input, or reported as
+unexplained. The record is local to an instance: it is not uploaded to a bucket, so the first forecast of a new
+instance has nothing to compare with and says so.
+
+**Limits.** Complete coverage means that the requested workflows returned a result, not that the result is
+scientifically valid. The parsers read Greek and English phrasings covered by the tests; an unusual wording can still be
+misread, and the coverage block then shows the reading that was used. Narrative guards are phrase lists and miss
+paraphrases.
+
+## 14. Releasing this version
+
+Run from a clean checkout of the merged commit. Nothing here changes secrets, buckets, the scheduler or Vercel.
+
+    COMMIT=$(git rev-parse HEAD); TAG=cov-${COMMIT:0:7}
+    R="--region europe-west1 --project kairos-api-aa6ab8"
+    REPO=europe-west1-docker.pkg.dev/kairos-api-aa6ab8/cloud-run-source-deploy/kairos-api
+
+    # 1. note the revision that serves now: it is the rollback target
+    PREV=$(gcloud run services describe kairos-api $R --format='value(status.traffic[0].revisionName)'); echo $PREV
+
+    # 2. build, run the whole suite as uid 10001, push (nothing is deployed)
+    gcloud builds submit engine --config engine/cloudbuild.yaml $R --substitutions _TAG=$TAG,_COMMIT=$COMMIT
+    IMAGE=$REPO@$(gcloud artifacts docker images describe $REPO:$TAG --format='value(image_summary.digest)')
+
+    # 3. candidate without traffic; only here may the tag URL be trusted for its own jobs
+    HOST=$(gcloud run services describe kairos-api $R --format='value(status.url)' | sed 's#https://##')
+    gcloud run deploy kairos-api --image $IMAGE $R --no-traffic --tag $TAG \
+      --update-env-vars KAIROS_ALLOWED_SERVICE_URLS=https://$TAG---$HOST
+
+    # 4. acceptance on https://$TAG---$HOST : /health, the four questions of tests/live_questions.py through
+    #    /ask/async and /jobs/{id}, and `provenance.service_revision` / `provenance.code_commit` of each answer
+
+    # 5. the revision to promote: same image, without the allowlist
+    gcloud run deploy kairos-api --image $IMAGE $R --no-traffic --tag $TAG-release \
+      --remove-env-vars KAIROS_ALLOWED_SERVICE_URLS
+    NEW=$(gcloud run services describe kairos-api $R --format='value(status.latestCreatedRevisionName)')
+    gcloud run revisions describe $NEW $R --format=yaml | grep -c KAIROS_ALLOWED_SERVICE_URLS     # must print 0
+
+    # 6. promote, then check which revision answers through the public site
+    gcloud run services update-traffic kairos-api $R --to-revisions $NEW=100
+
+    # rollback, in seconds
+    gcloud run services update-traffic kairos-api $R --to-revisions $PREV=100
+
+`KAIROS_SERVICE_URL` is already set in production, because durable jobs need it, and is left as it is. The frontend is
+published from Lovable by the owner; until then the site shows the old interface, which ignores the new fields.

@@ -27,3 +27,5 @@ Limits worth knowing
   every skill that goes through `explain()`.
 - The `EXERCISE` verdict deliberately tolerates a sector-level `DEFENSIVE EXIT` competitive stance
   (reported as a caveat), matching run A where the cell action was EXERCISE.
+
+Later additions (`coverage`, `provenance`, `sections`, `user_game`) are described in `docs/operations.md` §13.
