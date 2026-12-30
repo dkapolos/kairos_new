@@ -7,15 +7,26 @@ finding or restating the solution.
     (I,I) = (8,8)   (I,N) = (2,3)   (N,I) = (3,2)   (N,N) = (5,5)
 
 ``parse_game`` reads the four outcomes (row strategy first) and the names the question gives the strategies.
-``solve`` returns best responses, dominant strategies, every pure equilibrium, every mixed equilibrium, and the
-joint-payoff maximum, in exact fractions. Degenerate games (an indifferent player) have a continuum of
-equilibria: it is described by its exact end points, never divided by zero and never replaced by one point.
+``solve`` returns best responses, dominant strategies, every pure equilibrium, every mixed equilibrium, the
+Pareto-efficient outcomes and the outcome with the largest sum of payoffs, in exact fractions. Degenerate games (an
+indifferent player) have a continuum of equilibria: it is described by its exact end points, never divided by zero
+and never replaced by one point.
+
+An outcome A is Pareto-efficient when no other outcome B gives each player at least as much as A and at least one of
+them strictly more. The comparison is over the four outcomes of the table. It is a different property from the
+largest sum of payoffs, and neither says anything about people outside the game (consumers, third parties).
+
+What the question declares about the game (players, route, period, unit, where the payoffs come from) is read by
+``core/game_context.py`` and carried through unchanged. Numbers are shown the way the user wrote them: a game given in
+decimals is reported in decimals, a game given in whole numbers or fractions in exact fractions.
 """
 from __future__ import annotations
 
 import re
 from fractions import Fraction
 from typing import Any
+
+from . import game_context as CTX
 
 PROVENANCE = "deterministic_user_game_solver"
 
@@ -52,6 +63,7 @@ def parse_game(question: str) -> dict[str, Any] | None:
     if not has_user_game(q):
         return None
     cells: dict[tuple[str, str], tuple[Fraction, Fraction]] = {}
+    written: dict[tuple[str, str], list[str]] = {}
     rows: list[str] = []
     cols: list[str] = []
     for m in _OUTCOME.finditer(q):
@@ -60,6 +72,7 @@ def parse_game(question: str) -> dict[str, Any] | None:
         if cells.get((r, c), val) != val:
             raise GameError(f"the outcome ({r},{c}) is given two different payoffs")
         cells[(r, c)] = val
+        written.setdefault((r, c), [re.sub(r"\s+", "", t).replace(",", ".").replace("−", "-").replace("–", "-").lstrip("+") for t in m.group(3, 4)])
         if r not in rows:
             rows.append(r)
         if c not in cols:
@@ -75,9 +88,15 @@ def parse_game(question: str) -> dict[str, Any] | None:
     for s in dict.fromkeys(rows + cols):          # "I = invest in ...": the question's own wording, quoted back
         m = re.search(rf"(?<![\w(,]){re.escape(s)}[ \t]*(?::=|=|:)[ \t]*([^\n=()]{{2,160}})", q)
         if m:
-            names[s] = m.group(1).strip().rstrip(" ,.;")
+            words = m.group(1)
+            if q[m.end():m.end() + 1] == "=":     # "I = invest, N = do not invest" on one line: the next name is not part of this label
+                words = re.sub(rf"[\s,;.·]+(?:(?:και|and)\s+)?{_NAME}\s*$", "", words)
+            words = re.split(rf"(?<=\w\w\w)[.;]\s+(?=[{CTX._UP}])", words)[0]      # nor is the sentence after it
+            names[s] = words.strip().rstrip(" ,.;")
     return {"row_strategies": rows, "column_strategies": cols, "labels": names,
-            "payoffs": {f"({r},{c})": [cells[(r, c)][0], cells[(r, c)][1]] for r in rows for c in cols}}
+            "payoffs": {f"({r},{c})": [cells[(r, c)][0], cells[(r, c)][1]] for r in rows for c in cols},
+            "payoffs_as_written": {f"({r},{c})": written[(r, c)] for r in rows for c in cols},
+            "context": CTX.read(q, rows + cols, names)}
 
 
 def _mix(num: Fraction, den: Fraction) -> dict[str, Any]:
@@ -94,8 +113,19 @@ def _response(p: Fraction, slope: Fraction, const: Fraction) -> tuple[Fraction, 
     return (Fraction(0), Fraction(1)) if g == 0 else (Fraction(1), Fraction(1)) if g > 0 else (Fraction(0), Fraction(0))
 
 
+def _above(b: list[Fraction], a: list[Fraction]) -> bool:
+    """b Pareto-dominates a: no player gets less in b and at least one gets more."""
+    return b[0] >= a[0] and b[1] >= a[1] and (b[0] > a[0] or b[1] > a[1])
+
+
+def dominated_by(value: list[Fraction], outcomes: dict[str, list[Fraction]]) -> list[str]:
+    """The outcomes of the table that Pareto-dominate a pair of payoffs. An empty list for an outcome means Pareto-efficient."""
+    return [x for x, v in outcomes.items() if _above(v, value)]
+
+
 def solve(game: dict[str, Any]) -> dict[str, Any]:
-    """Every equilibrium of the 2x2 game, exactly. p = Pr(row plays its first strategy), q = Pr(column plays its first)."""
+    """Every equilibrium of the 2x2 game, exactly. p = Pr(row plays its first strategy), q = Pr(column plays its first).
+    ``game["context"]`` is what was declared about the game (game_context.read); without it nothing is declared."""
     r1, r2 = game["row_strategies"]
     c1, c2 = game["column_strategies"]
     U = {k: v[0] for k, v in game["payoffs"].items()}
@@ -157,21 +187,49 @@ def solve(game: dict[str, Any]) -> dict[str, Any]:
     symmetric_game = ([r1, r2] == [c1, c2] and all(U[k(a, b)] == V[k(b, a)] for a in (r1, r2) for b in (r1, r2)))
     total = {x: U[x] + V[x] for x in U}
     best = max(total.values())
-    return {
+    outcomes = {x: list(v) for x, v in game["payoffs"].items()}
+    above = {x: dominated_by(v, outcomes) for x, v in outcomes.items()}
+    context = game.get("context") or CTX.read("", [r1, r2, c1, c2])
+    if context["payoff_provenance"]["type"] not in (*CTX.PROVENANCE_TYPES, None):
+        raise ValueError(f"unknown payoff provenance {context['payoff_provenance']['type']!r}")
+    written = game.get("payoffs_as_written") or {x: [f(y) for y in v] for x, v in outcomes.items()}
+    sol = {
         "provenance": PROVENANCE, "status": "solved",
-        "payoffs_are": "hypothetical units supplied by the user; not estimated from data",
+        "payoff_provenance": context["payoff_provenance"],
+        "players": context["players"], "route": context["route"], "period": context["period"], "payoff_unit": context["payoff_unit"],
         "row_strategies": [r1, r2], "column_strategies": [c1, c2], "labels": dict(game.get("labels") or {}),
-        "payoff_matrix": {x: list(game["payoffs"][x]) for x in game["payoffs"]},
+        "number_format": "decimal" if any("." in y for v in written.values() for y in v) else "exact",
+        "payoff_matrix": outcomes, "payoffs_as_written": written,
         "symmetric_game": symmetric_game,
         "best_responses": {"row": best_row, "column": best_col},
         "dominant_strategies": dom,
         "pure_nash_equilibria": pure,
-        "mixed_nash_equilibria": [{**m, "symmetric": symmetric_game and m["p_row_first"] == m["q_column_first"]} for m in mixed],
+        "mixed_nash_equilibria": [{**m, "symmetric": symmetric_game and m["p_row_first"] == m["q_column_first"],
+                                   "pareto_dominated_by": dominated_by(m["expected_payoffs"], outcomes)} for m in mixed],
         "equilibrium_continua": [{"from": {"p_row_first": a[0], "q_column_first": a[1]}, "to": {"p_row_first": b[0], "q_column_first": b[1]}}
                                  for a, b in segments],
         "degenerate": bool(segments) or everything, "every_profile_is_an_equilibrium": everything,
-        "joint_payoffs": total, "social_optimum": {"profiles": [x for x in total if total[x] == best], "joint_payoff": best},
+        "pareto_efficient": [x for x in outcomes if not above[x]],
+        "pareto_dominated": {x: v for x, v in above.items() if v},
+        "joint_payoffs": total,
+        "max_joint_payoff": {"profiles": [x for x in total if total[x] == best], "joint_payoff": best, **_scope(context)},
     }
+    return {**sol, "interpretation": {"el": _interpretation(sol, True), "en": _interpretation(sol, False)}}
+
+
+def _scope(context: dict[str, Any]) -> dict[str, Any]:
+    """What the sum of the two payoffs adds up, and what it leaves out."""
+    if context["payoff_measure"] != "profits":
+        return {"includes": "payoffs_of_the_two_players", "excludes": ["third_parties", "general_social_welfare"], "scope": {
+            "el": "Το άθροισμα περιλαμβάνει μόνο τις αποδοχές των δύο παικτών. Δεν μετρά επιπτώσεις σε τρίτους ή τη γενική κοινωνική ευημερία.",
+            "en": "The sum includes only the payoffs of the two players. It does not measure effects on third parties or general social welfare."}}
+    who = context["passengers"]
+    return {"includes": "profits_of_the_two_firms",
+            "excludes": ["consumer_surplus", *(["passenger_welfare"] if who else []), "external_effects", "general_social_welfare"], "scope": {
+                "el": f"Το άθροισμα περιλαμβάνει μόνο τα κέρδη των δύο εταιρειών. Δεν περιλαμβάνει πλεόνασμα καταναλωτών, {'ευημερία των επιβατών, ' if who else ''}"
+                      "εξωτερικές επιπτώσεις ή τη γενική κοινωνική ευημερία.",
+                "en": f"The sum includes only the profits of the two firms. It does not include consumer surplus, {'passenger welfare, ' if who else ''}"
+                      "external effects or general social welfare."}}
 
 
 def solve_question(question: str) -> dict[str, Any] | None:
@@ -183,31 +241,171 @@ def solve_question(question: str) -> dict[str, Any] | None:
     return None if g is None else solve(g)
 
 
-# --------------------------------------------------------------- output
+# --------------------------------------------------------------- numbers
 def f(x: Fraction) -> str:
     return str(x.numerator) if x.denominator == 1 else f"{x.numerator}/{x.denominator}"
 
 
-def to_json(v: Any) -> Any:
-    """Fractions as exact strings ("3/8"); everything else unchanged."""
+def decimal(x: Fraction) -> str | None:
+    """The exact decimal form ("4.1"), or None when it does not end."""
+    d, places = x.denominator, 0
+    while d % 10 == 0:
+        d, places = d // 10, places + 1
+    twos = fives = 0
+    while d % 2 == 0:
+        d, twos = d // 2, twos + 1
+    while d % 5 == 0:
+        d, fives = d // 5, fives + 1
+    if d != 1:
+        return None
+    places += max(twos, fives)
+    n = abs(x.numerator) * 10 ** places // x.denominator
+    digits = str(n).rjust(places + 1, "0")
+    return ("-" if x < 0 else "") + (digits[:-places] + "." + digits[-places:] if places else digits)
+
+
+def _shown(x: Fraction, sol: dict[str, Any], el: bool) -> tuple[str, bool]:
+    """(the number as the reader sees it, whether it is exact). Decimals only for a game that was given in decimals."""
+    if sol["number_format"] != "decimal":
+        return f(x), True
+    exact = decimal(x)
+    out = exact if exact is not None else f"{float(x):.4f}"
+    return out.replace(".", ",") if el else out, exact is not None
+
+
+def show(x: Fraction, sol: dict[str, Any], el: bool) -> str:
+    out, exact = _shown(x, sol, el)
+    return out if exact else f"≈{out}"
+
+
+def _equals(x: Fraction, sol: dict[str, Any], el: bool) -> str:
+    out, exact = _shown(x, sol, el)
+    return f"{'=' if exact else '≈'} {out}"
+
+
+def cell(sol: dict[str, Any], profile: str, el: bool) -> str:
+    """The two payoffs of an outcome as the user wrote them. A semicolon separates decimals written with a comma."""
+    a, b = (x.replace(".", ",") if el else x for x in sol["payoffs_as_written"][profile])
+    return f"({a}{';' if el and sol['number_format'] == 'decimal' else ','} {b})"
+
+
+def to_json(v: Any, decimals: bool | None = None) -> Any:
+    """Numbers as exact strings: "4.1" in a game given in decimals, "3/8" otherwise or when the decimal form does not end."""
+    if decimals is None:
+        decimals = isinstance(v, dict) and v.get("number_format") == "decimal"
     if isinstance(v, Fraction):
-        return f(v)
+        return (decimal(v) if decimals else None) or f(v)
     if isinstance(v, dict):
-        return {str(a): to_json(b) for a, b in v.items()}
+        return {str(a): to_json(b, decimals) for a, b in v.items()}
     if isinstance(v, (list, tuple)):
-        return [to_json(x) for x in v]
+        return [to_json(x, decimals) for x in v]
     return v
 
 
-def table(sol: dict[str, Any]) -> list[dict[str, str]]:
-    m = sol["payoff_matrix"]
-    return [{"": r, **{c: f"({f(m[f'({r},{c})'][0])}, {f(m[f'({r},{c})'][1])})" for c in sol["column_strategies"]}}
-            for r in sol["row_strategies"]]
+# --------------------------------------------------------------- which outputs a solution really contains
+def delivered(sol: dict[str, Any]) -> list[str]:
+    """The outputs of ``game_context.OUTPUTS`` that are present and complete in the structured solution. An equilibrium
+    that does not exist is an answer; a field that is missing or empty is not."""
+    mixed, continua = sol.get("mixed_nash_equilibria"), sol.get("equilibrium_continua")
+    dom, best, joint = (sol.get(k) or {} for k in ("dominant_strategies", "best_responses", "max_joint_payoff"))
+    has_mixed = isinstance(mixed, list) and isinstance(continua, list)
+    ok = {
+        "payoff_matrix": len(sol.get("payoff_matrix") or {}) == 4,
+        "best_responses": all(len(best.get(k) or {}) == 2 for k in ("row", "column")),
+        "pure_nash_equilibria": isinstance(sol.get("pure_nash_equilibria"), list),
+        "dominant_strategies": all((dom.get(k) or {}).get("kind") in ("strict", "weak", "none") for k in ("row", "column")),
+        "mixed_nash_equilibria": has_mixed,
+        "mixed_expected_payoffs": has_mixed and all(len(m.get("expected_payoffs") or []) == 2 for m in mixed or []),
+        "pareto_efficient": bool(sol.get("pareto_efficient")) and isinstance(sol.get("pareto_dominated"), dict),
+        "max_joint_payoff": bool(joint.get("profiles")) and joint.get("joint_payoff") is not None,
+        "interpretation": all((sol.get("interpretation") or {}).get(k) for k in ("el", "en")),
+    }
+    return [k for k in CTX.OUTPUTS if ok[k]]
+
+
+# --------------------------------------------------------------- words, written from the structured solution only
+def _table_name(profile: list[str]) -> str:
+    return f"({profile[0]},{profile[1]})"
+
+
+def _names(sol: dict[str, Any], el: bool) -> tuple[str, str]:
+    p = sol.get("players")
+    return (p["row"], p["column"]) if p else ("η γραμμή", "η στήλη") if el else ("the row player", "the column player")
+
+
+def _and(items: list[str], el: bool) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + (" και " if el else " and ") + items[-1]
+
+
+def _interpretation(sol: dict[str, Any], el: bool) -> list[str]:
+    """What the solution means and where it stops, sentence by sentence. Every number and name comes from ``sol``."""
+    row, col = _names(sol, el)
+    pure = [_table_name(x) for x in sol["pure_nash_equilibria"]]
+    L: list[str] = []
+
+    def values(x: str) -> str:
+        a, b = (v.replace(".", ",") if el else v for v in sol["payoffs_as_written"][x])
+        return f"{row} {a}, {col} {b}" if sol.get("players") else f"{a} {'και' if el else 'and'} {b}"
+
+    if not pure:
+        L.append("Δεν υπάρχει ισορροπία Nash σε καθαρές στρατηγικές." if el else "There is no Nash equilibrium in pure strategies.")
+    for x in pure:
+        only = len(pure) == 1
+        L.append((f"{'Η μοναδική ισορροπία' if only else 'Ισορροπία'} Nash σε καθαρές στρατηγικές είναι το {x} ({values(x)}): κανένας παίκτης δεν κερδίζει "
+                  "περισσότερο αν αλλάξει μόνος του επιλογή.") if el else
+                 f"{'The only Nash equilibrium' if only else 'A Nash equilibrium'} in pure strategies is {x} ({values(x)}): no player gains by changing its own choice alone.")
+        above = sol["pareto_dominated"].get(x)
+        if not above:
+            L.append(f"Το {x} είναι Pareto-efficient." if el else f"{x} is Pareto-efficient.")
+            continue
+        L.append(f"Το {x} είναι Pareto-dominated από το {_and([f'{y} ({values(y)})' for y in above], el)}." if el
+                 else f"{x} is Pareto-dominated by {_and([f'{y} ({values(y)})' for y in above], el)}.")
+        loose = [y for y in above if y not in pure]
+        if loose:
+            L.append((f"Το {_and(loose, el)} δεν είναι ισορροπία: τουλάχιστον ένας παίκτης κερδίζει περισσότερο αν αλλάξει μόνος του επιλογή. Το παίγνιο δεν "
+                      "περιέχει μηχανισμό συνεργασίας που να το εξασφαλίζει.") if el else
+                     f"{_and(loose, el)} is not an equilibrium: at least one player gains by changing its own choice alone. The game contains no cooperation "
+                     "mechanism that would secure it.")
+    for m in sol["mixed_nash_equilibria"]:
+        if m["pareto_dominated_by"]:
+            L.append(f"Η ισορροπία σε μικτές στρατηγικές είναι Pareto-dominated από το {_and(m['pareto_dominated_by'], el)}." if el
+                     else f"The mixed-strategy equilibrium is Pareto-dominated by {_and(m['pareto_dominated_by'], el)}.")
+    L.append(f"Pareto-efficient, μεταξύ των τεσσάρων συνδυασμών του πίνακα: {_and(sol['pareto_efficient'], el)}." if el
+             else f"Pareto-efficient, among the four outcomes of the table: {_and(sol['pareto_efficient'], el)}.")
+    L.append("Μια ισορροπία Nash δεν είναι απαραίτητα Pareto-efficient." if el else "A Nash equilibrium is not necessarily a Pareto-efficient outcome.")
+    L.append("Όρια: στατικό παίγνιο μίας περιόδου, με πλήρη πληροφόρηση και μόνο τις αποδοχές της ερώτησης. Δεν προβλέπει τι έκαναν ή θα κάνουν οι παίκτες και "
+             "δεν δείχνει αιτιακή σχέση." if el else
+             "Limits: a static one-shot game with complete information and only the payoffs of the question. It does not predict what the players did or will do, "
+             "and it shows no causal effect.")
+    return L
+
+
+def table(sol: dict[str, Any], el: bool = False) -> list[dict[str, str]]:
+    p = sol.get("players")
+    corner = f"{p['row']} / {p['column']}" if p else ""
+    return [{corner: r, **{c: cell(sol, f"({r},{c})", el) for c in sol["column_strategies"]}} for r in sol["row_strategies"]]
 
 
 _UNREADABLE_EL = {
     "incomplete": "ο πίνακας αποδοχών δεν είναι πλήρης", "2x2": "υποστηρίζονται μόνο παίγνια 2×2",
     "two different": "το ίδιο αποτέλεσμα έχει δύο διαφορετικές αποδοχές", "zero denominator": "μια αποδοχή έχει μηδενικό παρονομαστή"}
+
+
+def _setting(sol: dict[str, Any], el: bool) -> list[str]:
+    """Players, route, period and strategies, for what the question declares."""
+    L, p, when = [], sol["players"], sol["period"]
+    if p:
+        L.append(f"Παίκτες: {p['row']} (γραμμή) και {p['column']} (στήλη)." if el else f"Players: {p['row']} (row) and {p['column']} (column).")
+    where = [f"{'Διαδρομή' if el else 'Route'}: {sol['route']}."] if sol["route"] else []
+    if when:
+        written = f" ({when['as_written']})" if el and when["as_written"].upper() != when["quarter"] else ""
+        where.append(f"{'Περίοδος' if el else 'Period'}: {when['quarter']}{written}.")
+    if where:
+        L.append(" ".join(where))
+    if sol["labels"]:
+        names = dict.fromkeys([*sol["row_strategies"], *sol["column_strategies"]])
+        L.append(("Στρατηγικές: " if el else "Strategies: ") + ("· " if el else "; ").join(f"{s} = {sol['labels'][s]}" for s in names if s in sol["labels"]) + ".")
+    return L
 
 
 def text(sol: dict[str, Any], el: bool) -> str:
@@ -221,93 +419,89 @@ def text(sol: dict[str, Any], el: bool) -> str:
                 "Write all four outcomes in the form (I,N) = (2,3).")
     r1, r2 = sol["row_strategies"]
     c1, c2 = sol["column_strategies"]
-    m, dom = sol["payoff_matrix"], sol["dominant_strategies"]
-    cell = lambda r, c: f"({f(m[f'({r},{c})'][0])}, {f(m[f'({r},{c})'][1])})"  # noqa: E731
-    L: list[str] = []
-    if el:
-        L.append("Το παίγνιο που έδωσες επιλύθηκε με ντετερμινιστικό υπολογισμό σε ακριβή κλάσματα. Οι αποδοχές είναι οι "
-                 "υποθετικές μονάδες της ερώτησης, όχι εμπειρικά εκτιμήματα.")
-        if sol["labels"]:
-            L.append("Στρατηγικές: " + "· ".join(f"{s} = {sol['labels'][s]}" for s in dict.fromkeys([r1, r2, c1, c2]) if s in sol["labels"]) + ".")
-        L += ["", "Πίνακας αποδοχών (πρώτα η επιχείρηση της γραμμής, μετά της στήλης):"]
-        L += [f"• {r} απέναντι σε {c}: {cell(r, c)}" for r in (r1, r2) for c in (c1, c2)]
-        L += ["", "Βέλτιστες αποκρίσεις:"]
-        L += [f"• Αν η στήλη παίξει {c}, η γραμμή προτιμά {' ή '.join(sol['best_responses']['row'][c])}." for c in (c1, c2)]
-        L += [f"• Αν η γραμμή παίξει {r}, η στήλη προτιμά {' ή '.join(sol['best_responses']['column'][r])}." for r in (r1, r2)]
-        kinds = {"strict": "αυστηρά κυρίαρχη", "weak": "ασθενώς κυρίαρχη"}
-        if dom["row"]["strategy"] is None and dom["column"]["strategy"] is None:
-            L += ["", "Κυρίαρχες στρατηγικές: καμία, για κανέναν παίκτη."]
-        else:
-            L += ["", "Κυρίαρχες στρατηγικές: " + "· ".join(
-                f"{who}: " + (f"{d['strategy']} ({kinds[d['kind']]})" if d["strategy"] else "καμία")
-                for who, d in (("γραμμή", dom["row"]), ("στήλη", dom["column"]))) + "."]
-        eq = ", ".join(f"({a},{b})" for a, b in sol["pure_nash_equilibria"])
-        L += ["", f"Ισορροπίες Nash σε καθαρές στρατηγικές: {eq}." if eq else "Ισορροπίες Nash σε καθαρές στρατηγικές: καμία."]
-        for x in sol["mixed_nash_equilibria"]:
-            p, q, (u, v) = x["p_row_first"], x["q_column_first"], x["expected_payoffs"]
-            if x["symmetric"]:
-                L.append(f"Συμμετρική ισορροπία σε μικτές στρατηγικές: κάθε παίκτης παίζει {r1} με πιθανότητα p({r1}) = {f(p)} και {r2} με "
-                         f"πιθανότητα {f(1 - p)}. Αναμενόμενη απόδοση κάθε παίκτη: {f(u)}.")
-            else:
-                L.append(f"Ισορροπία σε μικτές στρατηγικές: η γραμμή παίζει {r1} με πιθανότητα {f(p)}, η στήλη παίζει {c1} με πιθανότητα {f(q)}. "
-                         f"Αναμενόμενες αποδόσεις: {f(u)} και {f(v)}.")
-        if sol["every_profile_is_an_equilibrium"]:
-            L.append("Εκφυλισμένη περίπτωση: και οι δύο παίκτες αδιαφορούν πάντα, άρα κάθε συνδυασμός στρατηγικών, καθαρών ή μικτών, είναι ισορροπία.")
-        elif sol["equilibrium_continua"]:
-            L.append("Εκφυλισμένη περίπτωση: υπάρχει συνεχές σύνολο ισορροπιών, όχι ένα σημείο. " + " ".join(
-                f"Από (p={f(s['from']['p_row_first'])}, q={f(s['from']['q_column_first'])}) έως (p={f(s['to']['p_row_first'])}, "
-                f"q={f(s['to']['q_column_first'])})." for s in sol["equilibrium_continua"])
-                + f" Εδώ p είναι η πιθανότητα του {r1} για τη γραμμή και q του {c1} για τη στήλη.")
-        elif not sol["mixed_nash_equilibria"]:
-            L.append("Δεν υπάρχει ισορροπία σε γνήσια μικτές στρατηγικές.")
-        so = sol["social_optimum"]
-        L += ["", f"Μέγιστο κοινό άθροισμα αποδοχών: {f(so['joint_payoff'])}, στο " + " και στο ".join(so["profiles"]) + ". Αθροίσματα: "
-              + "· ".join(f"{x} → {f(v)}" for x, v in sol["joint_payoffs"].items()) + "."]
-        eqs = {f"({a},{b})" for a, b in sol["pure_nash_equilibria"]}
-        hit = [x for x in so["profiles"] if x in eqs]
-        if hit:
-            L.append(f"Το {hit[0]} είναι και ισορροπία Nash" + (", αλλά όχι η μόνη· η θεωρία δεν επιλέγει από μόνη της ποια θα προκύψει."
-                                                               if len(eqs) > 1 else "."))
-        else:
-            L.append("Το κοινωνικά βέλτιστο αποτέλεσμα δεν είναι ισορροπία σε καθαρές στρατηγικές.")
-        L += ["", "Το σταθερό παίγνιο ανταγωνισμού του KAIROS και η εκπαιδευμένη πολιτική του δεν χρησιμοποιήθηκαν εδώ."]
-        return "\n".join(L)
-    L.append("The game you gave was solved by deterministic code in exact fractions. The payoffs are the hypothetical units of the "
-             "question, not empirical estimates.")
-    if sol["labels"]:
-        L.append("Strategies: " + "; ".join(f"{s} = {sol['labels'][s]}" for s in dict.fromkeys([r1, r2, c1, c2]) if s in sol["labels"]) + ".")
-    L += ["", "Payoff matrix (row player first, column player second):"]
-    L += [f"• {r} against {c}: {cell(r, c)}" for r in (r1, r2) for c in (c1, c2)]
-    L += ["", "Best responses:"]
-    L += [f"• If the column player plays {c}, the row player prefers {' or '.join(sol['best_responses']['row'][c])}." for c in (c1, c2)]
-    L += [f"• If the row player plays {r}, the column player prefers {' or '.join(sol['best_responses']['column'][r])}." for r in (r1, r2)]
+    row, col = _names(sol, el)
+    first = lambda s: s[:1].upper() + s[1:]  # noqa: E731
+    dom, best, origin = sol["dominant_strategies"], sol["best_responses"], sol["payoff_provenance"]
+    n = lambda x: show(x, sol, el)  # noqa: E731
+    eq = lambda x: _equals(x, sol, el)  # noqa: E731
+    either, sep = (" ή ", "· ") if el else (" or ", "; ")
+    unit = sol["payoff_unit"]
+    L = ["Το παίγνιο που έδωσες επιλύθηκε με ντετερμινιστικό υπολογισμό και ακριβή αριθμητική." if el
+         else "The game you gave was solved by deterministic code with exact arithmetic.", origin["statement"]["el" if el else "en"]]
+    if origin["declared"] and origin["type"] in ("observed_monetary", "model_based_estimated") and origin["sources"]:
+        L[-1] += (f" Πηγές που αναφέρει η ερώτηση: {', '.join(origin['sources'])}. Το KAIROS δεν τις έλεγξε." if el
+                  else f" Sources named in the question: {', '.join(origin['sources'])}. KAIROS did not check them.")
+    setting = _setting(sol, el)
+    L += ["", *setting] if setting else []
+    head = (f"Πίνακας αποδοχών{f', σε {unit}' if unit else ''} (πρώτα {row}, μετά {col}):" if el
+            else f"Payoff matrix{f', in {unit}' if unit else ''} ({row} first, {col} second):")
+    L += ["", head]
+    L += [f"• {r} απέναντι σε {c}: {cell(sol, f'({r},{c})', el)}" if el else f"• {r} against {c}: {cell(sol, f'({r},{c})', el)}" for r in (r1, r2) for c in (c1, c2)]
+    L += ["", "Βέλτιστες αποκρίσεις:" if el else "Best responses:"]
+    against = "απέναντι σε" if el else "against"
+    L += [f"• {first(row)}, {against} {c}: {either.join(best['row'][c])}." for c in (c1, c2)]
+    L += [f"• {first(col)}, {against} {r}: {either.join(best['column'][r])}." for r in (r1, r2)]
+    kinds = {"strict": "αυστηρά κυρίαρχη", "weak": "ασθενώς κυρίαρχη"} if el else {"strict": "strictly dominant", "weak": "weakly dominant"}
     if dom["row"]["strategy"] is None and dom["column"]["strategy"] is None:
-        L += ["", "Dominant strategies: none, for either player."]
+        L += ["", "Κυρίαρχες στρατηγικές: καμία, για κανέναν παίκτη." if el else "Dominant strategies: none, for either player."]
     else:
-        L += ["", "Dominant strategies: " + "; ".join(
-            f"{who}: " + (f"{d['strategy']} ({d['kind']}ly dominant)" if d["kind"] != "weak" else f"{d['strategy']} (weakly dominant)")
-            if d["strategy"] else f"{who}: none" for who, d in (("row player", dom["row"]), ("column player", dom["column"]))) + "."]
-    eq = ", ".join(f"({a},{b})" for a, b in sol["pure_nash_equilibria"])
-    L += ["", f"Pure-strategy Nash equilibria: {eq or 'none'}."]
+        none = "καμία" if el else "none"
+        L += ["", ("Κυρίαρχες στρατηγικές: " if el else "Dominant strategies: ") + sep.join(
+            f"{who.removeprefix('η ' if el else 'the ')}: " + (f"{d['strategy']} ({kinds[d['kind']]})" if d["strategy"] else none)
+            for who, d in ((row, dom["row"]), (col, dom["column"]))) + "."]
+    pure = ", ".join(_table_name(x) for x in sol["pure_nash_equilibria"])
+    L += ["", f"Ισορροπίες Nash σε καθαρές στρατηγικές: {pure or 'καμία'}." if el else f"Pure-strategy Nash equilibria: {pure or 'none'}."]
     for x in sol["mixed_nash_equilibria"]:
         p, q, (u, v) = x["p_row_first"], x["q_column_first"], x["expected_payoffs"]
         if x["symmetric"]:
-            L.append(f"Symmetric mixed-strategy equilibrium: each player plays {r1} with probability p({r1}) = {f(p)} and {r2} with "
-                     f"probability {f(1 - p)}. Expected payoff of each player: {f(u)}.")
+            L.append(f"Συμμετρική ισορροπία σε μικτές στρατηγικές: κάθε παίκτης παίζει {r1} με πιθανότητα p({r1}) {eq(p)} και {r2} με "
+                     f"πιθανότητα {n(1 - p)}. Αναμενόμενη απόδοση κάθε παίκτη: {n(u)}." if el else
+                     f"Symmetric mixed-strategy equilibrium: each player plays {r1} with probability p({r1}) {eq(p)} and {r2} with "
+                     f"probability {n(1 - p)}. Expected payoff of each player: {n(u)}.")
         else:
-            L.append(f"Mixed-strategy equilibrium: the row player plays {r1} with probability {f(p)}, the column player plays {c1} with "
-                     f"probability {f(q)}. Expected payoffs: {f(u)} and {f(v)}.")
+            L.append(f"Ισορροπία σε μικτές στρατηγικές: {row} παίζει {r1} με πιθανότητα {n(p)}, {col} παίζει {c1} με πιθανότητα {n(q)}. "
+                     f"Αναμενόμενες αποδόσεις: {n(u)} και {n(v)}." if el else
+                     f"Mixed-strategy equilibrium: {row} plays {r1} with probability {n(p)}, {col} plays {c1} with "
+                     f"probability {n(q)}. Expected payoffs: {n(u)} and {n(v)}.")
     if sol["every_profile_is_an_equilibrium"]:
-        L.append("Degenerate case: both players are always indifferent, so every profile, pure or mixed, is an equilibrium.")
+        L.append("Εκφυλισμένη περίπτωση: και οι δύο παίκτες αδιαφορούν πάντα, άρα κάθε συνδυασμός στρατηγικών, καθαρών ή μικτών, είναι ισορροπία." if el
+                 else "Degenerate case: both players are always indifferent, so every profile, pure or mixed, is an equilibrium.")
     elif sol["equilibrium_continua"]:
-        L.append("Degenerate case: there is a continuum of equilibria, not a single point. " + " ".join(
-            f"From (p={f(s['from']['p_row_first'])}, q={f(s['from']['q_column_first'])}) to (p={f(s['to']['p_row_first'])}, "
-            f"q={f(s['to']['q_column_first'])})." for s in sol["equilibrium_continua"])
+        point = lambda e: f"(p={n(e['p_row_first'])}, q={n(e['q_column_first'])})"  # noqa: E731
+        L.append("Εκφυλισμένη περίπτωση: υπάρχει συνεχές σύνολο ισορροπιών, όχι ένα σημείο. " + " ".join(
+            f"Από {point(s['from'])} έως {point(s['to'])}." for s in sol["equilibrium_continua"])
+            + f" Εδώ p είναι η πιθανότητα του {r1} για τη γραμμή και q του {c1} για τη στήλη." if el else
+            "Degenerate case: there is a continuum of equilibria, not a single point. " + " ".join(
+                f"From {point(s['from'])} to {point(s['to'])}." for s in sol["equilibrium_continua"])
             + f" Here p is the row player's probability of {r1} and q the column player's probability of {c1}.")
     elif not sol["mixed_nash_equilibria"]:
-        L.append("There is no equilibrium in genuinely mixed strategies.")
-    so = sol["social_optimum"]
-    L += ["", f"Largest joint payoff: {f(so['joint_payoff'])}, at " + " and at ".join(so["profiles"]) + ". Sums: "
-          + "; ".join(f"{x} → {f(v)}" for x, v in sol["joint_payoffs"].items()) + "."]
-    L += ["", "KAIROS's own fixed competition game and its trained policy were not used here."]
+        L.append("Δεν υπάρχει ισορροπία σε γνήσια μικτές στρατηγικές." if el else "There is no equilibrium in genuinely mixed strategies.")
+
+    L += ["", f"Αποτελέσματα Pareto-efficient: {', '.join(sol['pareto_efficient'])}." if el else f"Pareto-efficient outcomes: {', '.join(sol['pareto_efficient'])}."]
+    L += [f"Pareto-dominated: το {x} από το {_and(v, el)}." if el else f"Pareto-dominated: {x} by {_and(v, el)}." for x, v in sol["pareto_dominated"].items()]
+
+    top = sol["max_joint_payoff"]
+    many = len(top["profiles"]) > 1
+    of = f" {unit}" if unit else ""
+    L += ["", (f"{'Αποτελέσματα' if many else 'Αποτέλεσμα'} μέγιστου αθροίσματος αποδοχών των δύο παικτών: {_and(top['profiles'], el)}, με άθροισμα {n(top['joint_payoff'])}{of}. "
+               "Όλα τα αθροίσματα: ") if el else
+          (f"{'Outcomes that maximise' if many else 'Outcome that maximises'} the sum of the two players’ payoffs: {_and(top['profiles'], el)}, with a sum of "
+           f"{n(top['joint_payoff'])}{of}. All sums: ")]
+    L[-1] += sep.join(f"{x} → {n(v)}" for x, v in sol["joint_payoffs"].items()) + "."
+    eqs = {_table_name(x) for x in sol["pure_nash_equilibria"]}
+    hit = [x for x in top["profiles"] if x in eqs]
+    if hit:
+        one, open_ = len(hit) == 1, len(eqs) > 1
+        L.append(f"Το {_and(hit, el)} είναι και {'ισορροπία' if one else 'ισορροπίες'} Nash"
+                 + (f"{', αλλά όχι η μόνη' if len(eqs) > len(hit) else ''}· η θεωρία δεν επιλέγει από μόνη της ποια θα προκύψει." if open_ else ".") if el else
+                 f"{_and(hit, el)} {'is also a Nash equilibrium' if one else 'are also Nash equilibria'}"
+                 + (f"{', but not the only one' if len(eqs) > len(hit) else ''}; the theory does not select which one will occur." if open_ else "."))
+    else:
+        L.append("Κανένα αποτέλεσμα μέγιστου αθροίσματος δεν είναι ισορροπία σε καθαρές στρατηγικές." if el
+                 else "No outcome with the largest sum is an equilibrium in pure strategies.")
+    L.append(top["scope"]["el" if el else "en"])
+
+    L += ["", "Ερμηνεία:" if el else "Interpretation:"] + [f"• {x}" for x in sol["interpretation"]["el" if el else "en"]]
+    L += ["", "Το σταθερό παίγνιο ανταγωνισμού του KAIROS και η εκπαιδευμένη πολιτική του δεν χρησιμοποιήθηκαν εδώ." if el
+          else "KAIROS's own fixed competition game and its trained policy were not used here."]
     return "\n".join(L)

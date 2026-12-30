@@ -27,7 +27,7 @@ def test_the_question_3_game():
     (m,) = s["mixed_nash_equilibria"]
     assert m["p_row_first"] == m["q_column_first"] == F(3, 8) and m["symmetric"] is True
     assert m["expected_payoffs"] == [F(17, 4), F(17, 4)]
-    assert s["social_optimum"] == {"profiles": ["(I,I)"], "joint_payoff": 16}
+    assert (s["max_joint_payoff"]["profiles"], s["max_joint_payoff"]["joint_payoff"]) == (["(I,I)"], 16)
     assert s["joint_payoffs"] == {"(I,I)": 16, "(I,N)": 5, "(N,I)": 5, "(N,N)": 10}
     assert s["degenerate"] is False and s["equilibrium_continua"] == []
 

@@ -90,10 +90,13 @@ def _summarize(result: dict) -> dict:
         from . import user_game as UG
         from .text_qa import question_language
         sol = result.get("user_game") or {}
-        out["text"] = UG.text(sol, question_language(result.get("question") or "") == "el")
         out["language"] = question_language(result.get("question") or "")
+        el = out["language"] == "el"
+        out["text"] = UG.text(sol, el)
         if sol.get("status") == "solved":
-            out["table"] = pd.DataFrame(UG.table(sol))
+            out["table"] = pd.DataFrame(UG.table(sol, el))
+            if sol.get("payoff_unit"):
+                out["units"] = {out["table"].columns[0]: sol["payoff_unit"]}
         out["user_game"] = UG.to_json(sol)
         return out
 

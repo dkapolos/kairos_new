@@ -310,7 +310,8 @@ Added after four questions put to the live application exposed nine issues; the 
 | `core/scenario.py` | Reads the shocks a user states (for example +20% on imported inputs). No workflow accepts such an input, so each one is reported as not applied. |
 | `core/coverage.py` | Compares what was asked with what the structured result contains, gives each unmet item one reason code, and derives the status and the automatic review from those items. See "Coverage status" below. |
 | `core/country_request.py` | Reads the country of the question (names and adjectives, not languages) and copies its values from each structured result. A workflow without a figure for it is listed as a disclosed limitation. |
-| `core/user_game.py` | Solves a 2x2 game given by the user, in exact fractions, without a model. The fixed `competition` game is a different workflow and is unchanged. |
+| `core/user_game.py` | Solves a 2x2 game given by the user, in exact arithmetic, without a model: best responses, dominance, every equilibrium, Pareto-efficient outcomes and the largest sum of payoffs, with a short interpretation. The fixed `competition` game is a different workflow and is unchanged. |
+| `core/game_context.py` | Reads by rule what the question declares about that game (players, route, period, unit, origin of the payoffs) and which results it asks for. See "A user's own game" below. |
 | `core/provenance.py` | Job and request ID, `K_REVISION`, the image's commit, the reference quarter, and the inputs of each forecast with their dates and hashes. |
 | `core/greek_text.py`, `core/narrative_guards.py` | Greek templates for the deterministic answers, and the claims a narrative may not make. |
 
@@ -345,6 +346,31 @@ workflow answers in full. It is offered and never asked in the user's place.
 
 Interfaces built before these values show an unknown status as empty text, so publish the interface before promoting the
 engine. The older `kind` field is still sent.
+
+`violations()` names a record that breaks these rules (`complete` with something unmet, a status that its items do not
+give, `sound` for anything but `complete`). `build()` and `review()` never produce one. The API checks every answer and
+works a broken record out again from its items.
+
+**A user's own game.** `user_game` holds the solution, and the text and the interface panel are written from it.
+
+- *Origin of the payoffs.* `payoff_provenance.type` is `hypothetical`, `observed_monetary` or `model_based_estimated`. It is
+  read from what the question says about its payoffs, with negations ("not observed profits") respected, and no model can
+  change it. Without a declaration the payoffs are read as hypothetical and the answer says that no origin was declared.
+  Estimates and observations are described as such only when the question names a source. Contradictory declarations, or a
+  source without a word on what the payoffs are, leave the type empty and no description is chosen. KAIROS does not check the source, and says so. The Greek sentence says "econometric model" only when
+  the question names an econometric or empirical basis.
+- *Pareto efficiency.* Outcome A is Pareto-efficient when no outcome B of the table gives each player at least as much and at
+  least one of them strictly more. `pareto_efficient` lists these outcomes and `pareto_dominated` lists, for each other one,
+  the outcomes that dominate it. The comparison is over the four outcomes of the table, not over mixed strategies.
+- *Largest sum of payoffs.* `max_joint_payoff` (called `social_optimum` until this version) carries what the sum includes and
+  excludes. It is never called a social optimum: that would need a welfare model with data on people outside the game.
+- *Names, units and numbers* are copied from the question. A game given in decimals is reported in decimals. A probability
+  whose decimal form does not end is shown rounded with "≈", and the record keeps the exact fraction. A game given in whole
+  numbers or fractions keeps exact fractions.
+- *Coverage.* `coverage.outputs` lists the results the question asks for and those the solution contains, read from the record.
+  A supported result that was asked for and is missing is an `EXECUTION_ERROR` and leaves the execution incomplete. A method
+  the solver does not have (correlated equilibrium, sequential or repeated games, refinements, bargaining, welfare analysis)
+  is an `UNSUPPORTED_METHOD`.
 
 **Live sources of the crisis index.** The index depends on which sources are in its panel. A source that does not answer
 keeps its last download for up to a day (`nowcasting.REUSE_S`), in the memory of the instance only, and the answer names

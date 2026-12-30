@@ -7,6 +7,7 @@ import {
 
 import TwinView from "./TwinView.jsx";
 import { CoveragePanel, ProvenanceRows, RunLine } from "./AnswerMeta";
+import { GamePanel } from "./GamePanel";
 import { Icon, ICONS } from "./Icon.jsx";
 import { LABELS, answerLang, chartCaption, columnLabel } from "./labels";
 import { pollJob } from "./pollJob";
@@ -337,6 +338,7 @@ function Message({ m }) {
         {m.chart && <ChartView chart={m.chart} unit={m.units?.[m.chart.y]} lang={lang} />}
         {m.table && <DataTable table={m.table} units={m.units} lang={lang} />}
         {m.error && <div className="kx-error" role="alert">{m.error}</div>}
+        <GamePanel game={m.game} lang={lang} />
         <CoveragePanel coverage={m.coverage} />
         {hasDetails && (
           <details className="kx-details">
@@ -450,7 +452,7 @@ export default function App() {
         units: d.table_units, verdict: d.verdict,
         routed_to: d.routed_to, error: d.error, routerCritic: d.router_critic,
         model: d.model, rerouted_from: d.rerouted_from,
-        coverage: d.coverage, provenance: d.provenance,
+        coverage: d.coverage, provenance: d.provenance, game: d.user_game,
       }]);
     } catch (e) {
       setMessages((m) => [...m, {

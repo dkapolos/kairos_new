@@ -508,6 +508,8 @@ body { margin: 0; }
 }
 .kx-table td:first-child, .kx-table th:first-child { position: sticky; left: 0; z-index: 1; }
 .kx-table td:first-child { background: var(--kairos-surface); font-weight: 500; }
+/* the first column stays in view while the rest scrolls, so a long header wraps instead of covering it */
+.kx-table th:first-child { white-space: normal; }
 .kx-table .num { text-align: right; }
 .kx-table tr:last-child td { border-bottom: none; }
 .kx-table tbody tr:hover td { background: var(--kairos-raised); }

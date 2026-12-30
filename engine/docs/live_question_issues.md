@@ -75,3 +75,19 @@ The tests are in `tests/test_coverage_reasons.py`. No calculation, parameter or 
 
 The +20% and +10% shocks, HC3, leave-one-out and the bootstrap of the institutional model are still not computed. Their
 answers now say `UNAPPLIED_SCENARIO` and `UNSUPPORTED_METHOD`.
+
+## A documented game, on 2026-12-30
+
+A published 2x2 game (American Airlines and United Airlines, profits estimated by a model) was put to the live application
+once, on revision `kairos-api-00034-cir`, commit `8a9a47c`. The question is `Q5` in `tests/live_questions.py`, verbatim. The
+equilibrium, dominance and sums agreed with an independent solution. Five things around them were wrong. The tests are in
+`tests/test_user_game_outputs.py`. No equilibrium or payoff changed: the solver of `8a9a47c` and this one give the same
+results on 3,256 synthetic games.
+
+| Point | Where | Cause | State |
+|---|---|---|---|
+| Estimated payoffs were called hypothetical | `core/user_game.py` `text`, `payoffs_are` | One fixed sentence for every game | fixed: `payoff_provenance`, read from the question |
+| No Pareto-efficient outcomes and no interpretation, although the question asks for both | `core/user_game.py` `solve` | Neither was implemented | fixed: `pareto_efficient`, `pareto_dominated`, `interpretation` |
+| Coverage said `complete` and the review `sound`, with two results missing | `core/coverage.py` | Coverage compared workflows, not the results inside one | fixed for this workflow: `coverage.outputs` |
+| The largest sum of two firms' profits was called socially optimal | `core/user_game.py` `social_optimum` | Wrong term: passengers are not in the sum | fixed: `max_joint_payoff`, with what it includes and excludes |
+| No player names, route, period or unit, and 4.1 written as 41/10 | `core/user_game.py` `text`, `table` | Only strategy names were read; every number was printed as a fraction | fixed: `core/game_context.py`, decimals as given |
