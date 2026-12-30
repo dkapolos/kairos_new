@@ -61,9 +61,13 @@ def _cells(q: str) -> list[dict[str, Any]]:
             line = q.find("\n", i)
             end = stop if stop >= 0 and (line < 0 or stop < line) else line if line >= 0 else len(q)
             raw, kind = q[i + 1:end], "pair"
+            tail = re.match(r"[)\]][^\w\s(]*[\d.,]*\d", q[end:end + 40])       # "(5,2)5; 0)": the cell does not end where it closes
+            raw += tail.group(0) if tail else ""
         else:
             b = _BARE.match(q, i)
             raw = b.group(0) if b else re.split(r"[(\n]", q[i:i + 200], maxsplit=1)[0].rstrip(" ,;|·.")
+            tail = b and re.match(r"(?!\.\s)[^\w\n(]*[\d.,]*\d", q[b.end():b.end() + 40])      # "3,1 3": a number is left over
+            raw += tail.group(0) if tail else ""
             kind = "pair" if b and re.search(r"[,;|]", raw) else "single" if b else "words"
         out.append({"names": [n for n in m.groups() if n], "raw": raw.strip(), "kind": kind})
     return out
@@ -122,7 +126,7 @@ def wants_own_game(question: str) -> bool:
 
 
 # ------------------------------------------------------------------ numbers
-_DECIMAL = re.compile(rf"^({_SIGN})(\d*)([.,])(\d+)((?:[eE][+\-−]?\d+)?)$")
+_DECIMAL = re.compile(rf"^({_SIGN})(\d*(?=\.)|\d+)([.,])(\d+)((?:[eE][+\-−]?\d+)?)$")
 _WHOLE = re.compile(rf"^({_SIGN})(\d+)((?:[eE][+\-−]?\d+)?)$")
 _GROUPED = (re.compile(rf"^({_SIGN})(\d{{1,3}}(?:,\d{{3}})+)(?:\.(\d+))?$"), re.compile(rf"^({_SIGN})(\d{{1,3}}(?:\.\d{{3}})+)(?:,(\d+))?$"))
 _NAN = re.compile(rf"^{_SIGN}nan$", re.I)
@@ -130,7 +134,8 @@ _INFINITE = re.compile(rf"^{_SIGN}(?:inf|infinity|∞|άπειρο)$", re.I)
 
 
 def _tidy(tok: str) -> str:
-    return re.sub(r"\s+", "", tok).replace("−", "-").replace("–", "-").lstrip("+")
+    """One spelling of the signs, without the spaces around them or a fraction bar. A space between digits stays, and is an error."""
+    return re.sub(r"^([+\-−–])\s+", r"\1", re.sub(r"\s*/\s*", "/", tok.strip())).replace("−", "-").replace("–", "-").lstrip("+")
 
 
 def _meaning(tokens: list[str], greek: bool) -> dict[str, str | None]:

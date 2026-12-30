@@ -292,6 +292,8 @@ BAD = [      # defect, question, problem, words of the message
     (3, EN + table("(1)"), "value_count", "(A,A) has one value"), (3, EN + table("()"), "value_count", "(A,A) has no value"), (3, EN + table("(1,)"), "value_count", "(A,A) has one value"),
     (3, EN + table("(NaN, 1)"), "not_finite", "“NaN” is not a finite number"), (3, EN + table("(1, inf)"), "not_finite", "“inf”"), (3, EN + table(ab="(0,-inf)"), "not_finite", "(A,B), “-inf”"),
     (3, EN + table("(∞, 1)"), "not_finite", "“∞”"), (3, EN + table("(x, 1)"), "not_a_number", "“x” is not a number"), (3, EN + table("NaN, 1"), "not_finite", "“NaN”"), (3, EN + table("high, low"), "not_a_number", "“high, low”"),
+    (1, EN + table("(1 3, 5)"), "not_a_number", "“1 3” is not a number"), (1, EN + table("(5, 2)5"), "not_a_number", "“2)5”"), (1, EN + table("3,1 3"), "not_a_number", "“1 3”"),
+    (1, EN + "(A,A) = 3, 3 4, (A,B) = 0, 5, (B,A) = 5, 0, (B,B) = 1, 1", "not_a_number", "“3 4”"), (2, EN + table("(1 000, 2)"), "not_a_number", "“1 000”"),
     (4, EN + table(*["(nan, nan)"] * 4), "not_finite", "(and 1 more)"), (4, EN + table("(high, high)", "(low, high)", "(high, low)", "(low, low)"), "not_a_number", "“high”"),
     (4, EN + table("(5%, 3%)", "(0%, 5%)", "(5%, 0%)", "(1%, 1%)"), "not_a_number", "“5%”"), (4, EN + table("($5, $3)", "($0, $5)", "($5, $0)", "($1, $1)"), "not_a_number", "“$5”"),
     (4, EN + "(A,A) = (3,3)", "incomplete", "1 of the four"), (4, "(A,A) = (3,3), (A,B) = (0,5)", "incomplete", "2 of the four"),
@@ -349,6 +351,37 @@ def test_a_strategy_called_n_is_never_a_sector(world):  # noqa: F811
     b = world.ask("Solve this game.\nN = no investment\nC = capacity\nPayoffs: (N,N) = (1,1), (N,C) = (0,2), (C,N) = (2,0), (C,C) = (0.5,0.5)")
     assert b["user_game"]["row_strategies"] == ["N", "C"] and b["sector"] is None and b["coverage"]["analyzed_sectors"] == [] and b["coverage"]["coverage_status"] == "complete"
     assert world.workflows() == set() and "N = no investment; C = capacity" in b["text"]
+
+
+_CLEAN = re.compile(r"\s*([+-]?\d+(?:\.\d+)?)\s*[;,]\s*([+-]?\d+(?:\.\d+)?)\s*")
+
+
+def test_a_corrupted_cell_is_read_with_every_digit_it_has_or_refused():
+    """20,000 random edits of one cell. An answer may refuse the table; it may not drop, join or move a digit."""
+    rnd, solved, refused = random.Random(99), 0, 0
+    for _ in range(20000):
+        greek = rnd.random() < 0.4
+        cell = list(rnd.choice(["3,5; 3", "0; 5,25", "-1,5; 12"] if greek else ["3.5, 3", "0, 5", "-1.5; 12", "1200, 7"]))
+        for _ in range(rnd.randint(1, 3)):
+            i, act = rnd.randrange(len(cell) + 1), rnd.random()
+            if act < 0.4:
+                cell.insert(i, rnd.choice(" ,.;:|/-+eE0159xN%$=∞"))
+            elif len(cell) > 1:
+                cell[min(i, len(cell) - 1)] = rnd.choice(" ,.;0159-") if act < 0.7 else ""
+        raw = "".join(cell)
+        s = G.solve_question((EL if greek else EN) + table(f"({raw})"))
+        exact = _CLEAN.fullmatch(raw)
+        if exact and not greek and "," not in raw.replace(", ", ";", 1).replace(",", ";", 1):
+            assert s["status"] == "solved" and s["payoff_matrix"]["(A,A)"] == [F(x) for x in exact.groups()], raw
+        if s["status"] != "solved":
+            refused += 1
+            assert "(A,A)" in s["error"], raw
+            continue
+        solved += 1
+        given = "".join(s["payoffs_as_written"]["(A,A)"])
+        assert re.sub(r"\D", "", given) == re.sub(r"\D", "", re.sub(r"(?<!\d)\.(?=\d)", "0.", raw)), (raw, given)
+        assert [v for k, v in s["payoff_matrix"].items() if k != "(A,A)"] == [[0, 5], [5, 0], [1, 1]]
+    assert solved > 3000 and refused > 3000
 
 
 def test_what_is_not_a_game_of_the_users_own_stays_where_it_was():

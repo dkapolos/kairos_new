@@ -84,7 +84,8 @@ compares:
 - 1,200 random games under new names and another order of strategies, exchanged players, and a positive affine change of one
   player's payoffs;
 - the fixed game at 2,001 crisis levels;
-- 24 spellings of numbers, 41 tables or requests that must be refused, and long or hostile input;
+- 24 spellings of numbers, 46 tables or requests that must be refused, and long or hostile input;
+- 20,000 random edits of one cell: it is read with every digit it has, or refused;
 - coverage through the API, including a supported result that goes missing.
 
 `tests/test_user_game_outputs.py` keeps the digest of 3,256 games solved by the engine of 8a9a47c: no equilibrium, probability,
