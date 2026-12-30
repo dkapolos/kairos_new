@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 
 from kairos.core import capital_labour as CL
+from kairos.core import coverage as COV
 from kairos.core import llm as llm_mod
 from kairos.core import nace, resilience_all as RA
 from live_questions import Q1, Q1_ADAPTED, Q2, Q3, Q4
@@ -67,7 +68,18 @@ def _state(sector, quarter):
             "supply_chain": {"by_country": sc, "risk_score": {c: 40.0 for c in sc}, "bottlenecks": [], "recent_events": []},
             "forecast": {"annual_growth": {"GRC": -0.05, "EST": 0.02, "DEU": 0.01}, "detail": {}, "meta": {"model": "LSTM"}},
             "game_theory": {"crisis_level": 0.2, "nash_equilibria": [{"profile": ("HOLD", "HOLD"), "payoff": (1.5, 1.5)}]},
-            "competitive_rl": {"recommended_competitive_stance": "DEFENSIVE EXIT", "trained": True}}
+            "competitive_rl": {"recommended_competitive_stance": "DEFENSIVE EXIT", "trained": True},
+            "transmission": {"amplification_vs_MME": {"CME": 1.4, "MME": 1.0, "DME": 3.6}, "by_country": {"GRC": 1.0, "EST": 3.6, "DEU": 1.4}},
+            "npv": {c: {"expanded_npv": v, "static_npv": v, "option_premium_pct": 0.0, "payback_years": 8.6} for c, v in (("GRC", 9.7), ("EST", 4.1), ("DEU", 825.8))},
+            "risk_ranking": _ranking(), "npv_check": {"warnings": [], "comparable": True}}
+
+
+def _ranking():
+    return pd.DataFrame([
+        {"country": c, "rank": r, "light": light, "ce_npv": ce, "npv": npv, "exp_growth": g, "crisis_prob": cp, "VaR5": -0.07, "resilience": 60.0,
+         "payback_years": 8.6, "gate_reasons": why, "passed": light != "BLACK", "capital": 100.0, "ce_npv_per_eur": ce / 100, "rank_per_eur": r}
+        for c, r, light, ce, npv, g, cp, why in (("DEU", 1, "GREEN", 625.7, 825.8, 0.002, 0.156, ""), ("EST", 2, "YELLOW", 3.0, 4.1, 0.02, 0.2, ""),
+                                                 ("GRC", np.nan, "BLACK", 1.0, 9.7, -0.05, 0.505, "crisis prob 50.5% > 50%"))])
 
 
 BLOCKS = ("forecast", "nowcast", "supply_chain", "cross_sector", "valuation", "competition", "robustness",
@@ -118,6 +130,27 @@ def world(no_network, monkeypatch, tmp_path):
         ran.extend(("capital_labour", s) for s in res["requested_sectors"])
         return res
 
+    def rl_evaluation(episodes=200, **kw):
+        ran.append(("rl_evaluation", None))
+        return {"episodes": episodes, "trained_policy": True, "best_baseline": "static_neutral", "statistically_clear": False,
+                "returns": {"maddpg": {"mean": -3.914, "se": 0.007}, "random": {"mean": -4.248, "se": 0.026}, "static_neutral": {"mean": -3.929, "se": 0.007}},
+                "verdict": "MADDPG beats the best baseline (static_neutral) by 0% (within noise)"}
+
+    def diagnose_leading(news_sector="M", **kw):
+        ran.append(("leading_diagnostic", news_sector))
+        return {"results": [{"indicator": "OECD_CLI", "usable": True, "separation_sd": 0.62, "verdict": "LEADS (elevated pre-crisis)"},
+                            {"indicator": "NewsSentiment", "usable": False, "note": "too short"}],
+                "best_indicator": "OECD_CLI", "best_separation": 0.62, "summary": "At least one leading indicator separates pre-crisis from calm."}
+
+    def bootstrap_ci(sector, n_boot=400):
+        ran.append(("bootstrap_mcs", sector))
+        return {"by_voc": {"CME": {"mean": 88.9, "ci_low": 83.0, "ci_high": 93.2}, "MME": {"mean": 66.5, "ci_low": 33.3, "ci_high": 84.4}}}
+
+    monkeypatch.setattr("kairos.rl.evaluate.rl_evaluation", rl_evaluation)
+    monkeypatch.setattr("kairos.core.leading_diagnostic.diagnose_leading", diagnose_leading)
+    monkeypatch.setattr("kairos.core.bootstrap_mcs.bootstrap_resilience_ci", bootstrap_ci)
+    monkeypatch.setattr("kairos.core.bootstrap_mcs.mcs_forecast_methods", lambda sector, n_boot=300: {"mcs_models": ["ar1"], "eliminated": ["mean", "naive"]})
+    monkeypatch.setattr("kairos.core.news_aggregator.fetch_now", lambda **kw: ran.append(("NEWS_WRITE", None)))
     monkeypatch.setattr(router, "run_skill", run_skill)
     monkeypatch.setattr(showcase, "run_showcase", run_showcase)
     monkeypatch.setattr(var_analysis, "analyze_variables", analyze)
@@ -150,7 +183,7 @@ def world(no_network, monkeypatch, tmp_path):
 def test_issue_1_forbidding_the_silent_choice_of_only_m_does_not_select_m(world):
     assert world.router.extract_sectors("Μην επιλέξεις σιωπηρά μόνο τον κλάδο M.") == []
     b = world.ask(Q1)
-    analysed = {s for _, s in world.ran}
+    analysed = {s for _, s in world.ran if s}
     assert analysed != {"M"}, "only sector M was analysed although the question forbids exactly that"
     assert set(nace.SECTIONS) <= analysed
     assert set(b["coverage"]["analyzed_sectors"]) == analysed
@@ -192,9 +225,10 @@ def test_issue_4_unexecuted_workflows_and_the_ignored_scenario_are_declared(worl
     assert c["applied_scenario_inputs"] == [] and len(c["unapplied_scenario_inputs"]) == 2
     assert all(i["reason"] for i in c["unapplied_scenario_inputs"])
     missing = {n["workflow"]: n for n in c["not_executed"]}
-    assert {"digital_twin", "news"} <= set(missing) and all(n["reason"] and n["kind"] in ("unsupported", "skipped", "failed")
-                                                            for n in missing.values())
-    assert c["coverage_status"] == "partial"
+    assert {"digital_twin", "news"} <= set(missing) and all(n["reason"] and n["reason_code"] in COV.CODES for n in missing.values())
+    assert {missing[w]["reason_code"] for w in ("digital_twin", "twin_montecarlo", "news")} == {"SIDE_EFFECT_BLOCKED"}
+    assert {i["reason_code"] for i in c["unapplied_scenario_inputs"]} == {"UNAPPLIED_SCENARIO"}
+    assert c["coverage_status"] == "complete_with_disclosed_limitations"
     assert "20%" in b["text"] and "10%" in b["text"] and "δεν εφαρμόστηκ" in b["text"]
 
 
@@ -205,7 +239,7 @@ def test_issue_5_an_imported_input_cost_shock_runs_the_supply_chain_workflow(wor
     assert b["skill_id"] == "supply_chain_risk" and world.ran == [("supply_chain_risk", "C10-C12")]
     assert b["sector"] == "C10-C12" and b["rerouted_from"] is None
     c = b["coverage"]
-    assert [i["value"] for i in c["unapplied_scenario_inputs"]] == [20.0] and c["coverage_status"] == "partial"
+    assert [i["value"] for i in c["unapplied_scenario_inputs"]] == [20.0] and c["coverage_status"] == "complete_with_disclosed_limitations"
     assert "δεν εφαρμόστηκ" in b["text"]
 
 
@@ -235,10 +269,10 @@ def test_issue_7_question_4_runs_both_workflows_and_declares_the_missing_checks(
     assert world.workflows() == {"resilience_all", "capital_labour"}
     assert [s for w, s in world.ran if w == "resilience_all"] == FOUR
     assert [s for w, s in world.ran if w == "capital_labour"] == FOUR
-    missing = {n["workflow"]: n["kind"] for n in b["coverage"]["not_executed"]}
-    assert {"hc3_standard_errors": "unsupported", "leave_one_out": "unsupported",
-            "bootstrap_checks": "unsupported"}.items() <= missing.items()
-    assert b["coverage"]["coverage_status"] == "partial"
+    missing = {n["workflow"]: n["reason_code"] for n in b["coverage"]["not_executed"]}
+    assert {"hc3_standard_errors": "UNSUPPORTED_METHOD", "leave_one_out": "UNSUPPORTED_METHOD",
+            "bootstrap_checks": "UNSUPPORTED_METHOD"}.items() <= missing.items()
+    assert b["coverage"]["coverage_status"] == "complete_with_disclosed_limitations"
 
 
 # 8 ------------------------------------------------------------------ a forecast says what it rests on

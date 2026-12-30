@@ -10,7 +10,8 @@ holds {original_question, home_country, sector, pending_clarification, ...}.
     every later call, so a flow can never switch skills (scale-up -> econometric variables).
   * A fuzzy sector match ("food" -> C) is confirmed in ONE line and the analysis proceeds.
   * The raw NACE list is shown at most once per session, and only on request / after repeated
-    misses. Repeated misses fall back to a stated default instead of looping.
+    misses. After repeated misses a product word of the original question becomes a stated default; without
+    one the question about the sector stays open and no sector is analysed.
   * A turn that ends in a non-answer (variable codes, "insufficient data") after the user already
     answered clarification questions is replaced by an apology + the best available partial answer.
 
@@ -27,7 +28,6 @@ from .sector_resolver import resolve_sector, product_hint, confirm_line, sector_
 from .nace import describe, SECTIONS
 
 AUTO_APPLY_HINT_IN_FLOW = False
-DEFAULT_SECTOR = "M"     # the panel default the router already uses for sector-agnostic questions
 
 _YES = re.compile(r"^\s*(yes|y|yep|yeah|ok|okay|sure|right|correct|ναι|οκ|εντάξει|εντάξει|σωστά|σωστα)\s*[.!]*\s*$", re.I)
 _CHANGE = re.compile(r"^\s*(change|αλλαγή|αλλαγη)\s*[.!]*\s*$", re.I)
@@ -202,9 +202,11 @@ def _fill_slot(msg: str, s: Session, notes: list[str]):
         return _ask_sector(s, retry=True)
     if n == 2 and not s.suggested_sector and not s.sector_list_shown:
         return _ask_sector(s, show_list=True)       # the only time the raw list is dumped
-    # give up asking: stated default, no more questions
-    pick = s.suggested_sector or {"section": DEFAULT_SECTOR, "sector": DEFAULT_SECTOR, "what": SECTIONS[DEFAULT_SECTOR],
-                                  "phrase": "no sector given", "fuzzy": False, "kind": "default"}
+    # Stop asking only when the original question itself named a product: that sector is a stated default. With no such
+    # hint nothing is analysed in the user's place, and least of all the panel's reference sector.
+    pick = s.suggested_sector
+    if not pick:
+        return _ask_sector(s, retry=True)
     s.sector, s.section, s.pending_clarification, s.sector_locked = pick["sector"], pick["section"], None, True
     _log(s, "sector", pick["sector"], "default", "could not match your answer; stated default")
     s.answered_clarifications += 1
@@ -421,15 +423,15 @@ def is_non_answer(text: str) -> bool:
 
 def rescue(s_dict: dict, quarter: str, on_progress=None, answer_fn=None) -> dict | None:
     """Best available partial answer when a turn ended in a non-answer: re-run the original question
-    on the full-recommendation / scale-up skill with the accumulated slots and a stated default."""
+    on the full-recommendation / scale-up skill with the accumulated slots. None without a sector: none is assumed."""
     if answer_fn is None:
         from .router import answer as answer_fn
     s = Session.from_dict(s_dict)
     q = s.original_question
-    if not q:
+    if not q or not s.sector:
         return None
     skill = "startup_scaleup" if s.home_country else "full_recommendation"
-    sec = s.sector or DEFAULT_SECTOR
+    sec = s.sector
     r = answer_fn(q, sector=sec, quarter=quarter, on_progress=on_progress, home_country=s.home_country,
                   skill_id=skill, sector_locked=True, no_home=not s.home_country)
     if r.get("needs_clarification"):

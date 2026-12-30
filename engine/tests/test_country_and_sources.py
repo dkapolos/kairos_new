@@ -39,23 +39,25 @@ def test_every_country_of_the_panel_is_recognised_by_its_name_in_both_languages(
 
 def test_the_supply_chain_answer_gives_the_figures_of_the_country_in_the_question(world):
     b = world.ask(Q2)
-    assert b["coverage"]["countries"] == [{"country": "GRC", "with_result": ["supply_chain_risk"], "without_result": [], "name": "Ελλάδα"}]
+    assert b["coverage"]["countries"] == [{"country": "GRC", "with_result": ["supply_chain_risk"], "without_result": [], "name": "Ελλάδα", "issues": []}]
     assert "Ελλάδα: δείκτης 40,0 στα 100, θέση" in b["text"] and b["text"].count("Ελλάδα: δείκτης") == 1
     assert "Χώρα της ερώτησης: Ελλάδα. Τιμές για τη χώρα δίνουν: κίνδυνος εφοδιαστικής αλυσίδας." in b["text"]
 
 
-def test_a_workflow_without_a_figure_for_the_country_makes_the_coverage_partial_and_is_named(world):
+def test_a_workflow_without_a_figure_for_the_country_is_a_disclosed_limit_and_is_named(world):
     b = world.ask(Q1)                                   # the stubbed showcase returns empty blocks
     x = b["coverage"]["countries"][0]
     assert x["country"] == "GRC" and "showcase" in x["without_result"]
     assert "Χωρίς χωριστό αποτέλεσμα για τη χώρα: " in b["text"]
-    assert "χωρίς χωριστό αποτέλεσμα για τη χώρα της ερώτησης, Ελλάδα" in b["router_critic"]["reasoning"]
+    codes = {i["workflow"]: i["reason_code"] for i in x["issues"]}
+    assert codes["showcase"] == "MISSING_DATA" and codes["institutions"] == "WORKFLOW_LIMIT", codes     # no value / no value possible
 
 
-def test_country_gap_alone_is_enough_for_partial_coverage():
+def test_country_gap_alone_is_enough_for_a_disclosed_limitation():
     part = {"skill_id": "governance", "governance": {"r2_governance_index": 0.3}, "sectors_used": ["M"], "state": {}}
     c = COV.build("Πόσο εξηγεί η διακυβέρνηση την ανθεκτικότητα στην Ελλάδα, κλάδος M;", part, True)
-    assert c["coverage_status"] == "partial" and c["countries"][0]["without_result"] == ["governance"]
+    assert c["coverage_status"] == "complete_with_disclosed_limitations" and c["countries"][0]["without_result"] == ["governance"]
+    assert [(r["type"], r["item"], r["reason_code"], r["blocks_completion"]) for r in c["unmet_requests"]] == [("country", "GRC", "WORKFLOW_LIMIT", False)]
     assert COV.build("Πόσο εξηγεί η διακυβέρνηση την ανθεκτικότητα, κλάδος M;", part, True)["countries"] == []
     game = {"skill_id": "user_game", "user_game": {"status": "solved"}, "state": {}, "sectors_used": []}
     assert COV.build("Δύο ελληνικές επιχειρήσεις παίζουν αυτό το παίγνιο", game, True)["countries"][0]["without_result"] == []

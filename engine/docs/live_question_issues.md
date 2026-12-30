@@ -56,3 +56,22 @@ Every acceptance check passed, and five further points were recorded. Their test
 | English labels, table headers and routing line around a Greek answer | `src/components/kairos/labels.ts`, `core/greek_text.py` `routed` | The interface had one language | fixed: they follow the language of the answer. `router_rationale` keeps the router's own words |
 
 A user's shock (+20%, +10%) is still not computed: no workflow accepts one, and the answer says so.
+
+## Reasons and statuses, after the third run
+
+In the third production run (2026-12-25, revision `kairos-api-00031-tir`, commit `63c589b`) every acceptance check passed,
+and four of the five answers had the same status, `partial`. That word covered different cases: a method the application
+does not have, a workflow that would write shared state, and a workflow that exists, only reads, and had not been run.
+The tests are in `tests/test_coverage_reasons.py`. No calculation, parameter or validated result was changed.
+
+| Point | Where | Cause | State |
+|---|---|---|---|
+| One status for different reasons | `core/coverage.py` | `kind` had three values, and any gap gave `partial` | fixed: eight reason codes, one for each unmet item, and five statuses that follow from them |
+| "Run every workflow" left out five read-only workflows (`institutions`, `leading_diagnostic`, `rl_evaluation`, `bootstrap_mcs` with its Model Confidence Set, `full_recommendation`) | `core/workflow_plan.py`, `core/router.py` `_run_plan` | A plan could hold three workflows only; the others were reported as "ask separately" | fixed: they run in the same answer. Inside a plan `full_recommendation` does not add to the news store |
+| Two single-sector workflows named together: one ran and the other was reported as missing | the same | The plan did not accept them, and a model chose one | fixed: both run; without a sector the answer asks for it |
+| A workflow named in the question was chosen by a model | `core/router.py` `route` | No rule read the names | fixed: an explicit name is a rule. Advice for a business keeps its own route |
+| A question that is only about an unsupported method or shock ran a neighbouring workflow | `core/workflow_plan.py` `main_request_unsupported` | Every question had to end in a workflow | fixed: `unsupported_request`, with what the method would need and no figure |
+| After three answers that name no sector, the analysis ran on sector M | `core/conversation.py` `_fill_slot` | A stated default ended the loop | fixed: the question stays open. A product word of the original question is still used, and stated |
+
+The +20% and +10% shocks, HC3, leave-one-out and the bootstrap of the institutional model are still not computed. Their
+answers now say `UNAPPLIED_SCENARIO` and `UNSUPPORTED_METHOD`.

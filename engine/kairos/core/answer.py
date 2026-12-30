@@ -16,7 +16,7 @@ def summarize(result: dict) -> dict:
     For a Greek question the text is WRITTEN in Greek from the same structured result wherever a template
     exists (core/greek_text.py); `language` then says so and the API never sends it to a translator."""
     out = _summarize(result)
-    el = _greek_text(result)
+    el = _greek_text(result, out)
     if el:
         out["text"], out["language"] = el, "el"
     note = result.get("live_note")
@@ -26,7 +26,7 @@ def summarize(result: dict) -> dict:
     return out
 
 
-def _greek_text(result: dict) -> str | None:
+def _greek_text(result: dict, summary: dict) -> str | None:
     """The Greek deterministic text of an answer, or None (not a Greek question, or no template for this result)."""
     from . import greek_text as G
     from .router import extract_countries
@@ -54,6 +54,18 @@ def _greek_text(result: dict) -> str | None:
             return G.variable_analysis(result["var_analysis"])
         if sid == "resilience":
             return G.resilience(result["resilience"])
+        if sid == "institutions":
+            return G.institutions(s, result)
+        if sid == "rl_evaluation":
+            return G.rl_evaluation(result["rl_eval"])
+        if sid == "leading_diagnostic":
+            return G.leading_diagnostic(result["leading_diag"])
+        if sid == "bootstrap_mcs":
+            return G.bootstrap_mcs(result["bootstrap_mcs"], G._sec(s, result))
+        if sid == "stress_test":
+            return G.stress_test(result["stress"], summary["table"].to_dict("records"), s, result, countries)
+        if sid == "full_recommendation" and result.get("brief"):      # by itself it keeps its full text and narrative
+            return G.full_recommendation(summary["verdict"], (summary.get("qa_context") or {})["table"], s, result)
     except (KeyError, IndexError, TypeError):    # an unusual result shape: the English text stands
         return None
     return None
@@ -831,7 +843,8 @@ def _summarize(result: dict) -> dict:
         tr = s["transmission"]
         amp = tr["amplification_vs_MME"]
         out["text"] = (f"Crisis amplification by VoC (vs MME=1.0): "
-                       f"{amp}. CME dampens, DME amplifies.")
+                       f"{amp}. Above 1 the crisis coefficient is larger than in MME, below 1 smaller; "
+                       "an association in the sample, not a causal effect of institutions.")
         if amp:
             adf = pd.DataFrame([{"voc": k, "amplification": v} for k, v in amp.items()])
             out["table"] = adf

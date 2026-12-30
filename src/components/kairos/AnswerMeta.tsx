@@ -10,15 +10,34 @@ import type { ReactNode } from "react";
 import { Icon, ICONS } from "./Icon.jsx";
 import { LABELS, type Lang } from "./labels";
 
+/** Why one requested item was not met. One code for each case, never one for all (engine: core/coverage.py). */
+export type ReasonCode =
+  | "ROUTING_ERROR"
+  | "EXECUTION_ERROR"
+  | "UNSUPPORTED_METHOD"
+  | "UNAPPLIED_SCENARIO"
+  | "MISSING_DATA"
+  | "SIDE_EFFECT_BLOCKED"
+  | "CLARIFICATION_REQUIRED"
+  | "WORKFLOW_LIMIT";
 type Missing = {
   workflow: string;
   label: string;
   reason: string;
+  reason_code?: ReasonCode;
   kind: "unsupported" | "skipped" | "failed";
 };
 type Input = { label?: string; text?: string; reason?: string };
 export type Coverage = {
-  coverage_status: "complete" | "partial" | "failed";
+  coverage_status:
+    | "complete"
+    | "complete_with_disclosed_limitations"
+    | "incomplete_execution"
+    | "unsupported_request"
+    | "clarification_required"
+    // answers stored by an earlier engine
+    | "partial"
+    | "failed";
   language?: "el" | "en";
   awaiting_clarification?: boolean;
   components?: { workflow: string; label: string; sectors: string[]; status: string }[];
@@ -31,6 +50,9 @@ export type Coverage = {
   applied_scenario_inputs?: Input[];
   unapplied_scenario_inputs?: Input[];
   countries?: { country: string; name?: string; with_result: string[]; without_result: string[] }[];
+  sector_issues?: { sector: string; reason_code: ReasonCode; reason: string }[];
+  data_limitations?: { input: string; text: string }[];
+  suggested_question?: string | null;
   meaning?: string;
 };
 export type Provenance = {
@@ -60,9 +82,15 @@ export type Provenance = {
 const TEXT = {
   en: {
     title: "Coverage",
-    complete: "complete",
-    partial: "partial",
-    failed: "no result",
+    status: {
+      complete: "complete",
+      complete_with_disclosed_limitations: "supported analysis complete, with declared limits",
+      incomplete_execution: "incomplete execution",
+      unsupported_request: "unsupported request",
+      clarification_required: "needs a clarification",
+      partial: "partial",
+      failed: "no result",
+    },
     ran: "Ran",
     sectors: "Sectors analysed",
     excluded: "Excluded sectors",
@@ -76,13 +104,31 @@ const TEXT = {
     country: "Country in the question",
     figures: "figures from",
     noFigures: "no separate result from",
+    data: "Data limitations",
+    next: "A question that can be answered in full",
     kind: { unsupported: "not supported", skipped: "not run", failed: "failed" },
+    code: {
+      ROUTING_ERROR: "routing error",
+      EXECUTION_ERROR: "execution error",
+      UNSUPPORTED_METHOD: "unsupported method",
+      UNAPPLIED_SCENARIO: "scenario not applied",
+      MISSING_DATA: "missing data",
+      SIDE_EFFECT_BLOCKED: "it would write shared state",
+      CLARIFICATION_REQUIRED: "needs a clarification",
+      WORKFLOW_LIMIT: "limit of the workflow",
+    },
   },
   el: {
     title: "Κάλυψη",
-    complete: "πλήρης",
-    partial: "μερική",
-    failed: "χωρίς αποτέλεσμα",
+    status: {
+      complete: "πλήρης",
+      complete_with_disclosed_limitations: "πλήρης για όσα υποστηρίζονται, με δηλωμένα όρια",
+      incomplete_execution: "η εκτέλεση δεν ολοκληρώθηκε",
+      unsupported_request: "μη υποστηριζόμενο αίτημα",
+      clarification_required: "χρειάζεται διευκρίνιση",
+      partial: "μερική",
+      failed: "χωρίς αποτέλεσμα",
+    },
     ran: "Εκτελέστηκαν",
     sectors: "Κλάδοι που αναλύθηκαν",
     excluded: "Κλάδοι που εξαιρέθηκαν",
@@ -96,7 +142,19 @@ const TEXT = {
     country: "Χώρα της ερώτησης",
     figures: "τιμές από",
     noFigures: "χωρίς χωριστό αποτέλεσμα από",
+    data: "Περιορισμοί δεδομένων",
+    next: "Ερώτηση που απαντιέται πλήρως",
     kind: { unsupported: "δεν υποστηρίζεται", skipped: "δεν εκτελέστηκε", failed: "απέτυχε" },
+    code: {
+      ROUTING_ERROR: "σφάλμα δρομολόγησης",
+      EXECUTION_ERROR: "σφάλμα εκτέλεσης",
+      UNSUPPORTED_METHOD: "μη υποστηριζόμενη μέθοδος",
+      UNAPPLIED_SCENARIO: "σενάριο που δεν εφαρμόστηκε",
+      MISSING_DATA: "έλλειψη δεδομένων",
+      SIDE_EFFECT_BLOCKED: "θα έγραφε σε κοινά δεδομένα",
+      CLARIFICATION_REQUIRED: "χρειάζεται διευκρίνιση",
+      WORKFLOW_LIMIT: "όριο της ροής",
+    },
   },
 } as const;
 
@@ -113,6 +171,9 @@ export function CoveragePanel({ coverage }: { coverage?: Coverage | null | undef
     assumed_sectors = [],
   } = coverage;
   const { applied_scenario_inputs = [], unapplied_scenario_inputs = [], countries = [] } = coverage;
+  const { sector_issues = [], data_limitations = [] } = coverage;
+  const why = (code: ReasonCode | undefined, kind: Missing["kind"]) =>
+    code ? `${t.code[code]}, ${code}` : t.kind[kind];
   const names = (workflows: string[]) =>
     workflows.map((w) => components.find((c) => c.workflow === w)?.label ?? w).join(", ");
   const status = coverage.coverage_status;
@@ -125,17 +186,19 @@ export function CoveragePanel({ coverage }: { coverage?: Coverage | null | undef
     >
       <summary>
         <Icon d={ICONS.chevron} />
-        {t.title}: {t[status]}
+        {t.title}: {t.status[status] ?? status}
       </summary>
       <dl>
-        <Row name={t.ran}>
-          {components.map((c) => (
-            <li key={c.workflow}>
-              {c.label}
-              {c.status === "failed" ? ` (${t.noResult})` : ""}
-            </li>
-          ))}
-        </Row>
+        {components.length > 0 && (
+          <Row name={t.ran}>
+            {components.map((c) => (
+              <li key={c.workflow}>
+                {c.label}
+                {c.status === "failed" ? ` (${t.noResult})` : ""}
+              </li>
+            ))}
+          </Row>
+        )}
         <div>
           <dt>{t.sectors}</dt>
           <dd>
@@ -149,7 +212,14 @@ export function CoveragePanel({ coverage }: { coverage?: Coverage | null | undef
         {missing_sectors.length > 0 && (
           <div>
             <dt>{t.missing}</dt>
-            <dd>{missing_sectors.join(", ")}</dd>
+            <dd>
+              {missing_sectors
+                .map((s) => {
+                  const issue = sector_issues.find((i) => i.sector === s);
+                  return issue ? `${s} (${t.code[issue.reason_code]}: ${issue.reason})` : s;
+                })
+                .join(", ")}
+            </dd>
           </div>
         )}
         {excluded_sectors.length > 0 && (
@@ -190,10 +260,23 @@ export function CoveragePanel({ coverage }: { coverage?: Coverage | null | undef
           <Row name={t.notRun}>
             {not_executed.map((m) => (
               <li key={m.workflow}>
-                {m.label} ({t.kind[m.kind]}): {m.reason}
+                {m.label} ({why(m.reason_code, m.kind)}): {m.reason}
               </li>
             ))}
           </Row>
+        )}
+        {data_limitations.length > 0 && (
+          <Row name={t.data}>
+            {data_limitations.map((d) => (
+              <li key={d.input}>{d.text}</li>
+            ))}
+          </Row>
+        )}
+        {coverage.suggested_question && (
+          <div>
+            <dt>{t.next}</dt>
+            <dd>{coverage.suggested_question}</dd>
+          </div>
         )}
       </dl>
       {coverage.meaning && <p className="kx-metanote">{coverage.meaning}</p>}

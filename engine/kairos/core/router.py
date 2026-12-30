@@ -739,6 +739,14 @@ def route(question: str, exclude: frozenset[str] = frozenset()) -> dict:
                 "rationale": "Resilience question naming several sectors -> multi-sector workflow "
                              "over exactly the sectors named.",
                 "source": "rule", "locked": True}
+    # A workflow the question names, when it is the only one or already contains the others named, is not a model's choice:
+    # a wrong guess here used to leave a supported workflow out and run another one.
+    from .home_base import detect as home_base_of
+    from .workflow_plan import direct_workflow
+    direct = direct_workflow(question)
+    if direct and direct not in exclude and not home_base_of(question, None)["existing_business"]:
+        return {"skill_id": direct, "rationale": f"The question names this workflow -> {SKILL_BY_ID[direct].title}.",
+                "source": "rule", "locked": True}
     llm = get_llm()
     if llm.available:
         catalog = "\n".join(f"- {s.id}: {s.title} — {s.description}"
@@ -853,11 +861,18 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
     coverage contract and the review that follows from it (core/coverage.py). See _answer_one for the arguments."""
     from . import coverage as COV
     from .text_qa import question_language
-    from .workflow_plan import make_plan
+    from .workflow_plan import main_request_unsupported, make_plan
     el = question_language(question) == "el"
-    plan = make_plan(question) if skill_id is None and not _is_discussion(question) else None
+    free = skill_id in (None, PLAN) and not _is_discussion(question)       # no single workflow was fixed by the caller
+    plan = make_plan(question) if free else None
     if plan is not None:
         result = _run_plan(plan, question, sector, quarter, on_progress, home_country)
+    elif free and main_request_unsupported(question) is not None:
+        # nothing the application has answers this: it says what is missing, and no other workflow runs in its place
+        result = {"question": question, "skill_id": COV.UNSUPPORTED, "skill_title": "Unsupported request",
+                  "rationale": "The main request has no workflow; nothing was run in its place.", "router_source": "rule",
+                  "router_critic": {"verdict": "not_evaluated", "reasoning": "deterministic rule: no model call"}, "rerouted_from": None,
+                  "agents_run": [], "state": {}, "sectors_used": []}
     else:
         result = _answer_one(question, sector=sector, quarter=quarter, on_progress=on_progress, home_country=home_country,
                              skill_id=skill_id, sector_locked=sector_locked, no_home=no_home, product_text=product_text,
@@ -869,7 +884,7 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
     if asked is None and sector_locked and sector:       # the sector came from the user's own answer to a question
         asked = [sector]
     result["coverage"] = COV.build(question, result, el, plan=plan, requested_sectors=asked, notes=result.pop("coverage_notes", None))
-    result["router_critic"] = COV.review(result["coverage"], result.get("router_critic"), el)
+    result["router_critic"] = COV.review(result["coverage"], result.get("router_critic"), el, bool(result.pop("router_locked", False)))
     return result
 
 
@@ -880,51 +895,68 @@ def _is_discussion(question: str) -> bool:
 
 def _run_plan(plan: dict, question: str, sector: str | None, quarter: str, on_progress, home_country: str | None) -> dict:
     """Run the planned workflows one after the other. One that fails is reported and never stops the others, and a
-    single-sector workflow never decides a sector silently: it runs on the first sector the user named, else on the
-    reference sector, which the answer states (or not at all, when the question excludes it)."""
+    single-sector workflow never decides a sector silently: it runs on the first sector the user named. In a general
+    request without one it runs on the reference sector, which the answer states (or not at all, when the question
+    excludes it); when the user named the workflows one by one, the answer asks for the sector."""
     from .cancel import JobCancelled
     from .obs import fields, get_logger
     from .sector_request import clarification_text, expand_all, parse_constraints
     from .text_qa import question_language
+    from .workflow_plan import MULTI_SECTOR
     el = question_language(question) == "el"
     cons = parse_constraints(question)
     # the request's `sector` field names a sector, unless the question itself asks for every one
     named = cons["requested_sectors"] or ([sector] if sector and not cons["all_sectors"] else [])
+    if not named and not cons["all_sectors"]:                  # "in manufacturing": a sector given as a word
+        named = [s for s in extract_sectors(question) if s not in cons["excluded_sectors"]]
     if cons["unsupported"]:
         return {"question": question, "skill_id": "clarify", "skill_title": "Clarification needed",
                 "rationale": "A sector code in the question is not supported.", "needs_clarification": True,
                 "slot": "sector_codes", "intended_skill": plan["run"][0],
                 "clarification": clarification_text({"unsupported": cons["unsupported"], "sectors": named}, el),
                 "router_critic": None, "rerouted_from": None}
+    single = [w for w in plan["run"] if w not in MULTI_SECTOR]
+    if plan["mode"] == "combined" and not named and any(w != "showcase" and w not in _SECTOR_AGNOSTIC_SKILLS for w in single):
+        # several workflows that analyse one sector each, and no sector: ask, never fill in the reference one
+        return {"question": question, "skill_id": "clarify", "skill_title": "Clarification needed", "rationale": "No sector named in the question.",
+                "needs_clarification": True, "slot": "sector", "intended_skill": PLAN, "clarification": _clarification_text(question),
+                "router_critic": None, "rerouted_from": None}
     many = named or expand_all(cons["excluded_sectors"])
     assumed: list[str] = []
     notes: list[dict] = []
     jobs_ = []
+    one = named[0] if named else REFERENCE_SECTOR
     for wf in plan["run"]:
-        if wf != "showcase":
+        if wf in MULTI_SECTOR:
             jobs_.append((wf, len(many), {"sector": None, "multi_sector": {"sectors": many, "scope": "sections"}}))
             continue
-        one = named[0] if named else REFERENCE_SECTOR
+        steps = 18 if wf == "showcase" else 1
+        if wf in _NO_SECTOR_RESULT:
+            jobs_.append((wf, steps, {"sector": None, "sector_locked": True}))
+            continue
         if not named and one in cons["excluded_sectors"]:
-            notes.append(_plan_note(wf, el, "skipped",
+            notes.append(_plan_note(wf, el, "CLARIFICATION_REQUIRED", wf in plan["named"],
                                     f"τρέχει για έναν κλάδο και δεν ορίστηκε ποιος· ο κλάδος αναφοράς {one} εξαιρέθηκε και δεν επιλέχθηκε άλλος",
                                     f"it runs on one sector and none was named; the reference sector {one} is excluded and no other was chosen"))
             continue
-        if not named:
+        if not named and one not in assumed:
             assumed.append(one)
         rest = [s for s in many if s != one]
-        if rest:
-            notes.append(_plan_note("showcase", el, "skipped",
+        if rest and (wf == "showcase" or plan["mode"] == "combined"):       # a general request says it once, for the showcase
+            notes.append(_plan_note(wf, el, "WORKFLOW_LIMIT", bool(named),
                                     f"τρέχει για έναν κλάδο κάθε φορά· δεν έτρεξε για τους υπόλοιπους {len(rest)} κλάδους",
                                     f"it runs on one sector at a time; it did not run for the other {len(rest)} sectors", " [υπόλοιποι κλάδοι]" if el else " [other sectors]"))
-        jobs_.append((wf, 18, {"sector": one, "sector_locked": True}))
+        jobs_.append((wf, steps, {"sector": one, "sector_locked": True}))
     total, done, parts = sum(n for _, n, _ in jobs_), 0, []
     for wf, n, kw in jobs_:
         def progress(i, t, name, _base=done, _n=n, _wf=wf):
             if on_progress:
                 on_progress(min(_base + max(i, 0), total), total, f"{_wf}: {name}")
         try:
-            part = _answer_one(question, quarter=quarter, on_progress=progress, home_country=home_country, skill_id=wf, **kw)
+            if n == 1:                                  # no steps of its own: say what starts (and stop here if the job was cancelled)
+                progress(0, n, SKILL_BY_ID[wf].title)
+            part = _answer_one(question, quarter=quarter, on_progress=progress, home_country=home_country, skill_id=wf, planned=True, **kw)
+            part["brief"] = plan["mode"] == "all"       # its deterministic text stands without a model's narrative
         except JobCancelled:
             raise
         except Exception as e:  # noqa: BLE001
@@ -948,17 +980,25 @@ def _run_plan(plan: dict, question: str, sector: str | None, quarter: str, on_pr
 REFERENCE_SECTOR = "M"
 
 
-def _plan_note(workflow: str, el: bool, kind: str, reason_el: str, reason_en: str, suffix: str = "") -> dict:
+# the skill id of a flow that waits for the sector of a plan (core/conversation.py passes it back unchanged)
+PLAN = "multi_workflow"
+
+
+def _plan_note(workflow: str, el: bool, code: str, explicit: bool, reason_el: str, reason_en: str, suffix: str = "") -> dict:
     from .coverage import label
-    return {"workflow": workflow + suffix, "label": label(workflow, el) + suffix, "reason": reason_el if el else reason_en, "kind": kind}
+    return {"workflow": workflow + suffix, "label": label(workflow, el) + suffix, "reason": reason_el if el else reason_en, "reason_code": code,
+            "explicit": explicit}
 
 
 def _answer_one(question: str, sector: str | None = None, quarter: str = current_quarter(),
                 on_progress=None, home_country: str | None = None,
                 skill_id: str | None = None, sector_locked: bool = False,
                 no_home: bool = False, product_text: str | None = None,
-                multi_sector: dict | None = None, context: dict | None = None) -> dict:
+                multi_sector: dict | None = None, context: dict | None = None, planned: bool = False) -> dict:
     """Full router pass: choose skill, run it, return result + transparency.
+
+    `planned`: one part of a larger request. It must not write shared state, so the on-demand news search of
+    `full_recommendation`, which adds to the news store, is left out.
 
     `sector=None` means the caller didn't pick one: the sector must then come
     from the question text, otherwise a `{"needs_clarification": True, ...}`
@@ -1446,7 +1486,7 @@ def _answer_one(question: str, sector: str | None = None, quarter: str = current
         # router's default fallback for anything unmatched, so an
         # unconditional fetch here would fire a Google News call (+ added
         # latency) on totally unrelated questions too.
-        if not extract_sectors(question):
+        if not extract_sectors(question) and not planned:
             from ..core.news_aggregator import fetch_now
             try:
                 # extract=False: this is a fast grounding read, not a store
@@ -1473,6 +1513,8 @@ def _answer_one(question: str, sector: str | None = None, quarter: str = current
         extra["sectors_used"] = []
     else:
         extra.setdefault("sectors_used", [sector])
+    if context_only and extra["sectors_used"] == [REFERENCE_SECTOR]:
+        extra["assumed_sectors"] = [REFERENCE_SECTOR]        # nobody named it, so the answer says where it comes from
     if not cons["requested_sectors"] and not sector_locked:
         words = secs_named
         extra["requested_sector_words"] = (words if len(words) > 1 and _COMPARES.search(question) else
@@ -1484,6 +1526,7 @@ def _answer_one(question: str, sector: str | None = None, quarter: str = current
         "rationale": decision["rationale"],
         "router_source": decision["source"],
         "router_critic": router_critic,
+        "router_locked": bool(decision.get("locked")),
         "rerouted_from": rerouted_from,
         "agents_run": skill.agents,
         "state": state,

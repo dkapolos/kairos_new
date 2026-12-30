@@ -8,8 +8,9 @@ engine/release.sh runs it. It needs the service's own URL: the public site's pro
 from its own pages.
 
 Each question goes through /ask/async and /jobs/{id} in a session of its own, with the settings the interface sends.
-The folder receives one JSON per answer, exactly as returned, the text of each question and answer, and
-manifest.json with times, identifiers, SHA-256 hashes and the result of every check. The exit code is 0 only when all
+The folder receives one JSON per answer, exactly as returned, the text of each question and answer, coverage.md with
+what each answer asked for, ran and did not run and why, and manifest.json with times, identifiers, SHA-256 hashes and the
+result of every check. The exit code is 0 only when all
 checks pass. The checks read the structured fields; they say that the application behaved as specified on these
 questions, not that its results are scientifically valid. Standard library only.
 """
@@ -47,46 +48,90 @@ def _shocks(body: dict[str, Any], key: str) -> dict[str, float]:
     return {i["parameter"]: i["value"] for i in body["coverage"][key]}
 
 
-def _greece(body: dict[str, Any], add: Callable[..., None]) -> None:
-    """Questions 1 and 2 are about Greece: every workflow that ran either gives figures for it or is named as giving none."""
+CODES = {"ROUTING_ERROR", "EXECUTION_ERROR", "UNSUPPORTED_METHOD", "UNAPPLIED_SCENARIO", "MISSING_DATA", "SIDE_EFFECT_BLOCKED",
+         "CLARIFICATION_REQUIRED", "WORKFLOW_LIMIT"}
+VERDICT = {"complete": "sound", "complete_with_disclosed_limitations": "sound_with_disclosed_limits", "incomplete_execution": "incomplete",
+           "unsupported_request": "unsupported", "clarification_required": "not_evaluated"}
+# run in a general request next to resilience_all, capital_labour and showcase
+GENERAL = {"institutions", "leading_diagnostic", "rl_evaluation", "bootstrap_mcs", "full_recommendation"}
+
+
+def _contract(body: dict[str, Any], add: Callable[..., None], expected: str) -> None:
+    """The rules every answer follows: one reason code per unmet item, a status that follows from the items, a review that
+    follows from the status, and words that say the same. `expected`: the status when every supported workflow succeeds."""
+    c, unmet = body["coverage"], body["coverage"].get("unmet_requests") or []
+    add("every unmet item has one reason code and a reason", all(r["reason_code"] in CODES and r["reason"] for r in unmet), sorted({str(r.get("reason_code")) for r in unmet}))
+    blocking = [r for r in unmet if r["blocks_completion"]]
+    follows = ("incomplete_execution" if blocking or not c["executed_workflows"] else "complete_with_disclosed_limitations" if unmet else "complete")
+    add("the status follows from the unmet items", c["coverage_status"] == follows, [c["coverage_status"], follows])
+    add("the review follows from the status", body["router_critic"]["verdict"] == VERDICT[c["coverage_status"]], body["router_critic"]["verdict"])
+    broken = [f"{r['item']}: {r['reason_code']} ({r['reason']})" for r in unmet if r["reason_code"] in ("EXECUTION_ERROR", "ROUTING_ERROR")
+              or (r["supported"] and r["reason_code"] == "MISSING_DATA")]
+    add("no supported workflow failed", not broken, broken)
+    add(f"the status is {expected}", c["coverage_status"] == expected, c["coverage_status"])
+    head = {"complete_with_disclosed_limitations": "Ολοκληρώθηκε η υποστηριζόμενη ανάλυση. Δεν εκτελέστηκαν τα παρακάτω μη υποστηριζόμενα αιτήματα: ",
+            "incomplete_execution": "Η εκτέλεση δεν ολοκληρώθηκε."}.get(c["coverage_status"], "")
+    add("the text opens with its status", body["text"].startswith(head), body["text"][:90])
+    add("the text and the record agree", not (body.get("qa") or {}).get("coverage_conflicts"), (body.get("qa") or {}).get("coverage_conflicts"))
+
+
+def _codes(body: dict[str, Any]) -> dict[str, str]:
+    return {m["workflow"]: m["reason_code"] for m in body["coverage"]["not_executed"]}
+
+
+def _greece(body: dict[str, Any], add: Callable[..., None], pooled: frozenset[str] = frozenset()) -> None:
+    """Questions 1 and 2 are about Greece: every workflow that ran either gives figures for it or is named as giving none.
+    `pooled`: workflows that estimate one figure for all countries, or have none."""
     c = body["coverage"]
     x = (c.get("countries") or [{}])[0]
     add("the country of the question is Greece and every workflow is accounted for", x.get("country") == "GRC" and
-        set(x["with_result"]) | set(x["without_result"]) == set(c["executed_workflows"]) and "Χώρα της ερώτησης: Ελλάδα" in body["text"], x)
-    add("every workflow that ran gives figures for Greece", x.get("without_result") == [] and bool(x.get("with_result")), x)
+        set(x["with_result"]) | set(x["without_result"]) | pooled >= set(c["executed_workflows"]) and "Χώρα της ερώτησης: Ελλάδα" in body["text"], x)
+    add("every workflow that has figures by country gives them for Greece", set(x.get("without_result") or []) <= pooled and bool(x.get("with_result")), x)
 
 
-def _general(body: dict[str, Any], add: Callable[..., None]) -> None:
-    c = body["coverage"]
-    _greece(body, add)
+def _general(body: dict[str, Any], add: Callable[..., None], expected: str = "complete_with_disclosed_limitations") -> None:
+    c, codes = body["coverage"], _codes(body)
+    _contract(body, add, expected)
+    _greece(body, add, frozenset({"institutions", "bootstrap_mcs", "leading_diagnostic", "rl_evaluation"}))
     add("not a silent analysis of M alone", set(c["analyzed_sectors"]) == set(SECTIONS), c["analyzed_sectors"])
     add("the question forbids only the silent choice of M", c["forbidden_only_sector"] == "M" and "M" not in c["excluded_sectors"],
         [c["forbidden_only_sector"], c["excluded_sectors"]])
-    add("showcase, resilience_all and capital_labour are each accounted for",
-        {"showcase", "resilience_all", "capital_labour"} <= set(c["executed_workflows"]) | {m["workflow"] for m in c["not_executed"]},
-        c["executed_workflows"])
+    add("showcase, resilience_all and capital_labour ran", {"showcase", "resilience_all", "capital_labour"} <= set(c["executed_workflows"]), c["executed_workflows"])
+    add("the other read-only workflows ran too", GENERAL <= set(c["executed_workflows"]), sorted(GENERAL - set(c["executed_workflows"])))
     add("+20% and +10% are declared as not applied", _shocks(body, "unapplied_scenario_inputs") == {"imported_input_cost": 20.0, "energy_price": 10.0}
-        and not c["applied_scenario_inputs"] and "Το σενάριο δεν εφαρμόστηκε" in body["text"], _shocks(body, "unapplied_scenario_inputs"))
+        and not c["applied_scenario_inputs"] and "Το σενάριο δεν εφαρμόστηκε" in body["text"]
+        and {i["reason_code"] for i in c["unapplied_scenario_inputs"]} == {"UNAPPLIED_SCENARIO"}, _shocks(body, "unapplied_scenario_inputs"))
     add("the reference sector of the showcase is stated", "showcase" not in c["executed_workflows"] or c["assumed_sectors"] == ["M"], c["assumed_sectors"])
-    add("nothing with side effects ran", not {"news", "digital_twin", "twin_montecarlo"} & set(c["executed_workflows"]), c["executed_workflows"])
-    add("coverage is partial and the review is not 'sound'", c["coverage_status"] == "partial" and body["router_critic"]["verdict"] == "partial",
-        [c["coverage_status"], body["router_critic"]["verdict"]])
+    add("nothing with side effects ran, and each is named so", not {"news", "digital_twin", "twin_montecarlo"} & set(c["executed_workflows"])
+        and {codes.get(w) for w in ("news", "digital_twin", "twin_montecarlo")} == {"SIDE_EFFECT_BLOCKED"}, codes)
+    add("MC-1 and the diffusion test are named as limits", codes.get("dgp_benchmark") == codes.get("dgp_novelty") == "WORKFLOW_LIMIT", codes)
+
+
+def _general_adapted(body: dict[str, Any], add: Callable[..., None]) -> None:
+    """The adaptation names the twin, its Monte Carlo and MC-1 one by one. They are supported and do not run in one answer
+    with others, so this execution is incomplete by definition, and says which they are."""
+    _general(body, add, "incomplete_execution")
+    blocking = {r["item"] for r in body["coverage"].get("unmet_requests") or [] if r["blocks_completion"]}
+    add("what keeps it incomplete is exactly what was named and cannot run in one answer", blocking == {"digital_twin", "twin_montecarlo", "dgp_benchmark"}, sorted(blocking))
 
 
 def _supply_chain(body: dict[str, Any], add: Callable[..., None]) -> None:
-    c = body["coverage"]
+    c, codes = body["coverage"], _codes(body)
+    _contract(body, add, "complete_with_disclosed_limitations")
     _greece(body, add)
     add("supply_chain_risk ran and nothing replaced it", body["skill_id"] == "supply_chain_risk" and not c["substitutions"], body["skill_id"])
     add("the analysed sector is C10-C12", c["analyzed_sectors"] == ["C10-C12"] == c["requested_sectors"], c["analyzed_sectors"])
     add("the shock is declared as not applied", _shocks(body, "unapplied_scenario_inputs") == {"imported_input_cost": 20.0}
         and "Το σενάριο δεν εφαρμόστηκε" in body["text"], _shocks(body, "unapplied_scenario_inputs"))
-    add("upstream exposure is declared as unsupported", ("upstream_exposure", "unsupported") in {(m["workflow"], m["kind"]) for m in c["not_executed"]},
-        [m["workflow"] for m in c["not_executed"]])
-    add("the review is not 'sound'", body["router_critic"]["verdict"] == "partial", body["router_critic"]["verdict"])
+    add("upstream exposure has no data and pass-through has no method", codes.get("upstream_exposure") == "MISSING_DATA"
+        and codes.get("cost_transmission_channels") == codes.get("adaptation_options") == "UNSUPPORTED_METHOD", codes)
+    add("the simulated supplier shares are declared", "supplier_shares" in {d["input"] for d in c.get("data_limitations") or []}, c.get("data_limitations"))
 
 
 def _custom_game(body: dict[str, Any], add: Callable[..., None]) -> None:
     g, c = body.get("user_game") or {}, body["coverage"]
+    _contract(body, add, "complete")
+    add("only the user's game ran", c["executed_workflows"] == ["user_game"] == c["requested_workflows"], c["executed_workflows"])
     add("solved by the deterministic solver", g.get("provenance") == "deterministic_user_game_solver" and g.get("status") == "solved", g.get("status"))
     add("pure equilibria (I,I) and (N,N)", sorted(map(tuple, g.get("pure_nash_equilibria") or [])) == [("I", "I"), ("N", "N")], g.get("pure_nash_equilibria"))
     add("no dominant strategy", [d["strategy"] for d in (g.get("dominant_strategies") or {}).values()] == [None, None], g.get("dominant_strategies"))
@@ -99,11 +144,11 @@ def _custom_game(body: dict[str, Any], add: Callable[..., None]) -> None:
 
 def _four_sectors(body: dict[str, Any], add: Callable[..., None]) -> None:
     c = body["coverage"]
+    _contract(body, add, "complete_with_disclosed_limitations")
     add("resilience_all and capital_labour ran", c["executed_workflows"] == ["resilience_all", "capital_labour"], c["executed_workflows"])
     add("exactly the four sectors, in order", c["analyzed_sectors"] == list(VALIDATED), c["analyzed_sectors"])
-    unsupported = {m["workflow"] for m in c["not_executed"] if m["kind"] == "unsupported"}
+    unsupported = {m["workflow"] for m in c["not_executed"] if m["reason_code"] == "UNSUPPORTED_METHOD"}
     add("HC3, leave-one-out and bootstrap are declared as unavailable", {"hc3_standard_errors", "leave_one_out", "bootstrap_checks"} <= unsupported, sorted(unsupported))
-    add("coverage is partial and the review is not 'sound'", c["coverage_status"] == "partial" and body["router_critic"]["verdict"] == "partial", c["coverage_status"])
     add("no rank correlation is stated for four sectors", "η συσχέτιση κατάταξης της αύξησης" not in body["text"] and
         body["capital_labour"]["comparison"]["correlation"]["reported_in_text"] is False, "text")
     got, rows = {}, {}
@@ -114,7 +159,7 @@ def _four_sectors(body: dict[str, Any], add: Callable[..., None]) -> None:
     add("621 of 621 observed rows in each sector", set(rows.values()) == {(621, 621, "observed")} and len(rows) == 4, rows)
 
 
-CHECKS = {"1_general": _general, "1_general_adapted": _general, "2_supply_chain": _supply_chain, "3_custom_game": _custom_game, "4_four_sectors": _four_sectors}
+CHECKS = {"1_general": _general, "1_general_adapted": _general_adapted, "2_supply_chain": _supply_chain, "3_custom_game": _custom_game, "4_four_sectors": _four_sectors}
 
 
 def check(name: str, body: dict[str, Any], job_id: str | None = None, revision: str | None = None, commit: str | None = None) -> list[dict[str, Any]]:
@@ -148,6 +193,20 @@ def check(name: str, body: dict[str, Any], job_id: str | None = None, revision: 
     leak = _LEAKS.search(json.dumps(body, ensure_ascii=False))
     add("no internal address, account or key in the answer", leak is None, leak.group(0) if leak else None)
     return out
+
+
+def coverage_table(rows: list[tuple[str, dict[str, Any]]]) -> str:
+    """One row for each question, and one for each item that was not met, from the structured records only."""
+    L = ["| Question | Requested | Executed | Status | Review | Revision |", "|---|---|---|---|---|---|"]
+    for name, b in rows:
+        c = b["coverage"]
+        L.append(f"| {name} | {', '.join(c['requested_workflows'])} | {', '.join(c['executed_workflows'])}"
+                 + (f" (inside them: {', '.join(c['also_covered'])})" if c["also_covered"] else "")
+                 + f" | {c['coverage_status']} | {b['router_critic']['verdict']} | {(b.get('provenance') or {}).get('service_revision') or 'unknown'} |")
+    L += ["", "| Question | Not met | Reason code | Reason | Keeps it incomplete |", "|---|---|---|---|---|"]
+    for name, b in rows:
+        L += [f"| {name} | {r['label']} | {r['reason_code']} | {r['reason'].rstrip('.')} | {'yes' if r['blocks_completion'] else 'no'} |" for r in b["coverage"].get("unmet_requests") or []]
+    return "\n".join(L) + "\n"
 
 
 # ------------------------------------------------------------------ transport
@@ -195,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     o.out.mkdir(parents=True, exist_ok=True)
     manifest: dict[str, Any] = {"questions_file": "engine/tests/live_questions.py", "quarter": o.quarter, "live": True,
                                 "expected_revision": o.revision, "expected_commit": o.commit, "started_at": now(), "runs": []}
-    ok = True
+    ok, answered = True, []
     for name in o.only or QUESTIONS:
         q, run = QUESTIONS[name], {"id": name, "started_at": now()}
         try:
@@ -209,6 +268,9 @@ def main(argv: list[str] | None = None) -> int:
                     "generated_at": p.get("generated_at"), "coverage_status": (body.get("coverage") or {}).get("coverage_status"),
                     "sha256": {f: hashlib.sha256(c).hexdigest() for f, c in files.items()},
                     "checks": check(name, body, job, o.revision, o.commit)}
+            if body.get("coverage", {}).get("unmet_requests") is not None:
+                answered.append((name, body))
+                (o.out / "coverage.md").write_text(coverage_table(answered), encoding="utf-8")
         except Exception as e:  # noqa: BLE001 - one failed question must not hide the others
             run |= {"error": f"{type(e).__name__}: {e}"[:300], "checks": [{"check": "an answer arrived", "passed": False, "found": None}]}
         run["finished_at"] = now()

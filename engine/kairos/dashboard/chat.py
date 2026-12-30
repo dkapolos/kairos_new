@@ -116,6 +116,8 @@ def _reply(q, res):
     if res.get("needs_clarification"):
         return {"text": res["clarification"], "table": None, "chart": None}, ""
     el, cov = question_language(q) == "el", res.get("coverage")
+    if res.get("skill_id") == COV.UNSUPPORTED:
+        return {"text": COV.refusal(cov, el), "table": None, "chart": None}, ""
     parts = [p for p in res.get("components") or [res] if not p.get("component_error")]
     done = [_one(q, {**p, "coverage": cov}) for p in parts]
     text = "\n\n".join(t for summ, expl in done for t in (summ["text"], expl) if t)

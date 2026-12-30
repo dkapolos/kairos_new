@@ -16,6 +16,9 @@ export const LABELS = {
     review: "Automatic review",
     verdict: {
       sound: "sound",
+      sound_with_disclosed_limits: "sound, with declared limits",
+      incomplete: "incomplete execution",
+      unsupported: "unsupported request",
       partial: "partial",
       failed: "failed",
       questionable: "questionable",
@@ -59,6 +62,9 @@ export const LABELS = {
     review: "Αυτόματος έλεγχος",
     verdict: {
       sound: "χωρίς κενά",
+      sound_with_disclosed_limits: "χωρίς κενά στα υποστηριζόμενα, με δηλωμένα όρια",
+      incomplete: "η εκτέλεση δεν ολοκληρώθηκε",
+      unsupported: "μη υποστηριζόμενο αίτημα",
       partial: "ελλιπής",
       failed: "χωρίς αποτέλεσμα",
       questionable: "αμφίβολη επιλογή ροής",

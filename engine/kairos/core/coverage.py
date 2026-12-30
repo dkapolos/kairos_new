@@ -3,16 +3,34 @@
 Every answer carries ``coverage``:
 
     requested_workflows / executed_workflows    workflow ids
-    not_executed                                [{"workflow", "reason", "kind": "unsupported"|"skipped"|"failed"}]
-    requested_sectors / analyzed_sectors / excluded_sectors / missing_sectors / added_sectors
+    not_executed                                [{"workflow", "reason", "reason_code", "supported", "explicit", "kind"}]
+    requested_sectors / analyzed_sectors / excluded_sectors / missing_sectors / added_sectors / sector_issues
     scenario_inputs / applied_scenario_inputs / unapplied_scenario_inputs
     countries                                   [{"country", "with_result", "without_result"}] for each country the question asks about
+    unmet_requests                              every item above that was not met, in one list, with its reason code and whether it blocks completion
+    data_limitations                            simulated or synthetic inputs behind the results
     substitutions                               a skill that ran in place of another one, with the reason
-    coverage_status                             "complete" | "partial" | "failed"
+    coverage_status                             one of STATUSES
+
+Reason codes (``CODES``) say why ONE item was not met; no code stands for several cases:
+
+    ROUTING_ERROR            a supported workflow, or a sector, was asked for and another one was chosen
+    EXECUTION_ERROR          it was started and failed
+    MISSING_DATA             the data it needs do not exist or gave no result
+    UNSUPPORTED_METHOD       the application has no such method
+    UNAPPLIED_SCENARIO       a what-if value that no workflow takes as an input
+    SIDE_EFFECT_BLOCKED      it writes shared state, so it is never started as part of a larger request
+    CLARIFICATION_REQUIRED   it needs something the question does not say
+    WORKFLOW_LIMIT           a workflow that exists but cannot do this inside this request
+
+Status: "incomplete_execution" when something the application supports was asked for and did not run or failed;
+"complete_with_disclosed_limitations" when everything supported ran and only unsupported items, or the declared limits of a
+general "run every workflow", are left; "complete" when nothing is left. A workflow the user names one by one is never a
+declared limit: if it did not run, the execution is incomplete.
 
 ``analyzed_sectors`` comes from the structured results only (never from the question's words), so the sector an
 answer announces is by construction the sector it analysed. ``review`` turns the contract into the automatic
-review shown to the user: "sound" needs complete coverage; a language model can lower that verdict, never raise it.
+review shown to the user: "sound" needs "complete"; a language model can lower that verdict, never raise it.
 
 "complete" means that what was requested ran and returned a result. It is not a scientific validation.
 """
@@ -27,7 +45,19 @@ from . import nace
 from . import scenario as SC
 from . import workflow_plan as WP
 
+CODES = ("ROUTING_ERROR", "EXECUTION_ERROR", "UNSUPPORTED_METHOD", "UNAPPLIED_SCENARIO", "MISSING_DATA", "SIDE_EFFECT_BLOCKED",
+         "CLARIFICATION_REQUIRED", "WORKFLOW_LIMIT")
+STATUSES = ("complete", "complete_with_disclosed_limitations", "incomplete_execution", "unsupported_request", "clarification_required")
+FINISHED = STATUSES[:2]
+
 # ------------------------------------------------------------------ names and reasons
+CODE_LABELS = {
+    "ROUTING_ERROR": ("σφάλμα δρομολόγησης", "routing error"), "EXECUTION_ERROR": ("σφάλμα εκτέλεσης", "execution error"),
+    "UNSUPPORTED_METHOD": ("μη υποστηριζόμενη μέθοδος", "unsupported method"),
+    "UNAPPLIED_SCENARIO": ("σενάριο που δεν εφαρμόστηκε", "scenario not applied"), "MISSING_DATA": ("έλλειψη δεδομένων", "missing data"),
+    "SIDE_EFFECT_BLOCKED": ("θα έγραφε σε κοινά δεδομένα", "it would write shared state"),
+    "CLARIFICATION_REQUIRED": ("χρειάζεται διευκρίνιση", "needs a clarification"), "WORKFLOW_LIMIT": ("όριο της ροής", "limit of the workflow"),
+}
 LABELS = {
     "supply_chain_risk": ("κίνδυνος εφοδιαστικής αλυσίδας", "supply-chain risk"),
     "crisis_nowcast": ("ένδειξη κρίσης (nowcasting)", "crisis nowcast"),
@@ -72,35 +102,48 @@ LABELS = {
     "subsector_comparison": ("σύγκριση επιμέρους υποκλάδων", "comparison of single sub-sectors"),
 }
 _NOT_A_FUNCTION = ("εκτός των λειτουργιών της τρέχουσας εφαρμογής", "is not a function of the current application")
+_ALONE = "ζήτησέ τη ως χωριστή ερώτηση", "ask for it as a separate question"
 REASONS = {
-    "digital_twin": ("skipped", "μπορεί να συγχρονίσει και να αποθηκεύσει νέα κατάσταση· δεν εκτελείται μέσα σε γενικό αίτημα",
-                     "it can synchronise and store new state, so it never runs inside a general request"),
-    "twin_montecarlo": ("skipped", "στηρίζεται στο ψηφιακό δίδυμο, που μπορεί να συγχρονίσει νέα κατάσταση· δεν εκτελείται μέσα σε γενικό αίτημα",
-                        "it rests on the digital twin, which can synchronise new state, so it never runs inside a general request"),
-    "news": ("skipped", "η ανανέωση ειδήσεων γράφει στο κοινό αρχείο· δεν εκτελείται μέσα σε γενικό αίτημα",
-             "a news refresh writes to the shared store, so it never runs inside a general request"),
-    "stress_test": ("skipped", "δέχεται μόνο τρία προκαθορισμένα σενάρια, όχι τιμές του χρήστη· δεν εκτελέστηκε ως υποκατάστατο",
+    "digital_twin": ("SIDE_EFFECT_BLOCKED", "μπορεί να συγχρονίσει και να αποθηκεύσει νέα κατάσταση· δεν εκτελείται μαζί με άλλες ροές",
+                     "it can synchronise and store new state, so it never runs together with other workflows"),
+    "twin_montecarlo": ("SIDE_EFFECT_BLOCKED", "στηρίζεται στο ψηφιακό δίδυμο, που μπορεί να συγχρονίσει νέα κατάσταση· δεν εκτελείται μαζί με άλλες ροές",
+                        "it rests on the digital twin, which can synchronise new state, so it never runs together with other workflows"),
+    "news": ("SIDE_EFFECT_BLOCKED", "η ανανέωση ειδήσεων γράφει στο κοινό αρχείο· δεν εκτελείται μαζί με άλλες ροές",
+             "a news refresh writes to the shared store, so it never runs together with other workflows"),
+    "stress_test": ("UNAPPLIED_SCENARIO", "δέχεται μόνο τρία προκαθορισμένα σενάρια, όχι τιμές του χρήστη· δεν εκτελέστηκε ως υποκατάστατο",
                     "it has three fixed presets and takes no user values, so it was not run as a substitute"),
-    "dgp_benchmark": ("skipped", "εκατοντάδες κλήσεις μοντέλου· ζήτησέ τη ως χωριστή ερώτηση", "hundreds of model calls; ask for it as a separate question"),
-    "dgp_novelty": ("skipped", "εκπαιδεύει νέο μοντέλο· ζήτησέ τον ως χωριστή ερώτηση", "it trains a new model; ask for it as a separate question"),
-    "startup_scaleup": ("skipped", "αφορά συγκεκριμένη επιχείρηση και χώρα έδρας, που δεν δόθηκαν", "it needs a specific business and its home country, which were not given"),
-    "hc3_standard_errors": ("unsupported", *_NOT_A_FUNCTION), "leave_one_out": ("unsupported", *_NOT_A_FUNCTION),
-    "bootstrap_checks": ("unsupported", *_NOT_A_FUNCTION),
-    "upstream_exposure": ("unsupported", "η εφαρμογή δεν έχει πίνακες εισροών–εκροών· δεν εκτιμήθηκε καμία έκθεση",
+    "dgp_benchmark": ("WORKFLOW_LIMIT", f"εκατοντάδες κλήσεις μοντέλου· {_ALONE[0]}", f"hundreds of model calls; {_ALONE[1]}"),
+    "dgp_novelty": ("WORKFLOW_LIMIT", "εκπαιδεύει νέο μοντέλο· ζήτησέ τον ως χωριστή ερώτηση", f"it trains a new model; {_ALONE[1]}"),
+    "startup_scaleup": ("CLARIFICATION_REQUIRED", "αφορά συγκεκριμένη επιχείρηση και χώρα έδρας, που δεν δόθηκαν",
+                        "it needs a specific business and its home country, which were not given"),
+    "hc3_standard_errors": ("UNSUPPORTED_METHOD", *_NOT_A_FUNCTION), "leave_one_out": ("UNSUPPORTED_METHOD", *_NOT_A_FUNCTION),
+    "bootstrap_checks": ("UNSUPPORTED_METHOD", *_NOT_A_FUNCTION),
+    "upstream_exposure": ("MISSING_DATA", "η εφαρμογή δεν έχει πίνακες εισροών–εκροών· δεν εκτιμήθηκε καμία έκθεση",
                           "the application has no input–output tables; no exposure was estimated"),
-    "cost_transmission_channels": ("unsupported", "δεν υπάρχουν συντελεστές μετάδοσης προς κόστος, παραγωγή ή προστιθέμενη αξία",
+    "cost_transmission_channels": ("UNSUPPORTED_METHOD", "δεν υπάρχουν συντελεστές μετάδοσης προς κόστος, παραγωγή ή προστιθέμενη αξία",
                                    "there are no pass-through coefficients to cost, output or value added"),
-    "adaptation_options": ("unsupported", "η ροή δεν αξιολογεί αναδιαπραγμάτευση, αποθέματα ή διαφοροποίηση· δεν προστέθηκαν γενικές συμβουλές",
+    "adaptation_options": ("UNSUPPORTED_METHOD", "η ροή δεν αξιολογεί αναδιαπραγμάτευση, αποθέματα ή διαφοροποίηση· δεν προστέθηκαν γενικές συμβουλές",
                            "the workflow does not assess renegotiation, inventories or diversification; no generic advice was added"),
-    "investment_flows": ("unsupported", "η ανάλυση χρησιμοποιεί το πραγματικό απόθεμα κεφαλαίου, όχι τις επενδύσεις κάθε έτους",
+    "investment_flows": ("UNSUPPORTED_METHOD", "η ανάλυση χρησιμοποιεί το πραγματικό απόθεμα κεφαλαίου, όχι τις επενδύσεις κάθε έτους",
                          "the workflow uses the real capital stock, not the investment of each year"),
-    "model_confidence_set": ("skipped", "η επίδειξη υπολογίζει μόνο τα διαστήματα bootstrap· ζήτησέ το ως χωριστή ερώτηση",
-                             "the showcase computes only the bootstrap intervals; ask for it as a separate question"),
-    "subsector_comparison": ("unsupported", "τα δεδομένα δίνουν μόνο την ενιαία ομάδα, όχι τους επιμέρους υποκλάδους",
+    "model_confidence_set": ("WORKFLOW_LIMIT", "η επίδειξη υπολογίζει μόνο τα διαστήματα bootstrap· ζήτησέ το ως χωριστή ερώτηση",
+                             f"the showcase computes only the bootstrap intervals; {_ALONE[1]}"),
+    "subsector_comparison": ("MISSING_DATA", "τα δεδομένα δίνουν μόνο την ενιαία ομάδα, όχι τους επιμέρους υποκλάδους",
                              "the data give only the combined group, not the single sub-sectors"),
 }
-_SEPARATE = ("skipped", "δεν συνδυάζεται με άλλες ροές σε μία απάντηση· ζήτησέ τη ως χωριστή ερώτηση",
-             "it is not combined with other workflows in one answer; ask for it as a separate question")
+# asked for, supported, and nothing else explains why it is missing: the choice of workflow left it out
+_NOT_ROUTED = ("ROUTING_ERROR", f"ζητήθηκε και υποστηρίζεται, αλλά η δρομολόγηση δεν την εκτέλεσε· {_ALONE[0]}",
+               f"it was asked for and is supported, but the routing did not run it; {_ALONE[1]}")
+# what an unsupported item would need before it could be computed
+NEEDS = {
+    "hc3_standard_errors": ("επανεκτίμηση του υποδείγματος με διόρθωση HC3, που δεν έχει υλοποιηθεί", "a re-estimation of the model with the HC3 correction, which is not implemented"),
+    "leave_one_out": ("επανεκτίμηση του υποδείγματος χωρίς κάθε χώρα με τη σειρά, που δεν έχει υλοποιηθεί", "a re-estimation of the model without each country in turn, which is not implemented"),
+    "bootstrap_checks": ("επαναδειγματοληψία χωρών για το θεσμικό υπόδειγμα, που δεν έχει υλοποιηθεί", "a resampling of countries for the institutional model, which is not implemented"),
+    "upstream_exposure": ("πίνακες εισροών–εκροών ανά κλάδο και χώρα", "input–output tables by sector and country"),
+    "cost_transmission_channels": ("εκτιμημένοι συντελεστές μετάδοσης κόστους ανά κλάδο", "estimated cost pass-through coefficients by sector"),
+    "adaptation_options": ("στοιχεία προμηθευτών, αποθεμάτων και συμβάσεων μιας επιχείρησης", "a firm's own data on suppliers, inventories and contracts"),
+}
+_SCENARIO_NEEDS = ("υπόδειγμα που δέχεται την παράμετρο ως είσοδο, με εκτιμημένους συντελεστές", "a model that takes this parameter as an input, with estimated coefficients")
 
 
 def label(workflow: str, el: bool) -> str:
@@ -108,9 +151,29 @@ def label(workflow: str, el: bool) -> str:
     return pair[0 if el else 1] if pair else workflow
 
 
-def _missing(workflow: str, el: bool, reason: str | None = None, kind: str | None = None) -> dict[str, str]:
-    k, r_el, r_en = REASONS.get(workflow, _SEPARATE)
-    return {"workflow": workflow, "label": label(workflow, el), "reason": reason or (r_el if el else r_en), "kind": kind or k}
+def is_supported(workflow: str) -> bool:
+    """Whether an item is something the application implements (an unsupported method has a label but no workflow)."""
+    from .router import SKILL_BY_ID
+    base = workflow.split(" [")[0]
+    return base in SKILL_BY_ID or base == "model_confidence_set"
+
+
+def _missing(workflow: str, el: bool, reason: str | None = None, code: str | None = None, explicit: bool = True) -> dict[str, Any]:
+    known, r_el, r_en = REASONS.get(workflow, _NOT_ROUTED)
+    code, supported = code or known, is_supported(workflow)
+    kind = ("failed" if code in ("EXECUTION_ERROR", "ROUTING_ERROR") or (supported and code == "MISSING_DATA") else
+            "unsupported" if code in ("UNSUPPORTED_METHOD", "MISSING_DATA") else "skipped")
+    return {"workflow": workflow, "label": label(workflow, el), "reason": reason or (r_el if el else r_en), "reason_code": code,
+            "supported": supported, "explicit": explicit, "kind": kind}
+
+
+# a module that says so itself: the data are not there, as opposed to a computation that broke
+_NO_DATA = re.compile(r"unavailable|not available|too (?:few|short|small)|insufficient|not enough|returned no rows|need(?:s)? (?:>=|at least)"
+                      r"|only \d+ overlapping|not found for sector|\bno (?:usable|countries|earlier|data|requested sector)", re.I)
+
+
+def error_code(message: str | None, raised: bool = False) -> str:
+    return "MISSING_DATA" if not raised and _NO_DATA.search(message or "") else "EXECUTION_ERROR"
 
 
 # ------------------------------------------------------------------ what a result really contains
@@ -137,7 +200,12 @@ def _error_of(result: dict[str, Any]) -> str | None:
     if sid == "user_game":
         g = result.get("user_game") or {}
         return g.get("error") if g.get("status") != "solved" else None
+    if sid == "leading_diagnostic":
+        rows = (result.get("leading_diag") or {}).get("results") or []
+        return "no usable indicator: the sources returned no series" if rows and not any(x.get("usable") for x in rows) else None
     r = result.get(_RESULT_KEYS.get(sid, sid))
+    if sid == "bootstrap_mcs" and isinstance(r, dict):
+        r = r.get("ci")
     if isinstance(r, dict) and r.get("error"):
         return public_message(r["error"])
     return None
@@ -163,77 +231,90 @@ def _block_problem(block: dict[str, Any]) -> str | None:
 # ------------------------------------------------------------------ the contract
 def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] | None = None,
           constraints: dict[str, Any] | None = None, requested_sectors: list[str] | None = None,
-          notes: list[dict[str, str]] | None = None) -> dict[str, Any]:
+          notes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The contract for one finished answer. ``result`` is router.answer()'s dict; a multi-workflow answer has its
     parts in ``components``. ``requested_sectors`` overrides the question (explicit API field)."""
     from .sector_request import parse_constraints
     cons = constraints if constraints is not None else parse_constraints(question)
-    parts = result.get("components") or [result]
     clarify = bool(result.get("needs_clarification"))
+    refused = result.get("skill_id") == UNSUPPORTED           # nothing was started: the main request has no workflow
+    parts = [] if clarify or refused else result.get("components") or [result]
+    named = set(plan["named"] if plan else WP.named_workflows(question))
     executed: list[str] = []
-    missing: list[dict[str, str]] = []
+    missing: list[dict[str, Any]] = []
     covered: set[str] = set()
     analyzed: list[str] = []
     components: list[dict[str, Any]] = []
 
-    def miss(entry: dict[str, str]) -> None:
-        if entry["workflow"] not in [m["workflow"] for m in missing]:
-            missing.append(entry)
+    def miss(workflow: str, reason: str | None = None, code: str | None = None, explicit: bool | None = None, **extra: Any) -> None:
+        if workflow not in [m["workflow"] for m in missing]:
+            known = workflow in named or not is_supported(workflow) or not (plan and plan["mode"] == "all")
+            missing.append({**_missing(workflow, el, reason, code, known if explicit is None else explicit), **extra})
 
-    for part in [] if clarify else parts:
+    for part in parts:
         sid = part["skill_id"]
-        err = part.get("component_error") or _error_of(part)
+        crash = part.get("component_error")
+        err = (f"{'η εκτέλεση διακόπηκε από σφάλμα' if el else 'the run stopped with an error'} ({crash})" if crash else _error_of(part))
         secs = analyzed_sectors(part)
         components.append({"workflow": sid, "label": label(sid, el), "sectors": secs, "status": "failed" if err else "completed"})
         if err:
-            miss(_missing(sid, el, err, "failed"))
+            miss(sid, err if crash or not el else f"η ροή δεν έδωσε αποτέλεσμα («{err.rstrip('. ')}»)", error_code(err, bool(crash)))
             continue
         executed.append(sid)
         analyzed += [s for s in secs if s not in analyzed]
         if sid == "showcase":
             blocks = (part.get("showcase") or {}).get("blocks") or {}
             for name, wf in WP.SHOWCASE_BLOCKS.items():
-                if name not in blocks:
+                if name not in blocks or wf is None:
                     continue
                 problem = _block_problem(blocks[name])
-                if wf is None:
-                    continue
                 if problem is None:
                     covered.add(wf)
                 else:
-                    miss(_missing(wf, el, f"το βήμα {name} δεν έδωσε αποτέλεσμα («{problem.rstrip('. ')}»)" if el
-                                  else f"step {name} gave no result (\"{problem.rstrip('. ')}\")", "failed"))
+                    miss(wf, f"το βήμα {name} δεν έδωσε αποτέλεσμα («{problem.rstrip('. ')}»)" if el
+                         else f"step {name} gave no result (\"{problem.rstrip('. ')}\")", error_code(problem, not blocks[name].get("ok")))
         else:
             covered |= WP.provides(sid)
-        for f_ in (part.get(sid) or {}).get("failed_sectors") or [] if sid in ("resilience_all", "capital_labour") else []:
-            miss({"workflow": f"{sid} [{f_['sector']}]", "label": f"{label(sid, el)}, {'κλάδος' if el else 'sector'} {f_['sector']}",
-                  "reason": public_message(f_.get("reason") or "no result"), "kind": "failed"})
+        second = ((part.get("bootstrap_mcs") or {}).get("mcs") or {}).get("error") if sid == "bootstrap_mcs" else None
+        if second:
+            miss("model_confidence_set", public_message(second), error_code(second))
+        for f_ in (part.get(sid) or {}).get("failed_sectors") or [] if sid in WP.MULTI_SECTOR else []:
+            why = public_message(f_.get("reason") or "no result")
+            miss(f"{sid} [{f_['sector']}]", why, error_code(why), label=f"{label(sid, el)}, {'κλάδος' if el else 'sector'} {f_['sector']}")
 
+    missing[:] = [m for m in missing if m["workflow"] not in executed]      # a step that failed, in a plan where the workflow itself ran
     for n in notes or []:                         # a reason specific to this run comes before the general one
-        miss(n)
-    named = plan["requested"] if plan else WP.requested_workflows(question)
-    chosen = [p["skill_id"] for p in parts] if not clarify else [result.get("intended_skill")]
+        miss(n["workflow"], n["reason"], n["reason_code"], n["explicit"], label=n["label"])
+    chosen = [p["skill_id"] for p in parts] if not (clarify or refused) else [result.get("intended_skill")]
     order = [w for w in LABELS]
-    requested = sorted({*named, *[c for c in chosen if c]}, key=lambda w: order.index(w) if w in order else 999)
+    requested = sorted({*(plan["requested"] if plan else WP.requested_workflows(question)), *[c for c in chosen if c in LABELS]},
+                       key=lambda w: order.index(w) if w in order else 999)
     covered |= set(executed)
     # a resilience question answered by the single-sector workflow asked for one workflow, not for two
     if not plan and "resilience_all" in requested and "resilience_all" not in chosen and covered & {"resilience_all"}:
         requested.remove("resilience_all")
+    inputs = SC.parse(question)
     for wf in requested:
-        if wf not in covered:
-            miss(_missing(wf, el, *(("αναμένεται διευκρίνιση" if el else "waiting for a clarification", "skipped") if clarify else (None, None))))
+        if wf in covered:
+            continue
+        if clarify:
+            miss(wf, "αναμένεται διευκρίνιση" if el else "waiting for a clarification", "CLARIFICATION_REQUIRED")
+        elif wf == "stress_test" and not inputs:   # it has its presets, so without a shock of the user's own nothing excuses it
+            miss(wf, _NOT_ROUTED[1 if el else 2], _NOT_ROUTED[0])
+        else:
+            miss(wf)
     if "bootstrap_mcs" in requested and "bootstrap_mcs" in covered and "bootstrap_mcs" not in executed:
-        miss(_missing("model_confidence_set", el))        # the showcase runs the intervals of MC-3, not its second half
+        miss("model_confidence_set", explicit="bootstrap_mcs" in named)      # the showcase runs the intervals of MC-3, not its second half
     also = sorted((covered & set(requested)) - set(executed), key=order.index)
     for wf in WP.unsupported_requests(question, executed):
-        miss(_missing(wf, el))
+        miss(wf)
     if cons["unsupported_components"] and not clarify:
-        miss(_missing("subsector_comparison", el))
+        miss("subsector_comparison")
 
     # --- sectors
-    explicit = requested_sectors is not None
-    want = list(requested_sectors or []) if explicit else list(cons["requested_sectors"])
-    if not explicit and not want and cons["all_sectors"]:
+    given = requested_sectors is not None
+    want = list(requested_sectors or []) if given else list(cons["requested_sectors"])
+    if not given and not want and cons["all_sectors"]:
         from .sector_request import expand_all
         want = expand_all(cons["excluded_sectors"])
     if not want and result.get("requested_sector_words"):
@@ -241,40 +322,179 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     gone = [s for s in want if s not in analyzed]
     added = [s for s in analyzed if want and s not in want]
     assumed = [s for s in result.get("assumed_sectors") or [] if s in analyzed]
-    ran_on_excluded = [s for s in analyzed if s in cons["excluded_sectors"]]
+    sector_free = not analyzed and all(p["skill_id"] in _sector_agnostic() for p in parts)
+    issues = [] if clarify or not executed else _sector_issues(cons, want, [] if sector_free else gone, analyzed, executed, missing, el)
 
     # --- scenario
-    inputs = SC.parse(question)
     applied, unapplied = SC.split(inputs, executed, el)
 
-    countries = [] if clarify else [{**c, "name": CR.name(c["country"], el)} for c in
-                                     CR.results(question, [p for p in parts if p["skill_id"] in executed])]
-    country_gap = any(c["without_result"] for c in countries)
-
+    countries = [{**c, "name": CR.name(c["country"], el),
+                  "issues": [{"workflow": w, "reason_code": "WORKFLOW_LIMIT" if CR.is_pooled(w) else "MISSING_DATA",
+                              "reason": (("δίνει κοινή εκτίμηση για όλες τις χώρες ή για ομάδες χωρών" if el else "it gives one estimate for all countries, or for groups of them")
+                                         if CR.is_pooled(w) else ("το αποτέλεσμα δεν έχει τιμή για τη χώρα" if el else "its result has no value for the country"))}
+                             for w in c["without_result"]]}
+                 for c in CR.results(question, [p for p in parts if p["skill_id"] in executed])]
     subs = [result["rerouted_from"]] if result.get("rerouted_from") else []
-    sector_free = not analyzed and all(p["skill_id"] in _sector_agnostic() for p in parts)
-    sector_gap = bool(gone and not sector_free) or bool(ran_on_excluded) or bool(cons["unsupported"] and not clarify)
-    only_one = cons["forbid_single_sector"] and len(analyzed) == 1 and not (len(want) == 1)
-    if clarify or not executed:
-        status = "failed"
-    elif missing or unapplied or sector_gap or only_one or country_gap:
-        status = "partial"
-    else:
-        status = "complete"
-    return {
+    c: dict[str, Any] = {
         "countries": countries,
         "requested_workflows": requested, "executed_workflows": executed, "also_covered": also,
         "components": components, "not_executed": missing,
         "requested_sectors": want, "analyzed_sectors": analyzed, "excluded_sectors": cons["excluded_sectors"],
         "missing_sectors": [] if sector_free else gone, "added_sectors": added, "assumed_sectors": assumed,
-        "unsupported_sectors": cons["unsupported"], "forbidden_only_sector": cons["forbidden_only_sector"],
-        "all_sectors": cons["all_sectors"], "sector_scope": "explicit" if explicit else cons["sector_scope"],
+        "unsupported_sectors": cons["unsupported"], "forbidden_only_sector": cons["forbidden_only_sector"], "sector_issues": issues,
+        "all_sectors": cons["all_sectors"], "sector_scope": "explicit" if given else cons["sector_scope"],
         "scenario_inputs": inputs, "applied_scenario_inputs": applied, "unapplied_scenario_inputs": unapplied,
         "substitutions": [{"from": s.get("skill_id"), "to": executed[0] if executed else None, "reason": s.get("reasoning")} for s in subs],
-        "awaiting_clarification": clarify, "coverage_status": status, "language": "el" if el else "en",
+        "data_limitations": _data_limitations([p for p in parts if p["skill_id"] in executed], el),
+        "awaiting_clarification": clarify, "refused": refused, "language": "el" if el else "en",
         "meaning": ("Η κάλυψη δείχνει τι εκτελέστηκε, όχι αν ένα αποτέλεσμα είναι επιστημονικά επικυρωμένο." if el
                     else "Coverage shows what ran, not whether a result is scientifically validated."),
     }
+    c["unmet_requests"] = _unmet(c)
+    c["coverage_status"] = status_of(c)
+    c["suggested_question"] = suggestion(c, el)
+    return c
+
+
+UNSUPPORTED = "unsupported_request"                          # the skill_id of an answer that ran nothing, on purpose
+
+
+def _sector_issues(cons: dict[str, Any], want: list[str], gone: list[str], analyzed: list[str], executed: list[str],
+                   missing: list[dict[str, Any]], el: bool) -> list[dict[str, Any]]:
+    """Why a sector of the request was not analysed, sector by sector. A sector whose own analysis failed is already listed."""
+    out = []
+    listed = {m["workflow"].split(" [")[1].rstrip("]") for m in missing if " [" in m["workflow"]}
+    ran = ", ".join(analyzed)
+    for s in gone:
+        if s in listed:
+            continue
+        if not set(want) & set(analyzed):
+            code, why = "ROUTING_ERROR", (f"η ανάλυση έγινε στον κλάδο {ran}" if el else f"the analysis ran on sector {ran}")
+        elif not set(executed) & set(WP.MULTI_SECTOR):
+            code, why = "WORKFLOW_LIMIT", (f"η ροή αναλύει έναν κλάδο κάθε φορά και έτρεξε για τον {ran}" if el
+                                           else f"the workflow analyses one sector at a time and ran on {ran}")
+        else:
+            code, why = "EXECUTION_ERROR", ("καμία ροή δεν έδωσε αποτέλεσμα για τον κλάδο" if el else "no workflow gave a result for the sector")
+        out.append({"sector": s, "reason_code": code, "reason": why})
+    out += [{"sector": s, "reason_code": "MISSING_DATA", "reason": "ο κωδικός δεν υπάρχει στα δεδομένα και δεν αντικαταστάθηκε" if el
+             else "the code is not in the data and was not replaced"} for s in cons["unsupported"]]
+    out += [{"sector": s, "reason_code": "ROUTING_ERROR", "reason": "αναλύθηκε, αν και η ερώτηση τον αποκλείει" if el
+             else "it was analysed although the question rules it out"} for s in analyzed if s in cons["excluded_sectors"]]
+    if cons["forbid_single_sector"] and len(analyzed) == 1 and len(want) != 1 and not out:
+        out.append({"sector": analyzed[0], "reason_code": "ROUTING_ERROR", "reason": "αναλύθηκε μόνο ένας κλάδος, αν και η ερώτηση το αποκλείει" if el
+                    else "only one sector was analysed although the question rules that out"})
+    return out
+
+
+def _data_limitations(parts: list[dict[str, Any]], el: bool) -> list[dict[str, str]]:
+    """Inputs of the results that are not observations, read from the results themselves."""
+    out: dict[str, dict[str, str]] = {}
+    synthetic: list[str] = []
+
+    def add(key: str, text_el: str, text_en: str) -> None:
+        out.setdefault(key, {"input": key, "text": text_el if el else text_en})
+
+    for p in parts:
+        sid = p["skill_id"]
+        if sid in WP.MULTI_SECTOR:
+            for s in (p.get(sid) or {}).get("sectors") or []:
+                if s.get("status") == "completed" and s.get("evidence_class") not in ("observed", None) and s["sector"] not in synthetic:
+                    synthetic.append(s["sector"])
+        states = [p.get("state") or {}]
+        blocks = (p.get("showcase") or {}).get("blocks") or {}
+        states += [b["result"] for b in blocks.values() if b.get("ok") and isinstance(b.get("result"), dict)]
+        for st in states:
+            if st.get("supply_chain"):
+                add("supplier_shares", "τα μερίδια προμηθευτών, και άρα ο HHI, είναι προσομοιωμένα, όχι στοιχεία εισαγωγών",
+                    "supplier shares, and so the HHI, are simulated, not import data")
+            nc = st.get("nowcast")
+            if isinstance(nc, dict) and any(str(x).lower().startswith("synthetic") for x in nc.get("sources") or []):
+                add("crisis_index", "ο δείκτης κρίσης προέρχεται από συνθετική σειρά, χωρίς επαρκή ζωντανά δεδομένα",
+                    "the crisis index comes from a synthetic series, without enough live data")
+            if st.get("competitive_rl"):
+                add("simulated_market", "η πολιτική ενισχυτικής μάθησης εκπαιδεύεται και αξιολογείται σε προσομοιωμένη αγορά",
+                    "the reinforcement-learning policy is trained and evaluated in a simulated market")
+        if sid == "rl_evaluation":
+            add("simulated_market", "η πολιτική ενισχυτικής μάθησης εκπαιδεύεται και αξιολογείται σε προσομοιωμένη αγορά",
+                "the reinforcement-learning policy is trained and evaluated in a simulated market")
+    if synthetic:
+        secs = ", ".join(synthetic)
+        add("synthetic_rows", f"συνθετικές τιμές συμπληρώνουν τα δεδομένα στους κλάδους {secs}· τα αποτελέσματά τους είναι διερευνητικά",
+            f"synthetic values complete the data of sectors {secs}; their results are exploratory")
+    return list(out.values())
+
+
+# ------------------------------------------------------------------ what was not met, and the status that follows
+def _blocks(item: dict[str, Any]) -> bool:
+    """Whether an unmet item means that the execution is incomplete. An unsupported item, or the declared limit of a general
+    request, does not; a supported workflow that failed, or that was named one by one and did not run, does."""
+    code = item["reason_code"]
+    if code in ("ROUTING_ERROR", "EXECUTION_ERROR"):
+        return True
+    return item["supported"] and code != "UNAPPLIED_SCENARIO" and (item["explicit"] or code == "MISSING_DATA")
+
+
+def _unmet(c: dict[str, Any]) -> list[dict[str, Any]]:
+    """One list of everything that was not met, each item with its own code. The status is a function of this list."""
+    el = c["language"] == "el"
+    rows = [{"type": "workflow" if m["supported"] else "method", "item": m["workflow"], **{k: m[k] for k in ("label", "reason_code", "reason", "supported", "explicit")}}
+            for m in c["not_executed"]]
+    rows += [{"type": "scenario_input", "item": i["parameter"], "label": i["label"], "reason_code": i["reason_code"], "reason": i["reason"],
+              "supported": False, "explicit": True} for i in c["unapplied_scenario_inputs"]]
+    rows += [{"type": "sector", "item": i["sector"], "label": f"{'κλάδος' if el else 'sector'} {i['sector']}", "reason_code": i["reason_code"],
+              "reason": i["reason"], "supported": i["sector"] not in c["unsupported_sectors"], "explicit": True} for i in c["sector_issues"]]
+    # a workflow that ran and has no figure for one country is a limit of its result, not a workflow that did not run
+    rows += [{"type": "country", "item": x["country"], "label": f"{x['name']}: {label(i['workflow'], el)}", "reason_code": i["reason_code"],
+              "reason": i["reason"], "supported": False, "explicit": True} for x in c["countries"] for i in x["issues"]]
+    return [{**r, "blocks_completion": _blocks(r)} for r in rows]
+
+
+def status_of(c: dict[str, Any]) -> str:
+    """The status that follows from the items of a contract, whatever status it carries."""
+    if c.get("awaiting_clarification"):
+        return "clarification_required"
+    unmet = c.get("unmet_requests") or []
+    if c.get("refused"):
+        return "unsupported_request"
+    if not c["executed_workflows"] or any(_blocks(r) for r in unmet):
+        return "incomplete_execution"
+    return "complete_with_disclosed_limitations" if unmet else "complete"
+
+
+# ------------------------------------------------------------------ one question the application can answer in full
+_ASK = {
+    "bootstrap_mcs": ("Υπολόγισε τα διαστήματα bootstrap και το Model Confidence Set (MC-3) για τον κλάδο {s}.",
+                      "Compute the bootstrap intervals and the Model Confidence Set (MC-3) for sector {s}."),
+    "stress_test": ("Τρέξε το προκαθορισμένο σενάριο πίεσης της κρίσης του 2008 για τον κλάδο {s}.",
+                    "Run the preset stress test of the 2008 crisis for sector {s}."),
+    "forecast_growth": ("Ποια είναι η πρόβλεψη ανάπτυξης στον κλάδο {s};", "What is the growth forecast in sector {s}?"),
+    "supply_chain_risk": ("Ποιος είναι ο κίνδυνος της εφοδιαστικής αλυσίδας στον κλάδο {s};", "What is the supply chain risk in sector {s}?"),
+    "valuation_npv": ("Ποια είναι η αποτίμηση (NPV) στον κλάδο {s};", "What is the valuation (NPV) in sector {s}?"),
+    "governance": ("Πόσο συμβαδίζει η διακυβέρνηση με την πορεία του κλάδου {s};", "How does governance relate to sector {s}?"),
+    "convergence": ("Τι δείχνει ο έλεγχος σύγκλισης στον κλάδο {s};", "What does the convergence test show in sector {s}?"),
+}
+
+
+def suggestion(c: dict[str, Any], el: bool) -> str | None:
+    """One small next question that an existing workflow answers in full, when it is close to what was not met. It is offered,
+    never asked in the user's place."""
+    if c["coverage_status"] in ("complete", "clarification_required"):
+        return None
+    one = [s for s in c["requested_sectors"] if s in nace.SECTIONS or s in c["analyzed_sectors"]]
+    sector = one[0] if one and not c["all_sectors"] else (c["assumed_sectors"] or ["M"])[0]
+    if sector in c["excluded_sectors"]:
+        return None
+    codes = {r["item"]: r for r in c["unmet_requests"]}
+    dropped = [i["sector"] for i in c["sector_issues"] if i["reason_code"] == "WORKFLOW_LIMIT"]
+    if dropped and c["executed_workflows"][0] in _ASK:
+        wf, sector = c["executed_workflows"][0], dropped[0]
+    elif {"hc3_standard_errors", "leave_one_out", "bootstrap_checks"} & set(codes):
+        wf = "bootstrap_mcs"
+    elif c["unapplied_scenario_inputs"]:
+        wf = "stress_test"
+    else:
+        return None
+    return _ASK[wf][0 if el else 1].format(s=sector)
 
 
 def _sector_agnostic() -> frozenset[str]:
@@ -283,45 +503,38 @@ def _sector_agnostic() -> frozenset[str]:
 
 
 # ------------------------------------------------------------------ the automatic review
-def _gaps(c: dict[str, Any], el: bool) -> list[str]:
-    out = []
-    if c["not_executed"]:
-        n = len(c["not_executed"])
-        first = sorted(c["not_executed"], key=lambda m: ("failed", "unsupported", "skipped").index(m["kind"]))[:3]
-        names = ", ".join(m["label"] for m in first) + (" κ.ά." if n > 3 and el else ", ..." if n > 3 else "")
-        out.append((f"{n} ζητούμενα δεν εκτελέστηκαν ({names})" if n > 1 else f"δεν εκτελέστηκε: {names}") if el
-                   else f"{n} requested item{'s' if n > 1 else ''} did not run ({names})")
-    if c["missing_sectors"]:
-        s = ", ".join(c["missing_sectors"])
-        out.append(f"δεν αναλύθηκαν οι κλάδοι {s}" if el else f"sectors not analysed: {s}")
-    if c["unsupported_sectors"]:
-        s = ", ".join(c["unsupported_sectors"])
-        out.append(f"μη υποστηριζόμενοι κωδικοί: {s}" if el else f"unsupported sector codes: {s}")
-    for x in c.get("countries") or []:
-        if x["without_result"]:
-            s, who = ", ".join(label(w, el) for w in x["without_result"]), CR.name(x["country"], el)
-            out.append(f"χωρίς χωριστό αποτέλεσμα για τη χώρα της ερώτησης, {who}: {s}" if el else f"no separate result for the country in the question, {who}: {s}")
-    if c["unapplied_scenario_inputs"]:
-        s = "· ".join(SC.label(i, el) for i in c["unapplied_scenario_inputs"])
-        out.append(f"δεν εφαρμόστηκαν οι παράμετροι του σεναρίου ({s})" if el else f"scenario inputs not applied ({s})")
-    if not out and c["coverage_status"] == "partial":
-        out.append("αναλύθηκε μόνο ένας κλάδος, αν και η ερώτηση το αποκλείει" if el else "only one sector was analysed although the question rules that out")
-    return out
+def _names(items: list[dict[str, Any]], el: bool, most: int = 4) -> str:
+    return ", ".join(i["label"] for i in items[:most]) + ((" κ.ά." if el else " and others.") if len(items) > most else ".")
 
 
-def review(c: dict[str, Any], model_review: dict[str, Any] | None, el: bool) -> dict[str, Any]:
-    """The automatic review of an answer: decided by coverage; a model's doubt about the skill choice is kept."""
+def review(c: dict[str, Any], model_review: dict[str, Any] | None, el: bool, locked: bool = False) -> dict[str, Any]:
+    """The automatic review of an answer: decided by coverage; a model's doubt about the skill choice is kept, and lowers the
+    verdict unless the choice was ``locked`` (an explicit rule made it, from what the question says).
+
+    "sound" only for "complete", "sound_with_disclosed_limits" only for "complete_with_disclosed_limitations". The status is
+    worked out again from the items, so a contract that calls itself complete and lists a failure is still "incomplete"."""
     mr = model_review or {"verdict": "not_evaluated", "reasoning": ""}
-    base = {"basis": "deterministic_coverage", "coverage_status": c["coverage_status"], "skill_choice_review": mr}
-    if c["awaiting_clarification"]:
-        return {**mr, **base, "verdict": "not_evaluated",
-                "reasoning": "αναμένεται διευκρίνιση" if el else "waiting for a clarification"}
-    if c["coverage_status"] == "failed":
-        return {**base, "verdict": "failed", "reasoning": ("Καμία ζητούμενη ροή δεν έδωσε αποτέλεσμα." if el else "No requested workflow returned a result.")}
-    if c["coverage_status"] == "partial":
-        return {**base, "verdict": "partial", "reasoning": ("Μερική κάλυψη: " if el else "Partial coverage: ") + "· ".join(_gaps(c, el)) + "."}
-    if mr.get("verdict") == "questionable":
+    status = status_of(c)
+    if c["coverage_status"] not in FINISHED and status in FINISHED:       # a claimed problem is never cleared here
+        status = c["coverage_status"]
+    base = {"basis": "deterministic_coverage", "coverage_status": status, "skill_choice_review": mr}
+    unmet = c.get("unmet_requests") or []
+    if status == "clarification_required":
+        return {**mr, **base, "verdict": "not_evaluated", "reasoning": "αναμένεται διευκρίνιση" if el else "waiting for a clarification"}
+    if status == "unsupported_request":
+        return {**base, "verdict": "unsupported", "reasoning": "Το κύριο αίτημα δεν υποστηρίζεται. Δεν υπολογίστηκε κανένα αποτέλεσμα." if el
+                else "The main request is not supported. No result was computed."}
+    if status == "incomplete_execution":
+        bad = [r for r in unmet if r["blocks_completion"]]
+        why = (("Δεν εκτελέστηκαν ή απέτυχαν: " if el else "Did not run or failed: ") + _names(bad, el) if bad else
+               "Καμία ζητούμενη ροή δεν έδωσε αποτέλεσμα." if el else "No requested workflow returned a result.")
+        return {**base, "verdict": "incomplete", "reasoning": f"{OPEN_EL if el else OPEN_EN} {why}"}
+    if mr.get("verdict") == "questionable" and not locked:
         return {**base, "verdict": "questionable", "reasoning": mr.get("reasoning", "")}
+    if status == "complete_with_disclosed_limitations":
+        return {**base, "verdict": "sound_with_disclosed_limits", "reasoning": (
+            f"Οι υποστηριζόμενες ροές εκτελέστηκαν. Δηλωμένα όρια: {_names(unmet, el)} Αφορά την κάλυψη, όχι επιστημονική επικύρωση." if el
+            else f"The supported workflows ran. Declared limits: {_names(unmet, el)} This is about coverage, not scientific validation.")}
     return {**base, "verdict": "sound", "reasoning": (
         "Οι ζητούμενες ροές εκτελέστηκαν και οι κλάδοι συμφωνούν. Αφορά την κάλυψη, όχι επιστημονική επικύρωση." if el
         else "The requested workflows ran and the sectors agree. This is about coverage, not scientific validation.")}
@@ -352,16 +565,55 @@ def country_lines(c: dict[str, Any], el: bool) -> list[str]:
     return L
 
 
+def _assumed_line(c: dict[str, Any], el: bool) -> list[str]:
+    if not c["assumed_sectors"]:
+        return []
+    s = ", ".join(c["assumed_sectors"])
+    w = [x["label"] for x in c["components"] if x["status"] == "completed" and x["workflow"] not in WP.MULTI_SECTOR and set(x["sectors"]) & set(c["assumed_sectors"])]
+    names = ", ".join(w)
+    if len(w) == 1:
+        return [f"Η ροή «{names}» τρέχει για έναν κλάδο κάθε φορά. Δεν όρισες ποιον, οπότε έτρεξε στον κλάδο αναφοράς {s}. Τα αποτελέσματά της αφορούν μόνο αυτόν." if el
+                else f"The workflow \"{names}\" runs on one sector at a time. You named none, so it ran on the reference sector {s}. Its results concern that sector only."]
+    return [f"Τρέχουν για έναν κλάδο κάθε φορά: {names}. Δεν όρισες ποιον, οπότε έτρεξαν στον κλάδο αναφοράς {s}. Τα αποτελέσματά τους αφορούν μόνο αυτόν." if el
+            else f"These run on one sector at a time: {names}. You named none, so they ran on the reference sector {s}. Their results concern that sector only."]
+
+
+# the first words of an answer that is not complete. narrative_conflicts() holds each of them to its status
+DONE_EL, DONE_EN = "Ολοκληρώθηκε η υποστηριζόμενη ανάλυση.", "The supported analysis is complete."
+OPEN_EL, OPEN_EN = "Η εκτέλεση δεν ολοκληρώθηκε.", "The execution is incomplete."
+
+
 def opening(c: dict[str, Any], el: bool) -> str:
-    """The first lines of a partial answer: what ran, on which sectors, and what was not applied."""
-    if c["coverage_status"] != "partial":
+    """The first lines of an answer: whether the supported part finished, what is unsupported, what ran and on which sectors."""
+    status = c["coverage_status"]
+    if status == "complete":
+        return "\n".join(_assumed_line(c, el))
+    if status not in ("complete_with_disclosed_limitations", "incomplete_execution"):
         return ""
-    ran = ", ".join(label(w, el) for w in c["executed_workflows"])
-    one = len(c["executed_workflows"]) == 1
-    L = [f"Μερική κάλυψη. {'Εκτελέστηκε' if one else 'Εκτελέστηκαν'}: {ran}. {'Αναλύθηκε' if len(c['analyzed_sectors']) == 1 else 'Αναλύθηκαν'}: {_sector_phrase(c, el)}." if el
-         else f"Partial coverage. Ran: {ran}. Analysed: {_sector_phrase(c, el)}."]
+    unmet = c["unmet_requests"]
+    bad = [r for r in unmet if r["blocks_completion"]]
+    unsupported = [r for r in unmet if not r["blocks_completion"] and r["type"] != "country" and (not r["supported"] or r["reason_code"] == "UNAPPLIED_SCENARIO")]
+    limits = [r for r in unmet if not r["blocks_completion"] and r["type"] == "workflow" and r not in unsupported]
+    join = lambda rows: "· ".join(r["label"] for r in rows)  # noqa: E731
+    not_supported = (f"Δεν εκτελέστηκαν τα παρακάτω μη υποστηριζόμενα αιτήματα: {join(unsupported)}." if el
+                     else f"These unsupported requests did not run: {join(unsupported)}.") if unsupported else ""
+    if status == "incomplete_execution":
+        first = OPEN_EL if el else OPEN_EN
+        if bad:
+            first += f" Δεν εκτελέστηκαν ή απέτυχαν: {join(bad)}." if el else f" Did not run or failed: {join(bad)}."
+    else:
+        first = DONE_EL if el else DONE_EN
+    L = [f"{first} {not_supported}".strip()]
+    if limits:
+        L.append(f"Ένα γενικό αίτημα δεν περιλαμβάνει: {join(limits)}. Οι λόγοι βρίσκονται στο τέλος." if el
+                 else f"A general request does not include: {join(limits)}. The reasons are at the end.")
+    if c["executed_workflows"]:
+        ran = ", ".join(label(w, el) for w in c["executed_workflows"])
+        one = len(c["executed_workflows"]) == 1
+        L.append(f"{'Εκτελέστηκε' if one else 'Εκτελέστηκαν'}: {ran}. {'Αναλύθηκε' if len(c['analyzed_sectors']) == 1 else 'Αναλύθηκαν'}: {_sector_phrase(c, el)}." if el
+                 else f"Ran: {ran}. Analysed: {_sector_phrase(c, el)}.")
     un = c["unapplied_scenario_inputs"]
-    if un:
+    if un and c["executed_workflows"]:
         s = "· ".join(SC.label(i, el) for i in un)
         L.append((f"Το σενάριο δεν εφαρμόστηκε ({s}). Καμία διαθέσιμη ροή δεν δέχεται αυτές τις παραμέτρους και κανένα αποτέλεσμα παρακάτω "
                   "δεν δείχνει την επίδρασή τους." if len(un) > 1 else
@@ -369,30 +621,95 @@ def opening(c: dict[str, Any], el: bool) -> str:
                   "την επίδρασή της.") if el else
                  f"The scenario was not applied ({s}). No available workflow takes such an input and no result below shows its effect.")
     L += country_lines(c, el)
-    if c["assumed_sectors"]:
-        s = ", ".join(c["assumed_sectors"])
-        L.append(f"Η επίδειξη πλαισίου τρέχει για έναν κλάδο κάθε φορά. Δεν όρισες ποιον, οπότε έτρεξε στον κλάδο αναφοράς {s}. Τα "
-                 "αποτελέσματά της αφορούν μόνο αυτόν." if el else
-                 f"The showcase runs on one sector at a time. You named none, so it ran on the reference sector {s}. Its results concern that sector only.")
-    if c["missing_sectors"]:
-        s = ", ".join(c["missing_sectors"])
-        L.append(f"Δεν αναλύθηκαν: {s}." if el else f"Not analysed: {s}.")
-    if c["unsupported_sectors"]:
-        s = ", ".join(c["unsupported_sectors"])
-        L.append(f"Οι κωδικοί {s} δεν υποστηρίζονται και δεν αντικαταστάθηκαν." if el else f"The codes {s} are not supported and were not replaced.")
+    L += _assumed_line(c, el)
+    L += [(f"Κλάδος {i['sector']}: {i['reason']}." if el else f"Sector {i['sector']}: {i['reason']}.") for i in c["sector_issues"]]
     return "\n".join(L)
+
+
+RAN_EL, RAN_EN, NOT_RUN_EL, NOT_RUN_EN = "## Τι εκτελέστηκε", "## What ran", "## Τι δεν εκτελέστηκε", "## What did not run"
 
 
 def closing(c: dict[str, Any], el: bool) -> str:
-    """The list at the end of a partial answer: every item that ran, and every item that did not, with its reason."""
-    if c["coverage_status"] != "partial" or not c["not_executed"]:
+    """The lists at the end of an answer with something unmet: every item that ran, every item that did not, with the kind of
+    reason and the reason itself, the inputs that are not observations, and one question that can be answered in full."""
+    if c["coverage_status"] not in ("complete_with_disclosed_limitations", "incomplete_execution"):
         return ""
     L: list[str] = []
     if len(c["executed_workflows"]) > 1 or c["also_covered"]:      # a single workflow is already named in the opening
-        L += ["## Τι εκτελέστηκε" if el else "## What ran"] + [f"• {label(w, el)}" for w in c["executed_workflows"]]
+        L += [RAN_EL if el else RAN_EN] + [f"• {label(w, el)}" for w in c["executed_workflows"]]
         if c["also_covered"]:
             L.append(("• μέσα από αυτές: " if el else "• through these: ") + ", ".join(label(w, el) for w in c["also_covered"]))
         L.append("")
-    L += ["## Τι δεν εκτελέστηκε" if el else "## What did not run"]
-    L += [f"• {m['label']}: {m['reason'].rstrip('. ')}." for m in c["not_executed"]]
+    if c["not_executed"]:
+        L += [NOT_RUN_EL if el else NOT_RUN_EN]
+        L += [f"• {m['label']} ({CODE_LABELS[m['reason_code']][0 if el else 1]}): {m['reason'].rstrip('. ')}." for m in c["not_executed"]] + [""]
+    if c["data_limitations"]:
+        L += ["## Περιορισμοί δεδομένων" if el else "## Data limitations"] + [f"• {d['text'][:1].upper()}{d['text'][1:]}." for d in c["data_limitations"]] + [""]
+    if c["suggested_question"]:
+        L.append(f"Μια μικρή επόμενη ερώτηση που απαντιέται πλήρως: «{c['suggested_question']}»" if el
+                 else f"A small next question that can be answered in full: \"{c['suggested_question']}\"")
+    return "\n".join(L).strip()
+
+
+def refusal(c: dict[str, Any], el: bool) -> str:
+    """The whole answer when the main request has no workflow: what it needs, and no number in its place."""
+    L = ["Το κύριο αίτημα δεν μπορεί να εκτελεστεί. Δεν έτρεξε καμία ροή και δεν δίνεται υποκατάστατο αριθμητικό αποτέλεσμα." if el
+         else "The main request cannot be run. No workflow was started and no substitute number is given.", ""]
+    for r in c["unmet_requests"]:
+        if r["type"] not in ("method", "scenario_input", "workflow"):
+            continue
+        need = _SCENARIO_NEEDS if r["type"] == "scenario_input" else NEEDS.get(r["item"])
+        L.append(f"• {r['label']} ({CODE_LABELS[r['reason_code']][0 if el else 1]}): {r['reason'].rstrip('. ')}."
+                 + ((f" Χρειάζεται: {need[0]}." if el else f" It needs: {need[1]}.") if need else ""))
+    if c["suggested_question"]:
+        L += ["", f"Μια μικρή ερώτηση που απαντιέται πλήρως: «{c['suggested_question']}»" if el
+              else f"A small question that can be answered in full: \"{c['suggested_question']}\""]
     return "\n".join(L)
+
+
+# ------------------------------------------------------------------ the text against the contract
+_CLAIMS_ALL = re.compile(r"\bπλήρη?ς?\s+κάλυψη\b(?!\s+(?:πηγ|δεδομέν|χωρ))|\b(?:όλες\s+οι|κάθε)\s+(?:ζητούμεν\w+\s+)?ροές?\s+εκτελέστηκ\w+|\bόλα\s+τα\s+workflows?\s+εκτελέστηκ\w+"
+                         r"|\bfull\s+coverage\b(?!\s+(?:of\s+(?:the\s+)?)?(?:source|data|countr))|\ball\s+(?:the\s+)?(?:requested\s+)?workflows\s+(?:ran|were\s+(?:run|executed))", re.I)
+_RAN = r"(?:εκτελέστηκ\w+|έτρεξ\w+|υπολογίστηκ\w+|εφαρμόστηκ\w+|\bran\b|\bwas\s+(?:run|executed|computed|applied)|\bwere\s+(?:run|executed|computed|applied))"
+_NOT = re.compile(r"\b(?:δεν|μη|χωρίς|ούτε|not|no|never|without|nor)\b", re.I)
+
+
+def _bullets(text: str, heads: tuple[str, str]) -> list[str] | None:
+    for h in heads:
+        if h in text:
+            block = text.split(h, 1)[1].split("\n## ")[0]
+            return [ln[1:].strip() for ln in block.split("\n") if ln.startswith("•")]
+    return None
+
+
+def narrative_conflicts(c: dict[str, Any], text: str) -> list[str]:
+    """Where the words of an answer disagree with its contract: a list that names another workflow, an opening of another
+    status, a claim of full coverage, or a sentence that says an item ran which did not."""
+    out: list[str] = []
+    el, status = c["language"] == "el", c["coverage_status"]
+    if (DONE_EL in text or DONE_EN in text) and status != "complete_with_disclosed_limitations":
+        out.append(f"the text says the supported analysis is complete, the status is {status}")
+    if (OPEN_EL in text or OPEN_EN in text) and status != "incomplete_execution":
+        out.append(f"the text says the execution is incomplete, the status is {status}")
+    if status in ("complete_with_disclosed_limitations", "incomplete_execution") and not any(x in text for x in (DONE_EL, DONE_EN, OPEN_EL, OPEN_EN)):
+        out.append("the text does not say that something was not met")
+    if status != "complete" and _CLAIMS_ALL.search(text):
+        out.append(f"the text claims full coverage, the status is {status}")
+    ran = _bullets(text, (RAN_EL, RAN_EN))
+    if ran is not None:
+        ran = [x for x in ran if not x.startswith(("μέσα από αυτές", "through these"))]
+        if sorted(ran) != sorted(label(w, el) for w in c["executed_workflows"]):
+            out.append("the list of what ran differs from executed_workflows")
+    gone = _bullets(text, (NOT_RUN_EL, NOT_RUN_EN))
+    if c["not_executed"] and status in ("complete_with_disclosed_limitations", "incomplete_execution"):
+        want = [m["label"] for m in c["not_executed"]]
+        if gone is None or len(gone) != len(want) or not all(any(g.startswith(w + " (") for g in gone) for w in want):
+            out.append("the list of what did not run differs from not_executed")
+    body = re.sub(r"\n## (?:Τι δεν εκτελέστηκε|What did not run)\n(?:•[^\n]*(?:\n|\Z))+", "\n", text)
+    for m in c["not_executed"]:
+        name = re.escape(re.split(r" [\[(]", m["label"])[0])
+        for s in re.split(r"(?<=[.;!?])\s+|\n+", body):
+            if re.search(name, s, re.I) and re.search(_RAN, s, re.I) and not _NOT.search(s) and m["workflow"].split(" [")[0] not in c["executed_workflows"]:
+                out.append(f"the text says that {m['workflow']} ran")
+                break
+    return out

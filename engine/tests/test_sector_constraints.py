@@ -139,7 +139,7 @@ def quiet(no_network, monkeypatch):
 def test_an_ambiguous_question_asks_instead_of_choosing(quiet, q):
     r = router.answer(q, quarter="2026Q4")
     assert r["needs_clarification"] and r["slot"] == "sector"
-    assert r["coverage"]["analyzed_sectors"] == [] and r["coverage"]["coverage_status"] == "failed" and r["coverage"]["awaiting_clarification"]
+    assert r["coverage"]["analyzed_sectors"] == [] and r["coverage"]["coverage_status"] == "clarification_required" and r["coverage"]["awaiting_clarification"]
     assert r["router_critic"]["verdict"] == "not_evaluated"
 
 
