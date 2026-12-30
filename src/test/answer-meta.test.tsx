@@ -53,6 +53,33 @@ const partial: Coverage = {
   ],
   meaning: "Η κάλυψη δείχνει τι εκτελέστηκε, όχι αν ένα αποτέλεσμα είναι επιστημονικά επικυρωμένο.",
 };
+// what the current engine sends: a status of five, and one reason code for each item
+const limits: Coverage = {
+  ...partial,
+  coverage_status: "complete_with_disclosed_limitations",
+  components: (partial.components ?? []).slice(0, 1),
+  missing_sectors: [],
+  not_executed: [
+    {
+      workflow: "hc3_standard_errors",
+      label: "τυπικά σφάλματα HC3",
+      reason: "εκτός των λειτουργιών της τρέχουσας εφαρμογής",
+      reason_code: "UNSUPPORTED_METHOD",
+      kind: "unsupported",
+    },
+    {
+      workflow: "digital_twin",
+      label: "ψηφιακό δίδυμο",
+      reason: "δεν εκτελείται μαζί με άλλες ροές",
+      reason_code: "SIDE_EFFECT_BLOCKED",
+      kind: "skipped",
+    },
+  ],
+  data_limitations: [
+    { input: "supplier_shares", text: "τα μερίδια προμηθευτών είναι προσομοιωμένα" },
+  ],
+  suggested_question: "Υπολόγισε τα διαστήματα bootstrap (MC-3) για τον κλάδο F.",
+};
 const run: Provenance = {
   job_id: "3f1c9a7e5b2d4c60",
   request_id: "b6852339052e4ee3",
@@ -104,6 +131,71 @@ describe("coverage panel", () => {
       "κόστος ενέργειας +10%",
     );
     expect(box).toHaveTextContent("όχι αν ένα αποτέλεσμα είναι επιστημονικά επικυρωμένο");
+  });
+
+  it("gives each unmet item its own reason code, and shows data limits and the next question", () => {
+    render(<CoveragePanel coverage={limits} />);
+    const box = screen.getByTestId("coverage") as HTMLDetailsElement;
+    expect(box.open).toBe(true);
+    expect(box.querySelector("summary")).toHaveTextContent(
+      "Κάλυψη: πλήρης για όσα υποστηρίζονται, με δηλωμένα όρια",
+    );
+    const list = row(box, "Δεν εκτελέστηκαν");
+    expect(list).toHaveTextContent(
+      "τυπικά σφάλματα HC3 (μη υποστηριζόμενη μέθοδος, UNSUPPORTED_METHOD)",
+    );
+    expect(list).toHaveTextContent(
+      "ψηφιακό δίδυμο (θα έγραφε σε κοινά δεδομένα, SIDE_EFFECT_BLOCKED)",
+    );
+    expect(row(box, "Περιορισμοί δεδομένων")).toHaveTextContent("προσομοιωμένα");
+    expect(row(box, "Ερώτηση που απαντιέται πλήρως")).toHaveTextContent("MC-3");
+  });
+
+  it("says why a requested sector was not analysed", () => {
+    render(
+      <CoveragePanel
+        coverage={{
+          coverage_status: "incomplete_execution",
+          language: "en",
+          components: [
+            {
+              workflow: "forecast_growth",
+              label: "growth forecast",
+              sectors: ["M"],
+              status: "completed",
+            },
+          ],
+          analyzed_sectors: ["M"],
+          missing_sectors: ["J"],
+          sector_issues: [
+            {
+              sector: "J",
+              reason_code: "WORKFLOW_LIMIT",
+              reason: "the workflow analyses one sector at a time and ran on M",
+            },
+          ],
+        }}
+      />,
+    );
+    const box = screen.getByTestId("coverage");
+    expect(box).toHaveTextContent("Coverage: incomplete execution");
+    expect(row(box, "Sectors not analysed")).toHaveTextContent(
+      "J (limit of the workflow: the workflow analyses one sector at a time and ran on M)",
+    );
+  });
+
+  it.each([
+    ["complete", "complete"],
+    ["complete_with_disclosed_limitations", "supported analysis complete, with declared limits"],
+    ["incomplete_execution", "incomplete execution"],
+    ["unsupported_request", "unsupported request"],
+    ["partial", "partial"],
+    ["failed", "no result"],
+  ] as const)("names the status %s, new or stored", (status, name) => {
+    render(<CoveragePanel coverage={{ coverage_status: status, language: "en" }} />);
+    expect(screen.getByTestId("coverage").querySelector("summary")).toHaveTextContent(
+      new RegExp(`Coverage: ${name}$`),
+    );
   });
 
   it("stays closed and lists no gap when coverage is complete", () => {
@@ -291,6 +383,45 @@ describe("chat", () => {
     expect(screen.getByText("Κωδικός εκτέλεσης (job ID)").parentElement).toHaveTextContent(
       "3f1c9a7e5b2d4c60",
     );
+  });
+
+  const reviewed = (verdict: string, coverage: Coverage, text: string) => ({
+    status: "done",
+    result: {
+      skill_id: "multi_workflow",
+      text,
+      routed_to: "plan",
+      model: "stub",
+      session: null,
+      router_critic: { verdict, reasoning: "λόγος" },
+      coverage,
+      provenance: run,
+    },
+  });
+
+  it("shows declared limits as information and an incomplete execution as a warning", async () => {
+    jobs = reviewed(
+      "sound_with_disclosed_limits",
+      limits,
+      "Ολοκληρώθηκε η υποστηριζόμενη ανάλυση.",
+    );
+    await ask("Σύγκρινε τους κλάδους");
+    const note = await screen.findByText(/χωρίς κενά στα υποστηριζόμενα, με δηλωμένα όρια/, {
+      selector: ".kx-review span",
+    });
+    expect(note.closest(".kx-review")).not.toHaveClass("kx-badge-warn");
+    cleanup();
+    jobs = reviewed(
+      "incomplete",
+      { ...limits, coverage_status: "incomplete_execution" },
+      "Η εκτέλεση δεν ολοκληρώθηκε.",
+    );
+    await ask("Σύγκρινε τους κλάδους");
+    const warning = await screen.findByText(/Αυτόματος έλεγχος: η εκτέλεση δεν ολοκληρώθηκε/, {
+      selector: ".kx-review span",
+    });
+    expect(warning.closest(".kx-review")).toHaveClass("kx-badge-warn");
+    expect(screen.queryByText(/χωρίς κενά/)).toBeNull();
   });
 
   const answer = (text: string, language: "el" | "en") => ({

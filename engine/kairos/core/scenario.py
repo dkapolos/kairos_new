@@ -121,5 +121,5 @@ def split(inputs: list[dict[str, Any]], executed: list[str], el: bool) -> tuple[
             continue
         why = ("Καμία διαθέσιμη ροή δεν δέχεται αυτή την παράμετρο ως είσοδο. Κανένα αποτέλεσμα δεν δείχνει την επίδρασή της."
                if el else "No available workflow takes this parameter as an input. No result shows its effect.")
-        unapplied.append({**it, "kind": "not_applied", "reason": why})
+        unapplied.append({**it, "kind": "not_applied", "reason_code": "UNAPPLIED_SCENARIO", "reason": why})
     return applied, unapplied

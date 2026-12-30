@@ -653,10 +653,17 @@ def _checked_text(req: AskRequest, result: dict, summary: dict, question: str) -
     qa: dict[str, Any] | None = None
     written = summary.get("language") == question_language(question)       # already in the user's language
     unapplied = (result.get("coverage") or {}).get("unapplied_scenario_inputs")
-    if req.explain and sid not in _NO_EXPLAIN_SKILLS and unapplied:
-        # The question asks about a shock that no workflow applied. A model asked to explain these results would
-        # read them as its effect, so the deterministic text stands alone.
-        qa = {"kind": "narrative", "passed": True, "violations": [], "withheld": False, "skipped": "scenario_not_applied"}
+    if req.explain and sid not in _NO_EXPLAIN_SKILLS and (unapplied or result.get("brief")):
+        # The question asks about a shock that no workflow applied: a model asked to explain these results would read them
+        # as its effect. Or this is one part of a general request, whose parts are reported and not interpreted one by one.
+        # In both cases the deterministic text stands alone, in the language of the question.
+        qa = {"kind": "narrative", "passed": True, "violations": [], "withheld": False,
+              "skipped": "scenario_not_applied" if unapplied else "part_of_a_general_request"}
+        if not written:
+            try:
+                text = translate_deterministic_text(question, text)
+            except Exception:  # noqa: BLE001
+                _log.warning("answer translation failed", exc_info=True, extra=fields(skill_id=sid))
     elif req.explain and sid not in _NO_EXPLAIN_SKILLS:
         try:
             # explain + post-generation QA (verdict/RCA/number consistency, claims, script, truncation);
@@ -782,7 +789,42 @@ def _greek_table(table: pd.DataFrame | None) -> pd.DataFrame | None:
     return out
 
 
+def _refused_answer(req: AskRequest, result: dict, question: str) -> dict[str, Any]:
+    """The answer when no workflow can run the main request: what it would need, and no figure in its place."""
+    from .core import coverage as COV
+    from .core.greek_text import routed as routed_el
+    el, cov = question_language(question) == "el", result["coverage"]
+    return {"skill_id": result["skill_id"], "routed_to": routed_el(result) if el else result["rationale"], "router_rationale": result["rationale"],
+            "sector": None, "requested_sector": req.sector, "model": req.model or get_llm().model, "text": COV.refusal(cov, el),
+            "table": None, "table_units": None, "chart": None, "verdict": None, "rca_status": None, "qa": None,
+            "router_critic": result.get("router_critic"), "rerouted_from": None, "critic": None, "coverage": _json_safe(cov)}
+
+
 def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, Any]:
+    """The answer, with its words held to its contract. When a model's narrative says something else than the structured
+    record (a workflow that did not run, full coverage that is not there), the answer is written again without it; if the
+    words still disagree, the automatic review says so."""
+    from .core import coverage as COV
+    cov = result.get("coverage")
+    if result.get("skill_id") == COV.UNSUPPORTED:
+        return _refused_answer(req, result, question)
+    body = _composed(req, result, question)
+    conflicts = COV.narrative_conflicts(cov, body["text"]) if cov else []
+    if conflicts and req.explain:
+        _log.warning("narrative disagrees with the coverage contract", extra=fields(skill_id=result.get("skill_id"), conflicts=len(conflicts)))
+        body = _composed(req, result, question, narrative=False)
+        body["qa"] = {**(body["qa"] or {}), "withheld": True, "coverage_conflicts": conflicts}
+        conflicts = COV.narrative_conflicts(cov, body["text"])
+    if conflicts:
+        body["qa"] = {**(body["qa"] or {}), "passed": False, "coverage_conflicts": conflicts}
+        el = question_language(question) == "el"
+        body["router_critic"] = {**(body["router_critic"] or {}), "verdict": "questionable", "reasoning":
+                                 "Το κείμενο της απάντησης δεν συμφωνεί με τα δομημένα στοιχεία κάλυψης. Ισχύουν τα δομημένα στοιχεία." if el
+                                 else "The text of the answer disagrees with its structured coverage. The structured record holds."}
+    return body
+
+
+def _composed(req: AskRequest, result: dict, question: str, narrative: bool = True) -> dict[str, Any]:
     from .core import coverage as COV
     el = question_language(question) == "el"
     cov = result.get("coverage")
@@ -794,7 +836,7 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
         for part in components:
             if part.get("component_error"):
                 continue
-            part = {**part, "coverage": cov, "question": question}
+            part = {**part, "coverage": cov, "question": question, "brief": part.get("brief") or not narrative}
             sm = {**summarize(part), "analyzed_sectors": COV.analyzed_sectors(part)}
             t, q = _checked_text(req, part, sm, question)
             t = "\n\n".join(x for x in (t, _country_note(part, sm, question), _forecast_note(part, question)) if x)
@@ -811,10 +853,10 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
                                    "verdict": showcase_verdict}
     else:
         summary = {**summarize(result), "analyzed_sectors": (cov or {}).get("analyzed_sectors")}
-        text, qa = _checked_text(req, result, summary, question)
+        text, qa = _checked_text(req, result if narrative else {**result, "brief": True}, summary, question)
         text = "\n\n".join(x for x in (text, _country_note(result, summary, question), _forecast_note(result, question)) if x)
     if cov:
-        # a partial answer opens with what ran and what was not applied, and closes with the list of what did not run
+        # an answer with something unmet opens with it, and closes with the lists of what ran and what did not
         text = "\n\n".join(x for x in (COV.opening(cov, el), text, COV.closing(cov, el)) if x)
     text, leaked = strip_chart_residue(text)     # defence in depth: axis ticks never belong in text
     routed = result.get("rationale") or result.get("skill_id", "")

@@ -175,6 +175,11 @@ def has_result(part: dict[str, Any], iso: str) -> bool:
     return bool(values(part, iso))
 
 
+def is_pooled(sid: str) -> bool:
+    """Whether the workflow estimates one figure for all countries (or groups of them), so that no country has its own."""
+    return sid in _POOLED and _POOLED[sid] is None and sid != "stress_test"
+
+
 def applies(sid: str) -> bool:
     """Whether "for which country?" is a question about this workflow at all (a game or a list of sources has none)."""
     return sid in _STATE_KEYS or sid in _POOLED or sid in ("resilience_all", "capital_labour", "showcase")

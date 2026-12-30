@@ -385,6 +385,89 @@ def resilience(rb: dict[str, Any]) -> str | None:
                                                     "εξάρτησης ούτε αιτιακή ένδειξη." if r2 is not None else ""))
 
 
+# --------------------------------------------------------------- workflows a general request also runs
+def institutions(state: dict[str, Any], result: dict[str, Any]) -> str:
+    amp, sec = state["transmission"]["amplification_vs_MME"], _sec(state, result)
+    return (f"Μετάδοση κρίσης ανά τύπο καπιταλισμού στον κλάδο {sec} ({sector_name(sec)}). Σχετικό μέγεθος του συντελεστή κρίσης, με βάση το MME: "
+            + ", ".join(f"{v} {num(x)}" for v, x in amp.items()) + ". Τιμή πάνω από 1 σημαίνει μεγαλύτερο συντελεστή από το MME, κάτω από 1 μικρότερο. "
+            "Είναι συσχέτιση στο δείγμα, όχι αιτιακό αποτέλεσμα των θεσμών.")
+
+
+def bootstrap_mcs(b: dict[str, Any], sec: str) -> str | None:
+    ci, mcs = b.get("ci") or {}, b.get("mcs") or {}
+    if not ci.get("by_voc"):
+        return None
+    L = [f"MC-3 στον κλάδο {sec} ({sector_name(sec)}). Μέση βαθμολογία ανθεκτικότητας ανά τύπο καπιταλισμού, με διάστημα bootstrap 95%: "
+         + ", ".join(f"{v} {num(d['mean'])} [{num(d['ci_low'])}· {num(d['ci_high'])}]" for v, d in ci["by_voc"].items()) + "."]
+    if mcs.get("mcs_models"):
+        gone = [e["model"] if isinstance(e, dict) else str(e) for e in mcs.get("eliminated") or []]
+        L.append(f"Model Confidence Set: μένουν στο σύνολο {', '.join(mcs['mcs_models'])}, αποκλείονται {', '.join(gone) or 'κανένα'}.")
+    return " ".join(L)
+
+
+def rl_evaluation(ev: dict[str, Any]) -> str | None:
+    rets = ev.get("returns") or {}
+    if "maddpg" not in rets:
+        return None
+    names = {"maddpg": "εκπαιδευμένη πολιτική MADDPG", "random": "τυχαία", "static_aggressive": "σταθερή επιθετική", "static_neutral": "σταθερή ουδέτερη"}
+    m, base = rets["maddpg"]["mean"], ev["best_baseline"]
+    b = rets[base]["mean"]
+    clear = "διαφορά πάνω από περίπου 2 τυπικά σφάλματα" if ev.get("statistically_clear") else "διαφορά μέσα στον θόρυβο της προσομοίωσης"
+    return (f"Αξιολόγηση της πολιτικής RL σε {ev.get('episodes')} ζεύγη επεισοδίων προσομοιωμένης αγοράς. Μέση απόδοση (± τυπικό σφάλμα): "
+            + "· ".join(f"{names.get(k, k)} {num(v['mean'])} ± {num(v['se'])}" for k, v in rets.items())
+            + f". Η MADDPG {'ξεπερνά' if m > b else 'δεν ξεπερνά'} την καλύτερη απλή πολιτική ({names.get(base, base)})· {clear}."
+            + ("" if ev.get("trained_policy") else " Δεν βρέθηκε εκπαιδευμένη πολιτική, οπότε αξιολογήθηκε αρχικοποιημένο δίκτυο.")
+            + " Τα μεγέθη ανήκουν στην προσομοίωση, όχι σε πραγματικές επιχειρήσεις.")
+
+
+_LEAD_EL = {"LEADS (elevated pre-crisis)": "προηγείται", "weak lead": "προηγείται ασθενώς", "no lead": "δεν προηγείται",
+            "INVERTED (lower pre-crisis)": "αντίστροφη κίνηση πριν από την κρίση"}
+
+
+def leading_diagnostic(r: dict[str, Any]) -> str | None:
+    rows = r.get("results") or []
+    ok = [x for x in rows if x.get("usable")]
+    if not ok:
+        return None
+    no = [x["indicator"] for x in rows if not x.get("usable")]
+    return ("Διάγνωση πρόδρομων δεικτών για την ΕΕ, από τη στάθμη κάθε δείκτη πριν από τις κρίσεις σε σχέση με τις ήρεμες περιόδους (σε τυπικές αποκλίσεις): "
+            + "· ".join(f"{x['indicator']} {num(x['separation_sd'])}, {_LEAD_EL.get(x['verdict'], x['verdict'])}" for x in ok) + "."
+            + (f" Χωρίς αρκετά στοιχεία: {', '.join(no)}." if no else "") + " Λίγες κρίσεις στο δείγμα, άρα η ένδειξη είναι ασθενής.")
+
+
+_PRESET_EL = {"2008 GFC": "κρίση του 2008", "2020 COVID": "πανδημία του 2020", "moderate crisis": "ήπια κρίση"}
+
+
+def stress_test(stress: dict[str, Any], rows: list[dict[str, Any]], state: dict[str, Any], result: dict[str, Any], countries: list[str]) -> str:
+    sec, by = _sec(state, result), {r["country"]: r["delta_pct"] for r in rows}
+    order = sorted(by, key=by.get)
+    show = lambda cs: ", ".join(f"{country(c)} ({num(by[c])}%)" for c in cs)  # noqa: E731
+    return (f"Προκαθορισμένο σενάριο πίεσης «{_PRESET_EL.get(stress['preset'], stress['preset'])}» στον κλάδο {sec} ({sector_name(sec)}): ανάπτυξη "
+            f"{pct(stress['growth_shock'], 0, signed=True)}, πιθανότητα κρίσης επί {num(stress['prob_multiplier'])}. Μέση μεταβολή NPV {num(round(sum(by.values()) / len(by), 1))}%. "
+            f"Μεγαλύτερη έκθεση: {show(order[:3])}. Μικρότερη: {show(order[-3:][::-1])}."
+            + "".join(f" {country(c)}: {num(by[c])}%." for c in countries if c in by and c not in order[:3] + order[-3:])
+            + " Οι τιμές του σεναρίου είναι σταθερές της εφαρμογής, όχι πρόβλεψη.")
+
+
+def full_recommendation(verdict: dict[str, Any], table: Any, state: dict[str, Any], result: dict[str, Any]) -> str:
+    """The decision part of the full cycle, for an answer that also holds other workflows. `table`: the ranking."""
+    sec = _sec(state, result)
+    lead = verdict.get("least_bad") or verdict.get("cell")
+    row = lambda r: (f"{country(r.country)}: CE-NPV {_money(r.ce_npv)}, NPV {_money(r.expanded_npv)}, πιθανότητα κρίσης {pct(float(r.crisis_prob))}, "  # noqa: E731
+                     f"αναμενόμενη ανάπτυξη {pct(float(r.exp_growth), signed=True)}")
+    ranked = table[table["light"].isin(["GREEN", "YELLOW"])].head(3)
+    out = table[~table["light"].isin(["GREEN", "YELLOW"])]
+    L = [f"Συνολική σύσταση για τον κλάδο {sec} ({sector_name(sec)}). Στάση: {_STANCE_EL.get(verdict['stance'], verdict['stance'])}. "
+         + (f"Λιγότερο δυσμενής επιλογή: {country(lead)}." if verdict.get("defensive") else f"Πρώτη χώρα: {country(lead)}.")]
+    if len(ranked):
+        L.append(("Αν το κεφάλαιο πρέπει οπωσδήποτε να τοποθετηθεί, η κατάταξη" if verdict.get("defensive") else "Η κατάταξη") + " με βάση την προσαρμοσμένη στον κίνδυνο αξία είναι:")
+        L += [f"• {row(r)}." for r in ranked.itertuples()]
+    if len(out):
+        L.append(f"Δεν {'περνούν' if len(out) > 1 else 'περνά'} το όριο κινδύνου: " + ", ".join(country(c) for c in out["country"]) + ".")
+    L.append("Τα ποσά είναι σε εκατομμύρια ευρώ και εξαρτώνται από το μέγεθος του κλάδου. Είναι αποτέλεσμα υποδείγματος, όχι επενδυτική συμβουλή.")
+    return "\n".join(L)
+
+
 # --------------------------------------------------------------- how the workflow was chosen
 _RULE_EL = {
     "user_game": "η ερώτηση δίνει δικό της πίνακα αποδοχών", "supply_chain_risk": "η ερώτηση αφορά την εφοδιαστική αλυσίδα ή το κόστος εισροών",
@@ -394,6 +477,7 @@ _RULE_EL = {
 }
 _SOURCE_EL = {"rule": "Η επιλογή έγινε με κανόνα", "llm": "Η επιλογή έγινε από γλωσσικό μοντέλο", "keyword": "Η επιλογή έγινε με λέξεις-κλειδιά",
               "session": "Η ροή ορίστηκε από το αίτημα ή από τη συνομιλία που προηγήθηκε"}
+_NAMED_EL = "η ερώτηση ονομάζει αυτή τη ροή"
 _SLOT_EL = {"sector_codes": "Ένας κωδικός κλάδου της ερώτησης δεν υποστηρίζεται.", "sector": "Η ερώτηση δεν ορίζει κλάδο.",
             "home_country": "Η ερώτηση αναφέρει υπάρχουσα επιχείρηση χωρίς χώρα έδρας.",
             "structured_results": "Δεν υπάρχουν ακόμη αποτελέσματα για συζήτηση."}
@@ -405,9 +489,11 @@ def routed(result: dict[str, Any]) -> str:
     if result.get("needs_clarification"):
         return _SLOT_EL.get(result.get("slot") or "", "Χρειάζεται διευκρίνιση.")
     sid = result.get("skill_id") or ""
+    if sid == "unsupported_request":
+        return "Το κύριο αίτημα δεν αντιστοιχεί σε καμία ροή. Δεν έτρεξε άλλη ροή στη θέση του."
     if result.get("components"):
         return "Η ερώτηση ζητά πολλές ροές. Επιλέχθηκαν: " + ", ".join(label(p["skill_id"], True) for p in result["components"]) + "."
     how = _SOURCE_EL.get(result.get("router_source") or "", "")
-    if result.get("router_source") == "rule" and sid in _RULE_EL:
-        how += f": {_RULE_EL[sid]}"
+    if result.get("router_source") == "rule":
+        how += f": {_NAMED_EL if (result.get('rationale') or '').startswith('The question names this workflow') else _RULE_EL.get(sid, 'σαφής διατύπωση της ερώτησης')}"
     return f"Ροή: {label(sid, True)}." + (f" {how}." if how else "")

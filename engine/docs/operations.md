@@ -306,10 +306,10 @@ Added after four questions put to the live application exposed nine issues; the 
 | Module | What it does |
 |---|---|
 | `core/sector_request.py` | Reads what a sentence says about a sector code: requested, excluded ("εκτός του M"), or "not only M" (M stays allowed). Single letters count only in a sector context, so `N = μη επένδυση` is not sector N. |
-| `core/workflow_plan.py` | Lists the workflows a question asks for. Runs at most `resilience_all`, `capital_labour` and `showcase` together. News refresh and the Twin are never part of a plan because they store state. |
+| `core/workflow_plan.py` | Lists the workflows a question asks for, and those it names one by one. Several named workflows run one after the other. A request for every workflow runs `resilience_all`, `capital_labour`, `showcase`, and the read-only workflows the showcase does not contain (`GENERAL`). News refresh and the Twin are never part of a plan because they store state; MC-1 and the diffusion test are left out for their cost. |
 | `core/scenario.py` | Reads the shocks a user states (for example +20% on imported inputs). No workflow accepts such an input, so each one is reported as not applied. |
-| `core/coverage.py` | Compares what was asked with what the structured result contains. `coverage_status` is `complete`, `partial` or `failed`, and the automatic review says "sound" only when it is `complete`. |
-| `core/country_request.py` | Reads the country of the question (names and adjectives, not languages) and copies its values from each structured result. A workflow without a figure for it makes the coverage partial. |
+| `core/coverage.py` | Compares what was asked with what the structured result contains, gives each unmet item one reason code, and derives the status and the automatic review from those items. See "Coverage status" below. |
+| `core/country_request.py` | Reads the country of the question (names and adjectives, not languages) and copies its values from each structured result. A workflow without a figure for it is listed as a disclosed limitation. |
 | `core/user_game.py` | Solves a 2x2 game given by the user, in exact fractions, without a model. The fixed `competition` game is a different workflow and is unchanged. |
 | `core/provenance.py` | Job and request ID, `K_REVISION`, the image's commit, the reference quarter, and the inputs of each forecast with their dates and hashes. |
 | `core/greek_text.py`, `core/narrative_guards.py` | Greek templates for the deterministic answers, and the claims a narrative may not make. |
@@ -318,6 +318,33 @@ Added after four questions put to the live application exposed nine issues; the 
 and `sectors`; for a custom game, `skill_id: "user_game"` with `user_game`. `routed_to` is in the language of the answer
 and `router_rationale` keeps the router's own words. `sector` is the sector that was analysed, or
 `null` when there was none or more than one; the value sent by the client stays in `requested_sector`.
+
+**Coverage status.** `coverage.unmet_requests` lists every requested item that was not met, with one of eight reason
+codes: `ROUTING_ERROR`, `EXECUTION_ERROR`, `MISSING_DATA`, `UNSUPPORTED_METHOD`, `UNAPPLIED_SCENARIO`,
+`SIDE_EFFECT_BLOCKED`, `CLARIFICATION_REQUIRED`, `WORKFLOW_LIMIT`. The module's docstring defines them. The status follows
+from the list:
+
+| `coverage_status` | When | Automatic review |
+|---|---|---|
+| `complete` | Every requested workflow ran, on the requested sectors, with the requested parameters | `sound` |
+| `complete_with_disclosed_limitations` | Every supported workflow ran; the rest is unsupported, or a declared limit of a request for every workflow | `sound_with_disclosed_limits` |
+| `incomplete_execution` | A supported workflow failed, had no data, or was named and did not run | `incomplete` |
+| `unsupported_request` | Nothing the application has answers the main request. No workflow is started and no figure is given | `unsupported` |
+| `clarification_required` | A sector or another input is missing | `not_evaluated` |
+
+A workflow that the user names is never counted as a declared limit. "Run every workflow" does not include the Twin, its
+Monte Carlo, the news refresh, MC-1 or the diffusion test, and the answer says so; the same request with the Twin named
+is an incomplete execution. A model's doubt about the choice of workflow lowers the review to `questionable`, except when
+an explicit rule made the choice. `review()` derives the status again from the items, so a wrong status in the record
+cannot produce `sound`.
+
+The words are held to the record: `narrative_conflicts()` compares the opening, the two lists and the claims of coverage
+with the contract. If a model's narrative disagrees, the answer is written again without it (`qa.coverage_conflicts`).
+`data_limitations` names simulated or synthetic inputs, and `suggested_question` is one question that an existing
+workflow answers in full. It is offered and never asked in the user's place.
+
+Interfaces built before these values show an unknown status as empty text, so publish the interface before promoting the
+engine. The older `kind` field is still sent.
 
 **Live sources of the crisis index.** The index depends on which sources are in its panel. A source that does not answer
 keeps its last download for up to a day (`nowcasting.REUSE_S`), in the memory of the instance only, and the answer names

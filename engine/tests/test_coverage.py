@@ -19,9 +19,12 @@ def single(skill="forecast_growth", sectors=("M",), **extra):
 def test_every_answer_and_every_clarification_carries_the_contract(world, q):  # noqa: F811
     world.llm.route_to = "forecast_growth"
     b = world.ask(q)
-    assert KEYS <= set(b["coverage"]) and b["coverage"]["coverage_status"] in ("complete", "partial", "failed")
+    assert KEYS <= set(b["coverage"]) and b["coverage"]["coverage_status"] in COV.STATUSES
     for m in b["coverage"]["not_executed"]:
-        assert set(m) >= {"workflow", "reason", "kind"} and m["kind"] in ("unsupported", "skipped", "failed") and m["reason"]
+        assert set(m) >= {"workflow", "reason", "reason_code", "kind"} and m["reason_code"] in COV.CODES and m["reason"]
+        assert m["kind"] in ("unsupported", "skipped", "failed")          # the older field, for an interface that reads it
+    for r in b["coverage"]["unmet_requests"]:
+        assert r["reason_code"] in COV.CODES and r["reason"] and isinstance(r["blocks_completion"], bool)
 
 
 def test_a_simple_question_that_was_answered_is_complete_and_its_text_is_untouched(world):  # noqa: F811
@@ -29,28 +32,31 @@ def test_a_simple_question_that_was_answered_is_complete_and_its_text_is_untouch
     b = world.ask("What is the growth forecast in sector M?", explain=False)
     assert b["coverage"]["coverage_status"] == "complete" and b["router_critic"]["verdict"] == "sound"
     assert b["coverage"]["analyzed_sectors"] == ["M"] == b["coverage"]["requested_sectors"] and b["sector"] == "M"
-    assert not b["text"].startswith("Partial") and "What did not run" not in b["text"]
+    assert not b["text"].startswith(COV.DONE_EN) and "What did not run" not in b["text"]
     assert "not scientific validation" in b["router_critic"]["reasoning"]
 
 
 # ------------------------------------------------------------------ sectors: requested against analysed
 def test_a_second_sector_that_was_dropped_is_reported():
     c = COV.build("Compare growth in sectors M and J", single(), False)
-    assert c["requested_sectors"] == ["M", "J"] and c["missing_sectors"] == ["J"] and c["coverage_status"] == "partial"
+    assert c["requested_sectors"] == ["M", "J"] and c["missing_sectors"] == ["J"] and c["coverage_status"] == "incomplete_execution"
+    assert [(i["sector"], i["reason_code"]) for i in c["sector_issues"]] == [("J", "WORKFLOW_LIMIT")]
+    assert c["suggested_question"] == "What is the growth forecast in sector J?"
     r = COV.review(c, {"verdict": "sound", "reasoning": "x"}, False)
-    assert r["verdict"] == "partial" and "J" in r["reasoning"]
+    assert r["verdict"] == "incomplete" and "J" in r["reasoning"]
 
 
 def test_an_analysed_sector_that_differs_from_the_request_is_never_sound():
     c = COV.build("Πρόβλεψη ανάπτυξης στον κλάδο D", single(), True)          # the historical D/M mismatch
     assert c["missing_sectors"] == ["D"] and c["added_sectors"] == ["M"]
-    assert COV.review(c, {"verdict": "sound", "reasoning": ""}, True)["verdict"] == "partial"
+    assert [(i["sector"], i["reason_code"]) for i in c["sector_issues"]] == [("D", "ROUTING_ERROR")]
+    assert COV.review(c, {"verdict": "sound", "reasoning": ""}, True)["verdict"] == "incomplete"
 
 
-def test_only_one_sector_when_the_question_forbids_it_is_partial():
+def test_only_one_sector_when_the_question_forbids_it_is_a_routing_error():
     c = COV.build("Μην επιλέξεις μόνο τον κλάδο M.", single(), True)
-    assert c["coverage_status"] == "partial" and c["forbidden_only_sector"] == "M"
-    assert "μόνο ένας κλάδος" in COV.review(c, None, True)["reasoning"]
+    assert c["coverage_status"] == "incomplete_execution" and c["forbidden_only_sector"] == "M"
+    assert c["sector_issues"][0]["reason_code"] == "ROUTING_ERROR" and "μόνο ένας κλάδος" in COV.opening(c, True)
 
 
 def test_comparison_peers_that_were_added_are_visible_and_do_not_lower_the_status():
@@ -61,29 +67,29 @@ def test_comparison_peers_that_were_added_are_visible_and_do_not_lower_the_statu
 def test_a_failed_sector_of_a_multi_sector_run_is_listed():
     ra = {"status": "partial", "completed_sectors": ["M"], "failed_sectors": [{"sector": "R-S", "reason": "no countries with data"}]}
     c = COV.build("resilience of R–S and M", single("resilience_all", ("R-S", "M"), resilience_all=ra), False)
-    assert c["analyzed_sectors"] == ["M"] and c["missing_sectors"] == ["R-S"] and c["coverage_status"] == "partial"
-    assert ("resilience_all [R-S]", "failed") in [(m["workflow"], m["kind"]) for m in c["not_executed"]]
+    assert c["analyzed_sectors"] == ["M"] and c["missing_sectors"] == ["R-S"] and c["coverage_status"] == "incomplete_execution"
+    assert ("resilience_all [R-S]", "MISSING_DATA") in [(m["workflow"], m["reason_code"]) for m in c["not_executed"]] and c["sector_issues"] == []
 
 
 # ------------------------------------------------------------------ workflows
 def test_a_workflow_that_returned_an_error_did_not_execute():
     c = COV.build("Convergence in sector M", single("convergence", convergence={"error": "fetch failed"}), False)
-    assert c["executed_workflows"] == [] and c["analyzed_sectors"] == [] and c["coverage_status"] == "failed"
-    assert c["not_executed"][0]["kind"] == "failed" and "fetch failed" in c["not_executed"][0]["reason"]
-    assert COV.review(c, {"verdict": "sound", "reasoning": ""}, False)["verdict"] == "failed"
+    assert c["executed_workflows"] == [] and c["analyzed_sectors"] == [] and c["coverage_status"] == "incomplete_execution"
+    assert c["not_executed"][0]["reason_code"] == "EXECUTION_ERROR" and "fetch failed" in c["not_executed"][0]["reason"]
+    assert COV.review(c, {"verdict": "sound", "reasoning": ""}, False)["verdict"] == "incomplete"
 
 
 def test_a_showcase_step_without_a_result_is_not_counted_even_when_it_raised_nothing():
     blocks = {"forecast": {"ok": True, "result": {}}, "governance": {"ok": True, "result": {"error": "WGI unavailable"}},
               "recovery": {"ok": False, "error": "timeout"}}
     c = COV.build("showcase on sector M", single("showcase", showcase={"sector": "M", "blocks": blocks}), False)
-    kinds = {m["workflow"]: m["kind"] for m in c["not_executed"]}
-    assert kinds == {"governance": "failed", "recovery": "failed"} and c["coverage_status"] == "partial"
+    codes = {m["workflow"]: m["reason_code"] for m in c["not_executed"]}
+    assert codes == {"governance": "MISSING_DATA", "recovery": "EXECUTION_ERROR"} and c["coverage_status"] == "incomplete_execution"
 
 
 def test_a_workflow_asked_for_by_name_but_replaced_by_another_is_declared():
     c = COV.build("Run the digital twin for sector M", single("forecast_growth"), False)
-    assert [m["workflow"] for m in c["not_executed"]] == ["digital_twin"] and c["coverage_status"] == "partial"
+    assert [m["workflow"] for m in c["not_executed"]] == ["digital_twin"] and c["coverage_status"] == "incomplete_execution"
 
 
 def test_a_reroute_is_a_declared_substitution():
@@ -99,9 +105,10 @@ def test_one_planned_workflow_that_crashes_does_not_stop_the_others(world, monke
     monkeypatch.setattr(CL, "run_capital_labour", boom)
     b = world.ask(Q4)
     c = b["coverage"]
-    assert c["executed_workflows"] == ["resilience_all"] and c["coverage_status"] == "partial"
+    assert c["executed_workflows"] == ["resilience_all"] and c["coverage_status"] == "incomplete_execution"
     failed = next(m for m in c["not_executed"] if m["workflow"] == "capital_labour")
-    assert failed["kind"] == "failed" and "hunter2" not in str(b) and "/srv/" not in str(b)
+    assert failed["reason_code"] == "EXECUTION_ERROR" and "RuntimeError" in failed["reason"] and b["router_critic"]["verdict"] == "incomplete"
+    assert b["text"].startswith(COV.OPEN_EL) and "hunter2" not in str(b) and "/srv/" not in str(b)
 
 
 # ------------------------------------------------------------------ the review
@@ -109,7 +116,7 @@ def test_a_model_can_lower_the_verdict_but_not_raise_it():
     ok = COV.build("growth in sector M", single(), False)
     assert COV.review(ok, {"verdict": "questionable", "reasoning": "wrong skill"}, False)["verdict"] == "questionable"
     bad = COV.build("growth in sectors M and J", single(), False)
-    assert COV.review(bad, {"verdict": "sound", "reasoning": "perfect"}, False)["verdict"] == "partial"
+    assert COV.review(bad, {"verdict": "sound", "reasoning": "perfect"}, False)["verdict"] == "incomplete"
     assert COV.review(ok, {"verdict": "not_evaluated", "reasoning": ""}, False)["basis"] == "deterministic_coverage"
 
 
@@ -133,14 +140,14 @@ def test_the_reference_sector_is_stated_when_the_showcase_had_to_run_on_one(worl
 
 def test_a_named_sector_replaces_the_reference_sector(world):  # noqa: F811
     b = world.ask("Εκτέλεσε όλα τα διαθέσιμα workflows για τον κλάδο F.")
-    assert ("showcase", "F") in world.ran and {s for _, s in world.ran} == {"F"} and b["coverage"]["assumed_sectors"] == []
+    assert ("showcase", "F") in world.ran and {s for _, s in world.ran if s} == {"F"} and b["coverage"]["assumed_sectors"] == []
 
 
 def test_an_excluded_reference_sector_is_not_replaced_by_another_silent_choice(world):  # noqa: F811
     b = world.ask("Εκτέλεσε όλα τα διαθέσιμα workflows για όλους τους κλάδους εκτός του M.")
-    assert "showcase" not in world.workflows() and "M" not in {s for _, s in world.ran} and len({s for _, s in world.ran}) == 18
+    assert "showcase" not in world.workflows() and "M" not in {s for _, s in world.ran} and len({s for _, s in world.ran if s}) == 18
     sh = next(m for m in b["coverage"]["not_executed"] if m["workflow"] == "showcase")
-    assert sh["kind"] == "skipped" and "δεν επιλέχθηκε άλλος" in sh["reason"]
+    assert sh["reason_code"] == "CLARIFICATION_REQUIRED" and "δεν επιλέχθηκε άλλος" in sh["reason"]
 
 
 def test_an_unsupported_code_in_a_plan_asks_and_runs_nothing(world):  # noqa: F811
@@ -160,7 +167,7 @@ def test_a_plans_resilience_results_can_be_discussed_afterwards(world):  # noqa:
     n = len(world.ran)
     b = world.ask("Do not rerun the analysis. Using only the structured results above, discuss M and F.", session=first["session"])
     assert b["skill_id"] == "resilience_discussion" and len(world.ran) == n
-    assert b["coverage"]["coverage_status"] in ("complete", "partial")
+    assert b["coverage"]["coverage_status"] in COV.FINISHED
 
 
 # ------------------------------------------------------------------ scenario
@@ -173,7 +180,7 @@ def test_no_narrative_is_requested_when_the_scenario_was_not_applied(world):  # 
 def test_an_unsupported_code_in_a_greek_question_is_answered_in_greek(world):
     b = world.ask("Σύγκρινε την ανθεκτικότητα στους κλάδους C10–C13, M και F")
     assert b["needs_clarification"] and b["text"].startswith("Δεν αντιστοιχίζεται") and "C10-C13" in b["text"].replace("–", "-")
-    assert b["coverage"]["coverage_status"] == "failed" and b["coverage"]["analyzed_sectors"] == []
+    assert b["coverage"]["coverage_status"] == "clarification_required" and b["coverage"]["analyzed_sectors"] == []
 
 
 @pytest.mark.parametrize("raw,leak", [

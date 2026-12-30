@@ -43,7 +43,8 @@ def test_masking_a_scenario_keeps_every_other_character_in_place():
 def test_the_two_questions_that_need_more_than_one_workflow_get_a_plan():
     for q in (Q1, Q1_ADAPTED):
         p = WP.make_plan(q)
-        assert p["mode"] == "all" and p["run"] == ["resilience_all", "capital_labour", "showcase"]
+        assert p["mode"] == "all" and p["run"] == ["resilience_all", "capital_labour", "showcase", "institutions", "leading_diagnostic", "rl_evaluation",
+                                                   "bootstrap_mcs", "full_recommendation"]
     p = WP.make_plan(Q4)
     assert p["mode"] == "combined" and p["run"] == ["resilience_all", "capital_labour"]
     assert WP.make_plan(Q2) is None and WP.make_plan(Q3) is None
@@ -106,7 +107,8 @@ def test_a_locked_decision_is_not_rerouted_on_a_models_opinion(no_network, monke
     monkeypatch.setattr(router, "critique_skill_choice", lambda *a, **k: {"verdict": "questionable", "reasoning": "no"})
     monkeypatch.setattr(router, "run_skill", lambda sid, sector="M", quarter="", state=None: {"sector": sector, "ran": sid})
     r = router.answer(Q2, quarter="2026Q4")
-    assert r["skill_id"] == "supply_chain_risk" and r["rerouted_from"] is None and r["router_critic"]["verdict"] == "partial"
+    assert r["skill_id"] == "supply_chain_risk" and r["rerouted_from"] is None and r["router_critic"]["verdict"] == "sound_with_disclosed_limits"
+    assert r["router_critic"]["skill_choice_review"] == {"verdict": "questionable", "reasoning": "no"}        # kept on record
 
 
 def test_business_location_advice_is_not_captured_by_the_supply_chain_rule():

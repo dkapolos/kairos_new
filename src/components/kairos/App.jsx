@@ -314,7 +314,11 @@ function Message({ m }) {
           </div>
         )}
         {review && review.verdict !== "sound" && (
-          <div className="kx-review kx-badge-warn" role="note">
+          // declared limits of an answer whose supported part finished are information, not a warning
+          <div
+            className={`kx-review${review.verdict === "sound_with_disclosed_limits" ? "" : " kx-badge-warn"}`}
+            role="note"
+          >
             <Icon d={ICONS.warning} />
             <span>{t.review}: {verdictName(review.verdict)}
               {review.reasoning ? ` — ${review.reasoning}` : ""}</span>

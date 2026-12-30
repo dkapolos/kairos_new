@@ -4,7 +4,8 @@ The LLM router picks ONE skill. That is right for one question with one purpose;
 "resilience AND capital–labour" it silently drops the rest. This module reads the requested capabilities from the
 question itself, so that
 
-  * several explicit purposes become a plan over existing, compatible workflows (``COMBINABLE``), and
+  * several explicit purposes become a plan over existing workflows, one after the other,
+  * one purpose named explicitly is routed by a rule and not by a model (router.route), and
   * whatever was asked for and did not run can be declared (core/coverage.py), whoever chose the skill.
 
 Nothing here computes a result, and nothing with side effects is ever planned: a twin synchronisation or a news
@@ -15,8 +16,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
-# existing workflows that can be run one after the other in a single answer
+# the workflows every general request starts with: two over all sectors, and the showcase on one
 COMBINABLE = ("resilience_all", "capital_labour", "showcase")
+# what the showcase does not contain, that only reads state and needs nothing from the user: a general request runs these too
+GENERAL = ("institutions", "leading_diagnostic", "rl_evaluation", "bootstrap_mcs", "full_recommendation")
 
 # showcase block -> the workflow whose own computation that block runs (router.answer()'s branches)
 SHOWCASE_BLOCKS = {
@@ -31,8 +34,14 @@ SHOWCASE_BLOCKS = {
 _AGENT_PROVIDES = {"forecast": "forecast_growth", "nowcasting": "crisis_nowcast", "supply_chain": "supply_chain_risk",
                    "npv": "valuation_npv", "competitive_rl": "competition", "transmission": "institutions"}
 
-# never part of a general "run everything": they write shared state or start a long training run
+# never part of a plan: they write shared state
 SIDE_EFFECTS = ("digital_twin", "twin_montecarlo", "news")
+# never part of a plan: hundreds of model calls, or the training of a new model
+HEAVY = ("dgp_benchmark", "dgp_novelty")
+# never part of a plan: it needs a business and its home country
+NEEDS_INPUT = ("startup_scaleup",)
+# these cover every sector by themselves; any other sector workflow analyses one sector at a time
+MULTI_SECTOR = ("resilience_all", "capital_labour")
 # not analyses a general request can mean: a discussion of earlier results, a description of sources, a user's own game
 _NOT_ANALYSES = ("resilience_discussion", "data_sources", "user_game")
 
@@ -78,7 +87,7 @@ _CAP: list[tuple[str, re.Pattern]] = [(k, re.compile(rx, re.I)) for k, rx in (
     ("twin_montecarlo", r"(?:ψηφιακ\w+\s+δίδυμ\w*|digital\s+twin)[^.;!?\n]{0,60}monte\s*carlo|monte\s*carlo[^.;!?\n]{0,40}(?:twin|δίδυμ)"),
     ("institutions", r"μετάδοσ\w*\s+(?:της\s+)?κρίσ\w*|crisis\s+transmission|institutional\s+transmission"),
     ("cross_sector", r"διάχυσ\w*\s+μεταξύ\s+κλάδων|cross[- ]sector\s+spillover\w*|spillovers?\s+(?:between|across)\s+sectors"),
-    ("cross_country", r"διάχυσ\w*\s+μεταξύ\s+(?:κλάδων\s+και\s+)?χωρών|cross[- ]country"),
+    ("cross_country", r"διάχυσ\w*\s+μεταξύ\s+(?:κλάδων\s+και\s+)?χωρών|cross[- ]country\s+(?:productivity\s+)?(?:spillover|network|link|diffusion|transmission)\w*"),
     ("convergence", r"\bσύγκλισ\w*|\bconvergence\b"),
     ("governance", r"διακυβέρνησ\w*|\bgovernance\b|\bWGI\b"),
     ("recovery", r"ταχύτητ\w*\s+(?:της\s+)?ανάκαμψ\w*|recovery\s+speed|speed\s+of\s+recovery"),
@@ -138,6 +147,49 @@ def wants_capital_labour(question: str) -> bool:
     return bool(_CAPITAL_LABOUR.search(asks(question)))
 
 
+# "what is the effect of ...": a question about the consequences of a shock, not about a workflow
+_EFFECT = re.compile(r"επίδρασ\w*|επίπτωσ\w*|επιπτώσε\w*|συνέπει\w*|τι\s+θα\s+(?:γίνει|συμβεί|πάθ\w+|άλλαζε|αλλάξει)|πώς\s+θα\s+(?:επηρε\w+|αλλάξ\w+|μεταβλ\w+)"
+                     r"|πόσο\s+θα\s+\w+|\beffects?\b|\bimpact\b|\bconsequences?\b|what\s+(?:happens|would\s+happen|if)\b|how\s+(?:much\s+)?(?:would|will)\b", re.I)
+
+
+def _runnable(question: str, workflows: list[str]) -> list[str]:
+    """Without the stress test when the question gives its own shock: that workflow has three fixed presets, and a preset
+    must not stand in for the user's numbers."""
+    from .scenario import parse
+    return [w for w in workflows if w != "stress_test"] if "stress_test" in workflows and parse(question) else list(workflows)
+
+
+def _names_variables(question: str) -> bool:
+    """Statistics on variables of the data: a code, or a variable's name next to an econometric word."""
+    q = asks(question)
+    if _VARIABLE_CODE.search(q):
+        return True
+    if not (_ECONOMETRIC.search(q) or re.search(r"\brelation\w*|σχέσ\w*", q, re.I)):
+        return False
+    try:
+        from ..data.variables import extract_variable_codes
+        return bool(extract_variable_codes(question))
+    except Exception:  # noqa: BLE001 - no workbook to look a name up in
+        return False
+
+
+def main_request_unsupported(question: str) -> list[str] | None:
+    """The unsupported items when they are ALL the question asks for (an HC3 check, the effect of a shock), else None.
+
+    High precision on purpose: any workflow named, any data variable, any capital–labour, resilience or advice
+    question is answered by its workflow, and the unsupported part is declared beside the result."""
+    from .capital_labour import is_capital_labour_request
+    from .resilience_discussion import is_discussion_request
+    from .scenario import parse
+    from .user_game import has_user_game
+    q = asks(question)
+    if (_runnable(question, requested_workflows(question)) or has_user_game(question) or is_discussion_request(question) or _ADVICE.search(q)
+            or is_capital_labour_request(question) or _names_variables(question)):
+        return None
+    names = unsupported_requests(question)
+    return names if names or (parse(question) and (_EFFECT.search(q) or named_workflows(question))) else None
+
+
 def unsupported_requests(question: str, workflows: tuple[str, ...] | list[str] = ()) -> list[str]:
     """Checks and quantities the question names that the application does not have."""
     q = asks(question)
@@ -149,8 +201,8 @@ def unsupported_requests(question: str, workflows: tuple[str, ...] | list[str] =
     return out
 
 
-def requested_workflows(question: str) -> list[str]:
-    """Workflows the question names explicitly, in registry order. High precision on purpose: an ordinary question
+def named_workflows(question: str) -> list[str]:
+    """Workflows the question names one by one, in registry order. High precision on purpose: an ordinary question
     names none, and then the chosen skill is the whole request."""
     from .router import SKILLS
     from .user_game import has_user_game
@@ -168,9 +220,16 @@ def requested_workflows(question: str) -> list[str]:
         found.add("capital_labour")
     if _SHOWCASE.search(q):
         found.add("showcase")
-    if wants_all_workflows(question):
-        found |= {s.id for s in SKILLS if s.id not in _NOT_ANALYSES}
     return [s.id for s in SKILLS if s.id in found]
+
+
+def requested_workflows(question: str) -> list[str]:
+    """The workflows named one by one and, for "run every workflow", all the others."""
+    from .router import SKILLS
+    named = named_workflows(question)
+    if named == ["user_game"] or not wants_all_workflows(question):
+        return named
+    return [s.id for s in SKILLS if s.id in named or s.id not in _NOT_ANALYSES]
 
 
 def provides(skill_id: str) -> set[str]:
@@ -189,15 +248,41 @@ def provides(skill_id: str) -> set[str]:
     return out
 
 
+def cover(workflows: list[str]) -> list[str]:
+    """The fewest of these workflows whose answers contain all of them: a valuation already contains the forecast. Two
+    exceptions run by themselves when named: MC-3, of which the showcase computes only the intervals, and the crisis
+    transmission, which the full recommendation computes but does not report."""
+    def inside(w: str, other: str) -> bool:
+        return w in provides(other) and (w, other) not in (("bootstrap_mcs", "showcase"), ("institutions", "full_recommendation"))
+    out = list(workflows)
+    for w in sorted(workflows, key=lambda x: len(provides(x))):
+        if any(inside(w, o) for o in out if o != w):
+            out.remove(w)
+    return out
+
+
+def direct_workflow(question: str) -> str | None:
+    """The one workflow that answers everything the question names, when a rule can decide it. None for no named
+    workflow, several of them, all-sector resilience (its own rules decide) or advice for a business."""
+    named = _runnable(question, named_workflows(question))
+    if not named or _ADVICE.search(asks(question)) or wants_all_workflows(question):
+        return None
+    left = cover([w for w in named if w not in (*SIDE_EFFECTS, *HEAVY, *NEEDS_INPUT)]) or named
+    return left[0] if len(left) == 1 and left[0] not in ("resilience_all", "capital_labour", "user_game", "supply_chain_risk") else None
+
+
 def make_plan(question: str) -> dict[str, Any] | None:
     """A multi-workflow plan, or None when one skill is enough:
-    {"mode": "all" | "combined", "run": [...], "requested": [...]}. Only COMBINABLE workflows are planned."""
-    if requested_workflows(question) == ["user_game"]:
+    {"mode": "all" | "combined", "run": [...], "requested": [...], "named": [...]}. Workflows that write shared state,
+    need hundreds of model calls or need a business are never planned; the coverage contract names them."""
+    named = named_workflows(question)
+    if named == ["user_game"]:
         return None
-    requested = requested_workflows(question)
+    plan = {"requested": requested_workflows(question), "named": named}
     if wants_all_workflows(question):
-        return {"mode": "all", "run": list(COMBINABLE), "requested": requested}
-    run = [w for w in COMBINABLE if w in requested]
-    if len(run) >= 2:
-        return {"mode": "combined", "run": run, "requested": requested}
-    return None
+        return {"mode": "all", "run": [*COMBINABLE, *GENERAL, *_runnable(question, ["stress_test"])], **plan}
+    # in advice for a business a named figure is an input of the answer, not a second question
+    allowed = [w for w in named if w in COMBINABLE] if _ADVICE.search(asks(question)) else named
+    run = cover([w for w in _runnable(question, allowed) if w not in (*SIDE_EFFECTS, *HEAVY, *NEEDS_INPUT)])
+    order = [*COMBINABLE, *run]
+    return {"mode": "combined", "run": sorted(run, key=order.index), **plan} if len(run) >= 2 else None

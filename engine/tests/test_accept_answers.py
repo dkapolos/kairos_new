@@ -9,6 +9,7 @@ from test_live_question_regressions import AUTH, world  # noqa: F401  (fixture)
 
 
 _ANSWERS: dict = {}
+GREECE = "every workflow that has figures by country gives them for Greece"
 
 
 @pytest.fixture
@@ -26,7 +27,7 @@ def failed(name, body, **kw):
 def test_the_answers_of_this_version_pass(answers):
     # the stubbed workbook is not the licensed one and the stubbed showcase is empty, so the checks on their values are exempt here
     data = {"4_four_sectors": {"mean drawdown and R² equal the validated values", "621 of 621 observed rows in each sector"},
-            "1_general": {"every workflow that ran gives figures for Greece"}, "1_general_adapted": {"every workflow that ran gives figures for Greece"}}
+            "1_general": {GREECE}, "1_general_adapted": {GREECE}}
     for n, b in answers.items():
         assert set(failed(n, b)) <= data.get(n, set()), (n, failed(n, b))
 
@@ -34,11 +35,19 @@ def test_the_answers_of_this_version_pass(answers):
 @pytest.mark.parametrize("name,edit,expect", [
     ("1_general", lambda b: b["coverage"].update(analyzed_sectors=["M"]), "not a silent analysis of M alone"),
     ("1_general", lambda b: b["coverage"].update(unapplied_scenario_inputs=[]), "+20% and +10% are declared as not applied"),
-    ("1_general", lambda b: b["router_critic"].update(verdict="sound"), "coverage is partial and the review is not 'sound'"),
+    ("1_general", lambda b: b["router_critic"].update(verdict="sound"), "the review follows from the status"),
+    ("1_general", lambda b: b["coverage"].update(coverage_status="complete"), "the status follows from the unmet items"),
+    ("1_general", lambda b: b["coverage"]["executed_workflows"].remove("resilience_all"), "showcase, resilience_all and capital_labour ran"),
+    ("1_general", lambda b: b["coverage"]["executed_workflows"].remove("rl_evaluation"), "the other read-only workflows ran too"),
+    ("1_general", lambda b: b["coverage"]["unmet_requests"][0].update(reason_code="OTHER"), "every unmet item has one reason code and a reason"),
+    ("1_general", lambda b: b.update(text="Πλήρης κάλυψη. " + b["text"]), "the text opens with its status"),
+    ("1_general_adapted", lambda b: b["coverage"].update(coverage_status="complete_with_disclosed_limitations"), "the status is incomplete_execution"),
+    ("2_supply_chain", lambda b: b["coverage"].update(data_limitations=[]), "the simulated supplier shares are declared"),
+    ("3_custom_game", lambda b: b["coverage"].update(executed_workflows=["competition"]), "only the user's game ran"),
     ("2_supply_chain", lambda b: b.update(skill_id="variable_analysis"), "supply_chain_risk ran and nothing replaced it"),
     ("2_supply_chain", lambda b: b["coverage"].update(countries=[]), "the country of the question is Greece and every workflow is accounted for"),
     ("2_supply_chain", lambda b: b["coverage"]["countries"][0].update(with_result=[], without_result=["supply_chain_risk"]),
-     "every workflow that ran gives figures for Greece"),
+     GREECE),
     ("2_supply_chain", lambda b: b.update(routed_to="Explicit supply-chain question"), "the routing line is in the language of the answer"),
     ("4_four_sectors", lambda b: b["capital_labour"]["comparison"]["correlation"].update(reported_in_text=True), "no rank correlation is stated for four sectors"),
     ("3_custom_game", lambda b: b["coverage"].update(analyzed_sectors=["N"]), "no analysis of sector N or any other"),
@@ -73,6 +82,8 @@ def test_a_run_writes_evidence_once_and_never_the_key(world, monkeypatch, tmp_pa
     m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     run = m["runs"][0]
     assert m["all_passed"] and run["job_id"] and run["sha256"]["3_custom_game_answer.json"]
+    table = (out / "coverage.md").read_text(encoding="utf-8")
+    assert "| 3_custom_game | user_game | user_game | complete | sound |" in table
     assert "test-key-never-stored" not in "".join(p.read_text(encoding="utf-8") for p in out.iterdir()) + capsys.readouterr().out
     with pytest.raises(SystemExit):
         ACC.main(args)                          # the folder is not empty: evidence is never overwritten
