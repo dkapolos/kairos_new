@@ -243,7 +243,8 @@
     "meaning": "Η κάλυψη δείχνει τι εκτελέστηκε, όχι αν ένα αποτέλεσμα είναι επιστημονικά επικυρωμένο.",
     "outputs": {
       "requested": [
-        "pure_nash_equilibria"
+        "pure_nash_equilibria",
+        "mixed_nash_equilibria"
       ],
       "delivered": [
         "payoff_matrix",
@@ -258,10 +259,10 @@
       ],
       "labels": {
         "pure_nash_equilibria": "ισορροπίες Nash σε καθαρές στρατηγικές",
+        "mixed_nash_equilibria": "ισορροπία Nash σε μικτές στρατηγικές",
         "payoff_matrix": "πίνακας αποδοχών",
         "best_responses": "βέλτιστες αποκρίσεις",
         "dominant_strategies": "κυρίαρχες στρατηγικές",
-        "mixed_nash_equilibria": "ισορροπία Nash σε μικτές στρατηγικές",
         "mixed_expected_payoffs": "αναμενόμενες αποδοχές της μικτής ισορροπίας",
         "pareto_efficient": "αποτελέσματα Pareto-efficient",
         "max_joint_payoff": "μέγιστο άθροισμα αποδοχών",

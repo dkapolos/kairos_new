@@ -423,6 +423,15 @@ def test_17_a_method_the_solver_does_not_have_is_never_complete(world, ask, item
     assert c["unmet_requests"][0]["label"] in b["text"]
 
 
+@pytest.mark.parametrize("ask,want", [
+    ("Give all Nash equilibria.", ["pure_nash_equilibria", "mixed_nash_equilibria"]), ("Βρες τις ισορροπίες Nash.", ["pure_nash_equilibria", "mixed_nash_equilibria"]),
+    ("Give the pure-strategy Nash equilibria.", ["pure_nash_equilibria"]), ("Δώσε μόνο τις ισορροπίες Nash σε καθαρές στρατηγικές.", ["pure_nash_equilibria"]),
+    ("Give the Nash equilibria, not the mixed ones.", ["pure_nash_equilibria"]),
+])
+def test_23_all_equilibria_means_the_mixed_ones_too(ask, want):
+    assert G.CTX.requested(f"{table()} {ask}")[0] == want
+
+
 def test_a_prohibition_or_a_strategys_own_words_ask_for_nothing(world):  # noqa: F811
     for extra in ("Do not give the maximin strategies.", "\nA = bootstrap the firm\nB = iterated elimination of rivals\n"):
         b = world.ask(f"Solve this game. {extra} Payoffs: {table()}")

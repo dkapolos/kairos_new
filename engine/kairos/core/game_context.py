@@ -194,6 +194,7 @@ _ASKS = {k: re.compile(rx, re.I) for k, rx in {
     "max_joint_payoff": r"(?:joint|combined|sum\s+of)[^.\n]{0,30}pay|maximi[sz]\w+[^.\n]{0,40}(?:sum|joint|total)|άθροισμ\w*[^.\n]{0,30}(?:αποδοχ|κερδ)|(?:κοινό|μέγιστο)\s+(?:\w+\s+)?άθροισμ",
     "interpretation": r"interpret|explain|\blimits?\b|limitation|ερμην|εξήγησ|\bόρια\b|περιορισμ",
 }.items()}
+_ONLY_SOME = re.compile(r"\bpure\b|καθαρ\w+|mixed|μικτ", re.I)      # the question itself says which kind it wants
 _STATIC = ("λύνονται μόνο στατικά παίγνια 2×2 με τις αποδοχές της ερώτησης· η μέθοδος δεν έχει υλοποιηθεί",
            "only static 2x2 games with the payoffs of the question are solved; this method is not implemented")
 UNSUPPORTED: dict[str, tuple[re.Pattern, tuple[str, str], tuple[str, str]]] = {k: (re.compile(rx, re.I), names, why) for k, (rx, names, why) in {
@@ -238,4 +239,6 @@ def requested(question: str, labels: dict[str, str] | None = None) -> tuple[list
     from .workflow_plan import asks
     text = asks(without_labels(question, labels or {}))
     named = [k for k, rx in _ASKS.items() if _stated(rx, text)]
+    if "pure_nash_equilibria" in named and not _ONLY_SOME.search(text):       # "all Nash equilibria": the mixed ones too
+        named = [k for k in _ASKS if k in named or k == "mixed_nash_equilibria"]
     return named or list(OUTPUTS), [k for k, (rx, _, _) in UNSUPPORTED.items() if _stated(rx, text)]

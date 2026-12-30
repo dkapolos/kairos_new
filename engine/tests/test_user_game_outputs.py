@@ -274,7 +274,7 @@ def test_an_unsupported_method_does_not_excuse_a_missing_supported_output():
 
 
 def test_a_method_the_question_rules_out_is_not_a_request():
-    assert CTX.requested("Find the Nash equilibrium. Do not compute consumer surplus. Μην υπολογίσεις correlated equilibrium.") == (["pure_nash_equilibria"], [])
+    assert CTX.requested("Find the Nash equilibrium. Do not compute consumer surplus. Μην υπολογίσεις correlated equilibrium.") == (["pure_nash_equilibria", "mixed_nash_equilibria"], [])
     assert CTX.requested("Solve it.") == (list(CTX.OUTPUTS), []), "a question that names no output asks for all of them"
 
 

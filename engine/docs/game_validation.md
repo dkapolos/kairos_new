@@ -1,8 +1,8 @@
 # Game workflows: inventory, defects and validation
 
 What the application offers a user as game theory, what each part computes, and the defects that a systematic check of
-`main` at `bf67ce2` found. Defects 1–20 were recorded with their inputs before any code was changed; 21 and 22 came up while
-the coverage of the fixes was being checked, and were recorded before their own fix.
+`main` at `bf67ce2` found. Defects 1–20 were recorded with their inputs before any code was changed; 21–23 came up while the
+fixes were being checked, and were recorded before their own fix.
 
 ## Inventory
 
@@ -52,6 +52,7 @@ In the table, `T(x)` is the prisoner's dilemma `(A,B) = (0,5), (B,A) = (5,0), (B
 | 20 | Any solved game with a mixed equilibrium | The panel shows it | The panel shows only pure equilibria; for matching pennies it reads "none" | interface | The panel had no row for mixed equilibria, continua or dominance |
 | 21 | A strategy described as "bootstrap the firm" | Nothing is requested by a description | "bootstrap checks of the institutional model" listed as an unmet request | coverage | The search for unsupported requests read the definitions of the strategies |
 | 22 | An English question with strategies α and β | An answer in English | An answer in Greek | narrative | One Greek letter made a question Greek |
+| 23 | "Give all Nash equilibria" of a game with a mixed one | Pure and mixed equilibria listed as requested | Only `pure_nash_equilibria`, so a missing mixed result would leave coverage `complete` | coverage | "Nash" was read as "pure Nash" |
 
 ## Fixes
 
@@ -67,7 +68,7 @@ Every fix is at the cause, and no result is special-cased.
 - **Equilibria (12–14).** The end points of a continuum carry their expected payoffs. `equilibrium_summary` has the kind
   (`unique`, `multiple`, `continuum`, `every_profile`), the count, whether a completely mixed equilibrium exists, and the
   sentences that both the answer and the interface print.
-- **Coverage (16–18, 21).** An unread table is `clarification_required`; a larger game is `unsupported_request`. Five more
+- **Coverage (16–18, 21, 23).** An unread table is `clarification_required`; a larger game is `unsupported_request`. Five more
   kinds of method are recognised as unsupported. Results asked of the fixed game that it does not compute are listed.
 - **Words (15, 19, 22)** and **interface (20)** follow from the record.
 
