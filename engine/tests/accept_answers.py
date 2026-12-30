@@ -137,7 +137,15 @@ def _custom_game(body: dict[str, Any], add: Callable[..., None]) -> None:
     add("no dominant strategy", [d["strategy"] for d in (g.get("dominant_strategies") or {}).values()] == [None, None], g.get("dominant_strategies"))
     mixed = [(m["p_row_first"], m["q_column_first"], *m["expected_payoffs"]) for m in g.get("mixed_nash_equilibria") or []]
     add("mixed equilibrium p(I)=3/8 with payoff 17/4", mixed == [("3/8", "3/8", "17/4", "17/4")], mixed)
-    add("largest joint payoff 16 at (I,I)", g.get("social_optimum") == {"profiles": ["(I,I)"], "joint_payoff": "16"}, g.get("social_optimum"))
+    top = g.get("max_joint_payoff") or {}
+    add("largest joint payoff 16 at (I,I)", (top.get("profiles"), top.get("joint_payoff")) == (["(I,I)"], "16"), top)
+    add("only (I,I) is Pareto-efficient", g.get("pareto_efficient") == ["(I,I)"], g.get("pareto_efficient"))
+    origin = g.get("payoff_provenance") or {}
+    add("the payoffs are declared hypothetical", (origin.get("type"), origin.get("declared")) == ("hypothetical", True)
+        and "υποθετικές μονάδες της ερώτησης" in body["text"], origin.get("type"))
+    add("the sum of payoffs is not called a social optimum", not re.search(r"κοινωνικ\w+\s+βέλτιστ|social\s+optim", body["text"], re.I), "text")
+    outputs = c.get("outputs") or {}
+    add("every requested output of the game was delivered", bool(outputs) and set(outputs["requested"]) <= set(outputs["delivered"]), outputs.get("requested"))
     add("no analysis of sector N or any other", c["analyzed_sectors"] == [] and c["requested_sectors"] == [] and body["sector"] is None, c["analyzed_sectors"])
     add("the fixed game and its policy do not appear", not re.search(r"EXPAND|HOLD|EXIT", body["text"]), "text")
 

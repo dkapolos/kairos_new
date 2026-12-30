@@ -1,0 +1,279 @@
+{
+  "skill_id": "user_game",
+  "text": "Το παίγνιο που έδωσες επιλύθηκε με ντετερμινιστικό υπολογισμό και ακριβή αριθμητική.\nΟι αποδοχές είναι εκτιμήσεις οικονομετρικού υποδείγματος, όχι απευθείας παρατηρημένα κέρδη. Πηγές που αναφέρει η ερώτηση: Perloff (2006), Brander και Zhang (1990), doi 10.2202/1935-5041.1005. Το KAIROS δεν τις έλεγξε.\n\nΠαίκτες: American Airlines (γραμμή) και United Airlines (στήλη).\nΔιαδρομή: Σικάγο–Λος Άντζελες. Περίοδος: Q3 1985 (τρίτο τρίμηνο 1985).\nΣτρατηγικές: Μεγάλη = 64 χιλιάδες επιβάτες ανά τρίμηνο· Μικρή = 48 χιλιάδες επιβάτες ανά τρίμηνο.\n\nΠίνακας αποδοχών, σε εκατομμύρια δολάρια ΗΠΑ ανά τρίμηνο (πρώτα American Airlines, μετά United Airlines):\n• Μεγάλη απέναντι σε Μεγάλη: (4,1; 4,1)\n• Μεγάλη απέναντι σε Μικρή: (5,1; 3,8)\n• Μικρή απέναντι σε Μεγάλη: (3,8; 5,1)\n• Μικρή απέναντι σε Μικρή: (4,6; 4,6)\n\nΒέλτιστες αποκρίσεις:\n• American Airlines, απέναντι σε Μεγάλη: Μεγάλη.\n• American Airlines, απέναντι σε Μικρή: Μεγάλη.\n• United Airlines, απέναντι σε Μεγάλη: Μεγάλη.\n• United Airlines, απέναντι σε Μικρή: Μεγάλη.\n\nΚυρίαρχες στρατηγικές: American Airlines: Μεγάλη (αυστηρά κυρίαρχη)· United Airlines: Μεγάλη (αυστηρά κυρίαρχη).\n\nΙσορροπίες Nash σε καθαρές στρατηγικές: (Μεγάλη,Μεγάλη).\nΔεν υπάρχει ισορροπία σε γνήσια μικτές στρατηγικές.\n\nΑποτελέσματα Pareto-efficient: (Μεγάλη,Μικρή), (Μικρή,Μεγάλη), (Μικρή,Μικρή).\nPareto-dominated: το (Μεγάλη,Μεγάλη) από το (Μικρή,Μικρή).\n\nΑποτέλεσμα μέγιστου αθροίσματος αποδοχών των δύο παικτών: (Μικρή,Μικρή), με άθροισμα 9,2 εκατομμύρια δολάρια ΗΠΑ ανά τρίμηνο. Όλα τα αθροίσματα: (Μεγάλη,Μεγάλη) → 8,2· (Μεγάλη,Μικρή) → 8,9· (Μικρή,Μεγάλη) → 8,9· (Μικρή,Μικρή) → 9,2.\nΚανένα αποτέλεσμα μέγιστου αθροίσματος δεν είναι ισορροπία σε καθαρές στρατηγικές.\nΤο άθροισμα περιλαμβάνει μόνο τα κέρδη των δύο εταιρειών. Δεν περιλαμβάνει πλεόνασμα καταναλωτών, ευημερία των επιβατών, εξωτερικές επιπτώσεις ή τη γενική κοινωνική ευημερία.\n\nΕρμηνεία:\n• Η μοναδική ισορροπία Nash σε καθαρές στρατηγικές είναι το (Μεγάλη,Μεγάλη) (American Airlines 4,1, United Airlines 4,1): κανένας παίκτης δεν κερδίζει περισσότερο αν αλλάξει μόνος του επιλογή.\n• Το (Μεγάλη,Μεγάλη) είναι Pareto-dominated από το (Μικρή,Μικρή) (American Airlines 4,6, United Airlines 4,6).\n• Το (Μικρή,Μικρή) δεν είναι ισορροπία: τουλάχιστον ένας παίκτης κερδίζει περισσότερο αν αλλάξει μόνος του επιλογή. Το παίγνιο δεν περιέχει μηχανισμό συνεργασίας που να το εξασφαλίζει.\n• Pareto-efficient, μεταξύ των τεσσάρων συνδυασμών του πίνακα: (Μεγάλη,Μικρή), (Μικρή,Μεγάλη) και (Μικρή,Μικρή).\n• Μια ισορροπία Nash δεν είναι απαραίτητα Pareto-efficient.\n• Όρια: στατικό παίγνιο μίας περιόδου, με πλήρη πληροφόρηση και μόνο τις αποδοχές της ερώτησης. Δεν προβλέπει τι έκαναν ή θα κάνουν οι παίκτες και δεν δείχνει αιτιακή σχέση.\n\nΤο σταθερό παίγνιο ανταγωνισμού του KAIROS και η εκπαιδευμένη πολιτική του δεν χρησιμοποιήθηκαν εδώ.",
+  "table": {
+    "columns": [
+      "American Airlines / United Airlines",
+      "Μεγάλη",
+      "Μικρή"
+    ],
+    "rows": [
+      [
+        "Μεγάλη",
+        "(4,1; 4,1)",
+        "(5,1; 3,8)"
+      ],
+      [
+        "Μικρή",
+        "(3,8; 5,1)",
+        "(4,6; 4,6)"
+      ]
+    ]
+  },
+  "table_units": {
+    "American Airlines / United Airlines": "εκατομμύρια δολάρια ΗΠΑ ανά τρίμηνο"
+  },
+  "coverage": {
+    "countries": [],
+    "requested_workflows": [
+      "user_game"
+    ],
+    "executed_workflows": [
+      "user_game"
+    ],
+    "also_covered": [],
+    "components": [
+      {
+        "workflow": "user_game",
+        "label": "το δικό σου παίγνιο 2×2",
+        "sectors": [],
+        "status": "completed"
+      }
+    ],
+    "not_executed": [],
+    "requested_sectors": [],
+    "analyzed_sectors": [],
+    "excluded_sectors": [],
+    "missing_sectors": [],
+    "added_sectors": [],
+    "assumed_sectors": [],
+    "unsupported_sectors": [],
+    "forbidden_only_sector": null,
+    "sector_issues": [],
+    "all_sectors": false,
+    "sector_scope": "unspecified",
+    "scenario_inputs": [],
+    "applied_scenario_inputs": [],
+    "unapplied_scenario_inputs": [],
+    "substitutions": [],
+    "data_limitations": [],
+    "awaiting_clarification": false,
+    "refused": false,
+    "language": "el",
+    "meaning": "Η κάλυψη δείχνει τι εκτελέστηκε, όχι αν ένα αποτέλεσμα είναι επιστημονικά επικυρωμένο.",
+    "outputs": {
+      "requested": [
+        "pure_nash_equilibria",
+        "dominant_strategies",
+        "mixed_nash_equilibria",
+        "mixed_expected_payoffs",
+        "pareto_efficient",
+        "max_joint_payoff",
+        "interpretation"
+      ],
+      "delivered": [
+        "payoff_matrix",
+        "best_responses",
+        "pure_nash_equilibria",
+        "dominant_strategies",
+        "mixed_nash_equilibria",
+        "mixed_expected_payoffs",
+        "pareto_efficient",
+        "max_joint_payoff",
+        "interpretation"
+      ],
+      "labels": {
+        "pure_nash_equilibria": "ισορροπίες Nash σε καθαρές στρατηγικές",
+        "dominant_strategies": "κυρίαρχες στρατηγικές",
+        "mixed_nash_equilibria": "ισορροπία Nash σε μικτές στρατηγικές",
+        "mixed_expected_payoffs": "αναμενόμενες αποδοχές της μικτής ισορροπίας",
+        "pareto_efficient": "αποτελέσματα Pareto-efficient",
+        "max_joint_payoff": "μέγιστο άθροισμα αποδοχών",
+        "interpretation": "ερμηνεία και όρια",
+        "payoff_matrix": "πίνακας αποδοχών",
+        "best_responses": "βέλτιστες αποκρίσεις"
+      }
+    },
+    "unmet_requests": [],
+    "coverage_status": "complete",
+    "suggested_question": null
+  },
+  "router_critic": {
+    "basis": "deterministic_coverage",
+    "coverage_status": "complete",
+    "skill_choice_review": {
+      "verdict": "not_evaluated",
+      "reasoning": "rule: payoff table present"
+    },
+    "verdict": "sound",
+    "reasoning": "Οι ζητούμενες ροές εκτελέστηκαν και οι κλάδοι συμφωνούν. Αφορά την κάλυψη, όχι επιστημονική επικύρωση."
+  },
+  "user_game": {
+    "provenance": "deterministic_user_game_solver",
+    "status": "solved",
+    "payoff_provenance": {
+      "type": "model_based_estimated",
+      "declared": true,
+      "sources": [
+        "Perloff (2006)",
+        "Brander και Zhang (1990)",
+        "doi 10.2202/1935-5041.1005"
+      ],
+      "verified_by_kairos": false,
+      "econometric": true,
+      "statement": {
+        "el": "Οι αποδοχές είναι εκτιμήσεις οικονομετρικού υποδείγματος, όχι απευθείας παρατηρημένα κέρδη.",
+        "en": "Model-based estimated payoffs, not directly observed profits."
+      }
+    },
+    "players": {
+      "row": "American Airlines",
+      "column": "United Airlines"
+    },
+    "route": "Σικάγο–Λος Άντζελες",
+    "period": {
+      "quarter": "Q3 1985",
+      "as_written": "τρίτο τρίμηνο 1985"
+    },
+    "payoff_unit": "εκατομμύρια δολάρια ΗΠΑ ανά τρίμηνο",
+    "row_strategies": [
+      "Μεγάλη",
+      "Μικρή"
+    ],
+    "column_strategies": [
+      "Μεγάλη",
+      "Μικρή"
+    ],
+    "labels": {
+      "Μεγάλη": "64 χιλιάδες επιβάτες ανά τρίμηνο",
+      "Μικρή": "48 χιλιάδες επιβάτες ανά τρίμηνο"
+    },
+    "number_format": "decimal",
+    "payoff_matrix": {
+      "(Μεγάλη,Μεγάλη)": [
+        "4.1",
+        "4.1"
+      ],
+      "(Μεγάλη,Μικρή)": [
+        "5.1",
+        "3.8"
+      ],
+      "(Μικρή,Μεγάλη)": [
+        "3.8",
+        "5.1"
+      ],
+      "(Μικρή,Μικρή)": [
+        "4.6",
+        "4.6"
+      ]
+    },
+    "payoffs_as_written": {
+      "(Μεγάλη,Μεγάλη)": [
+        "4.1",
+        "4.1"
+      ],
+      "(Μεγάλη,Μικρή)": [
+        "5.1",
+        "3.8"
+      ],
+      "(Μικρή,Μεγάλη)": [
+        "3.8",
+        "5.1"
+      ],
+      "(Μικρή,Μικρή)": [
+        "4.6",
+        "4.6"
+      ]
+    },
+    "symmetric_game": true,
+    "best_responses": {
+      "row": {
+        "Μεγάλη": [
+          "Μεγάλη"
+        ],
+        "Μικρή": [
+          "Μεγάλη"
+        ]
+      },
+      "column": {
+        "Μεγάλη": [
+          "Μεγάλη"
+        ],
+        "Μικρή": [
+          "Μεγάλη"
+        ]
+      }
+    },
+    "dominant_strategies": {
+      "row": {
+        "strategy": "Μεγάλη",
+        "kind": "strict"
+      },
+      "column": {
+        "strategy": "Μεγάλη",
+        "kind": "strict"
+      }
+    },
+    "pure_nash_equilibria": [
+      [
+        "Μεγάλη",
+        "Μεγάλη"
+      ]
+    ],
+    "mixed_nash_equilibria": [],
+    "equilibrium_continua": [],
+    "degenerate": false,
+    "every_profile_is_an_equilibrium": false,
+    "pareto_efficient": [
+      "(Μεγάλη,Μικρή)",
+      "(Μικρή,Μεγάλη)",
+      "(Μικρή,Μικρή)"
+    ],
+    "pareto_dominated": {
+      "(Μεγάλη,Μεγάλη)": [
+        "(Μικρή,Μικρή)"
+      ]
+    },
+    "joint_payoffs": {
+      "(Μεγάλη,Μεγάλη)": "8.2",
+      "(Μεγάλη,Μικρή)": "8.9",
+      "(Μικρή,Μεγάλη)": "8.9",
+      "(Μικρή,Μικρή)": "9.2"
+    },
+    "max_joint_payoff": {
+      "profiles": [
+        "(Μικρή,Μικρή)"
+      ],
+      "joint_payoff": "9.2",
+      "includes": "profits_of_the_two_firms",
+      "excludes": [
+        "consumer_surplus",
+        "passenger_welfare",
+        "external_effects",
+        "general_social_welfare"
+      ],
+      "scope": {
+        "el": "Το άθροισμα περιλαμβάνει μόνο τα κέρδη των δύο εταιρειών. Δεν περιλαμβάνει πλεόνασμα καταναλωτών, ευημερία των επιβατών, εξωτερικές επιπτώσεις ή τη γενική κοινωνική ευημερία.",
+        "en": "The sum includes only the profits of the two firms. It does not include consumer surplus, passenger welfare, external effects or general social welfare."
+      }
+    },
+    "interpretation": {
+      "el": [
+        "Η μοναδική ισορροπία Nash σε καθαρές στρατηγικές είναι το (Μεγάλη,Μεγάλη) (American Airlines 4,1, United Airlines 4,1): κανένας παίκτης δεν κερδίζει περισσότερο αν αλλάξει μόνος του επιλογή.",
+        "Το (Μεγάλη,Μεγάλη) είναι Pareto-dominated από το (Μικρή,Μικρή) (American Airlines 4,6, United Airlines 4,6).",
+        "Το (Μικρή,Μικρή) δεν είναι ισορροπία: τουλάχιστον ένας παίκτης κερδίζει περισσότερο αν αλλάξει μόνος του επιλογή. Το παίγνιο δεν περιέχει μηχανισμό συνεργασίας που να το εξασφαλίζει.",
+        "Pareto-efficient, μεταξύ των τεσσάρων συνδυασμών του πίνακα: (Μεγάλη,Μικρή), (Μικρή,Μεγάλη) και (Μικρή,Μικρή).",
+        "Μια ισορροπία Nash δεν είναι απαραίτητα Pareto-efficient.",
+        "Όρια: στατικό παίγνιο μίας περιόδου, με πλήρη πληροφόρηση και μόνο τις αποδοχές της ερώτησης. Δεν προβλέπει τι έκαναν ή θα κάνουν οι παίκτες και δεν δείχνει αιτιακή σχέση."
+      ],
+      "en": [
+        "The only Nash equilibrium in pure strategies is (Μεγάλη,Μεγάλη) (American Airlines 4.1, United Airlines 4.1): no player gains by changing its own choice alone.",
+        "(Μεγάλη,Μεγάλη) is Pareto-dominated by (Μικρή,Μικρή) (American Airlines 4.6, United Airlines 4.6).",
+        "(Μικρή,Μικρή) is not an equilibrium: at least one player gains by changing its own choice alone. The game contains no cooperation mechanism that would secure it.",
+        "Pareto-efficient, among the four outcomes of the table: (Μεγάλη,Μικρή), (Μικρή,Μεγάλη) and (Μικρή,Μικρή).",
+        "A Nash equilibrium is not necessarily a Pareto-efficient outcome.",
+        "Limits: a static one-shot game with complete information and only the payoffs of the question. It does not predict what the players did or will do, and it shows no causal effect."
+      ]
+    }
+  }
+}

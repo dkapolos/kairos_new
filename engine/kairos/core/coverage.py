@@ -23,6 +23,9 @@ Reason codes (``CODES``) say why ONE item was not met; no code stands for severa
     CLARIFICATION_REQUIRED   it needs something the question does not say
     WORKFLOW_LIMIT           a workflow that exists but cannot do this inside this request
 
+Inside a user's own 2x2 game the same codes hold for its single outputs (``outputs``): one that is supported, was asked for
+and is not in the structured solution is an EXECUTION_ERROR; a method the solver does not have is an UNSUPPORTED_METHOD.
+
 Status: "incomplete_execution" when something the application supports was asked for and did not run or failed;
 "complete_with_disclosed_limitations" when everything supported ran and only unsupported items, or the declared limits of a
 general "run every workflow", are left; "complete" when nothing is left. A workflow the user names one by one is never a
@@ -245,6 +248,7 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     covered: set[str] = set()
     analyzed: list[str] = []
     components: list[dict[str, Any]] = []
+    outputs: dict[str, Any] | None = None
 
     def miss(workflow: str, reason: str | None = None, code: str | None = None, explicit: bool | None = None, **extra: Any) -> None:
         if workflow not in [m["workflow"] for m in missing]:
@@ -262,6 +266,8 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
             continue
         executed.append(sid)
         analyzed += [s for s in secs if s not in analyzed]
+        if sid == "user_game":
+            outputs = _game_outputs(question, part["user_game"], el, miss)
         if sid == "showcase":
             blocks = (part.get("showcase") or {}).get("blocks") or {}
             for name, wf in WP.SHOWCASE_BLOCKS.items():
@@ -350,10 +356,29 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
         "meaning": ("Η κάλυψη δείχνει τι εκτελέστηκε, όχι αν ένα αποτέλεσμα είναι επιστημονικά επικυρωμένο." if el
                     else "Coverage shows what ran, not whether a result is scientifically validated."),
     }
+    if outputs is not None:                       # additive: only for a user's own game
+        c["outputs"] = outputs
     c["unmet_requests"] = _unmet(c)
     c["coverage_status"] = status_of(c)
     c["suggested_question"] = suggestion(c, el)
     return c
+
+
+def _game_outputs(question: str, solution: dict[str, Any], el: bool, miss: Any) -> dict[str, Any]:
+    """What the question asks of its game against what the structured solution contains. Nothing is taken from the text."""
+    from . import game_context as CTX
+    from . import user_game as UG
+    i = 0 if el else 1
+    want, foreign = CTX.requested(question, solution.get("labels"))
+    have = UG.delivered(solution)
+    for k in want:
+        if k not in have:
+            miss(k, "ζητήθηκε και υποστηρίζεται, αλλά λείπει από το αποτέλεσμα" if el else "it was asked for and is supported, but the result does not contain it",
+                 "EXECUTION_ERROR", True, label=CTX.OUTPUTS[k][i], supported=True, type="output")
+    for k in foreign:
+        _, names, why = CTX.UNSUPPORTED[k]
+        miss(k, why[i], "UNSUPPORTED_METHOD", True, label=names[i])
+    return {"requested": want, "delivered": have, "labels": {k: CTX.OUTPUTS[k][i] for k in dict.fromkeys([*want, *have])}}
 
 
 UNSUPPORTED = "unsupported_request"                          # the skill_id of an answer that ran nothing, on purpose
@@ -437,7 +462,7 @@ def _blocks(item: dict[str, Any]) -> bool:
 def _unmet(c: dict[str, Any]) -> list[dict[str, Any]]:
     """One list of everything that was not met, each item with its own code. The status is a function of this list."""
     el = c["language"] == "el"
-    rows = [{"type": "workflow" if m["supported"] else "method", "item": m["workflow"], **{k: m[k] for k in ("label", "reason_code", "reason", "supported", "explicit")}}
+    rows = [{"type": m.get("type") or ("workflow" if m["supported"] else "method"), "item": m["workflow"], **{k: m[k] for k in ("label", "reason_code", "reason", "supported", "explicit")}}
             for m in c["not_executed"]]
     rows += [{"type": "scenario_input", "item": i["parameter"], "label": i["label"], "reason_code": i["reason_code"], "reason": i["reason"],
               "supported": False, "explicit": True} for i in c["unapplied_scenario_inputs"]]
@@ -459,6 +484,24 @@ def status_of(c: dict[str, Any]) -> str:
     if not c["executed_workflows"] or any(_blocks(r) for r in unmet):
         return "incomplete_execution"
     return "complete_with_disclosed_limitations" if unmet else "complete"
+
+
+def violations(c: dict[str, Any], verdict: str | None) -> list[str]:
+    """Rules no record may break, whoever wrote it: "complete" lists nothing unmet, the status is the one its items give, and
+    the review never says more than the status. An empty list for every contract that build() and review() make."""
+    out, status, unmet = [], c["coverage_status"], c.get("unmet_requests") or []
+    if status == "complete" and unmet:
+        out.append("complete, with unmet requests")
+    if status in FINISHED and status != status_of(c):
+        out.append(f"{status}, but the items give {status_of(c)}")
+    if verdict == "sound" and status != "complete":
+        out.append(f"sound, for {status}")
+    if verdict == "sound_with_disclosed_limits" and status != "complete_with_disclosed_limitations":
+        out.append(f"sound_with_disclosed_limits, for {status}")
+    o = c.get("outputs")
+    if o and set(o["requested"]) - set(o["delivered"]) - {r["item"] for r in unmet}:
+        out.append("a requested output is neither delivered nor listed as unmet")
+    return out
 
 
 # ------------------------------------------------------------------ one question the application can answer in full
@@ -607,7 +650,9 @@ def opening(c: dict[str, Any], el: bool) -> str:
     if limits:
         L.append(f"Ένα γενικό αίτημα δεν περιλαμβάνει: {join(limits)}. Οι λόγοι βρίσκονται στο τέλος." if el
                  else f"A general request does not include: {join(limits)}. The reasons are at the end.")
-    if c["executed_workflows"]:
+    if c["executed_workflows"] == ["user_game"]:      # no sector to name
+        L.append(f"{'Εκτελέστηκε' if el else 'Ran'}: {label('user_game', el)}.")
+    elif c["executed_workflows"]:
         ran = ", ".join(label(w, el) for w in c["executed_workflows"])
         one = len(c["executed_workflows"]) == 1
         L.append(f"{'Εκτελέστηκε' if one else 'Εκτελέστηκαν'}: {ran}. {'Αναλύθηκε' if len(c['analyzed_sectors']) == 1 else 'Αναλύθηκαν'}: {_sector_phrase(c, el)}." if el

@@ -821,6 +821,14 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
         body["router_critic"] = {**(body["router_critic"] or {}), "verdict": "questionable", "reasoning":
                                  "Το κείμενο της απάντησης δεν συμφωνεί με τα δομημένα στοιχεία κάλυψης. Ισχύουν τα δομημένα στοιχεία." if el
                                  else "The text of the answer disagrees with its structured coverage. The structured record holds."}
+    broken = COV.violations(cov, (body["router_critic"] or {}).get("verdict")) if cov else []
+    if broken:       # build() and review() never produce one; a record changed after them is worked out again from its items
+        _log.error("coverage record breaks its own rules", extra=fields(skill_id=result.get("skill_id"), broken="; ".join(broken)))
+        fixed = {**cov, "coverage_status": COV.status_of(cov)}
+        if COV.violations(fixed, None):
+            fixed["coverage_status"] = "incomplete_execution"
+        body["coverage"] = _json_safe(fixed)
+        body["router_critic"] = COV.review(fixed, None, question_language(question) == "el")
     return body
 
 

@@ -52,6 +52,8 @@ export type Coverage = {
   countries?: { country: string; name?: string; with_result: string[]; without_result: string[] }[];
   sector_issues?: { sector: string; reason_code: ReasonCode; reason: string }[];
   data_limitations?: { input: string; text: string }[];
+  /** the single results of a user's own game: what the question asks for and what the solution contains */
+  outputs?: { requested: string[]; delivered: string[]; labels: Record<string, string> };
   suggested_question?: string | null;
   meaning?: string;
 };
@@ -92,6 +94,7 @@ const TEXT = {
       failed: "no result",
     },
     ran: "Ran",
+    outputs: "Requested results delivered",
     sectors: "Sectors analysed",
     excluded: "Excluded sectors",
     missing: "Sectors not analysed",
@@ -130,6 +133,7 @@ const TEXT = {
       failed: "χωρίς αποτέλεσμα",
     },
     ran: "Εκτελέστηκαν",
+    outputs: "Ζητούμενα που δόθηκαν",
     sectors: "Κλάδοι που αναλύθηκαν",
     excluded: "Κλάδοι που εξαιρέθηκαν",
     missing: "Κλάδοι που δεν αναλύθηκαν",
@@ -171,7 +175,8 @@ export function CoveragePanel({ coverage }: { coverage?: Coverage | null | undef
     assumed_sectors = [],
   } = coverage;
   const { applied_scenario_inputs = [], unapplied_scenario_inputs = [], countries = [] } = coverage;
-  const { sector_issues = [], data_limitations = [] } = coverage;
+  const { sector_issues = [], data_limitations = [], outputs } = coverage;
+  const given = outputs?.requested.filter((o) => outputs.delivered.includes(o)) ?? [];
   const why = (code: ReasonCode | undefined, kind: Missing["kind"]) =>
     code ? `${t.code[code]}, ${code}` : t.kind[kind];
   const names = (workflows: string[]) =>
@@ -196,6 +201,13 @@ export function CoveragePanel({ coverage }: { coverage?: Coverage | null | undef
                 {c.label}
                 {c.status === "failed" ? ` (${t.noResult})` : ""}
               </li>
+            ))}
+          </Row>
+        )}
+        {outputs && given.length > 0 && (
+          <Row name={t.outputs}>
+            {given.map((o) => (
+              <li key={o}>{outputs.labels[o] ?? o}</li>
             ))}
           </Row>
         )}
