@@ -198,7 +198,7 @@ SKILLS: list[Skill] = [
           []),
     Skill("user_game", "Your own 2x2 game (exact deterministic solution)",
           "Solves a 2x2 payoff table written in the question, exactly and in code: best responses, dominant "
-          "strategies, every pure and mixed Nash equilibrium and the largest joint payoff. Separate from the "
+          "strategies, every pure and mixed Nash equilibrium, Pareto efficiency and the largest joint payoff. Separate from the "
           "'competition' workflow, which solves KAIROS's own fixed EXPAND/HOLD/EXIT game. Selected by rule "
           "whenever a payoff table is present; never use it for a question without one.",
           [],
@@ -683,7 +683,7 @@ def route(question: str, exclude: frozenset[str] = frozenset()) -> dict:
     from .user_game import has_user_game
     if "user_game" not in exclude and has_user_game(question):
         return {"skill_id": "user_game",
-                "rationale": "The question contains its own payoff table -> exact deterministic solution of that game.",
+                "rationale": "The question is about a game with its own payoffs -> exact deterministic solution of that game, or what is missing from it.",
                 "source": "rule", "locked": True}
     # An explicit supply-chain disruption, imported-input cost shock or upstream exposure comes before the variable
     # rule below: such a question mentions "intermediate inputs" and "production" without asking for statistics on them.
@@ -1070,11 +1070,12 @@ def _answer_one(question: str, sector: str | None = None, quarter: str = current
     if sector is not None and not sector_locked and sector in cons["excluded_sectors"]:
         sector = None                             # the question rules out the sector the request field carries
     if skill.id == "user_game":
-        from .user_game import solve_question
+        from .user_game import GameError, solve_question, unreadable
         return {"question": question, "skill_id": skill.id, "skill_title": skill.title, "rationale": decision["rationale"],
                 "router_source": decision["source"], "router_critic": {"verdict": "not_evaluated", "reasoning": "rule: payoff table present"},
                 "rerouted_from": None, "agents_run": [], "state": {}, "sectors_used": [],
-                "user_game": solve_question(question) or {"status": "unreadable", "error": "no payoff table found"}}
+                "user_game": solve_question(question) or unreadable(GameError(
+                    "no payoff table that can be read", "η ερώτηση δεν δίνει πίνακα αποδοχών που να διαβάζεται", "no_table"))}
     if skill.id == "resilience" and not sector_locked and (
             wants_all_sectors(question) or (cons["forbid_single_sector"] and not cons["requested_sectors"])):
         # the single-sector workflow must never answer an all-sectors request, nor one that rules out a single sector

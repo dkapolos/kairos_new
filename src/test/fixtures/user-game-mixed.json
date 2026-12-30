@@ -1,0 +1,275 @@
+{
+  "text": "Το παίγνιο που έδωσες επιλύθηκε με ντετερμινιστικό υπολογισμό και ακριβή αριθμητική.\nΟι αποδοχές είναι οι υποθετικές μονάδες της ερώτησης, όχι εμπειρικά εκτιμήματα.\n\nΣτρατηγικές: Α = πρότυπο της πρώτης επιχείρησης· Β = πρότυπο της δεύτερης επιχείρησης.\n\nΠίνακας αποδοχών (πρώτα η γραμμή, μετά η στήλη):\n• Α απέναντι σε Α: (2,5; 1)\n• Α απέναντι σε Β: (0; 0)\n• Β απέναντι σε Α: (0; 0)\n• Β απέναντι σε Β: (1; 2,5)\n\nΒέλτιστες αποκρίσεις:\n• Η γραμμή, απέναντι σε Α: Α.\n• Η γραμμή, απέναντι σε Β: Β.\n• Η στήλη, απέναντι σε Α: Α.\n• Η στήλη, απέναντι σε Β: Β.\n\nΚυρίαρχες στρατηγικές: καμία, για κανέναν παίκτη.\n\nΙσορροπίες Nash σε καθαρές στρατηγικές: (Α,Α), (Β,Β).\nΙσορροπία σε μικτές στρατηγικές: η γραμμή παίζει Α με πιθανότητα ≈0,7143, η στήλη παίζει Α με πιθανότητα ≈0,2857. Αναμενόμενες αποδοχές: ≈0,7143 και ≈0,7143.\nΤο παίγνιο έχει συνολικά 3 ισορροπίες Nash: 2 σε καθαρές στρατηγικές και 1 πλήρως μικτή (εσωτερική).\n\nΑποτελέσματα Pareto-efficient: (Α,Α), (Β,Β).\nPareto-dominated: το (Α,Β) από τα (Α,Α) και (Β,Β).\nPareto-dominated: το (Β,Α) από τα (Α,Α) και (Β,Β).\n\nΑποτελέσματα μέγιστου αθροίσματος αποδοχών των δύο παικτών: (Α,Α) και (Β,Β), με άθροισμα 3,5. Όλα τα αθροίσματα: (Α,Α) → 3,5· (Α,Β) → 0· (Β,Α) → 0· (Β,Β) → 3,5.\nΤα (Α,Α) και (Β,Β) είναι και ισορροπίες Nash· η θεωρία δεν επιλέγει από μόνη της ποια θα προκύψει.\nΤο άθροισμα περιλαμβάνει μόνο τις αποδοχές των δύο παικτών. Δεν μετρά επιπτώσεις σε τρίτους ή τη γενική κοινωνική ευημερία.\n\nΕρμηνεία:\n• Ισορροπία Nash σε καθαρές στρατηγικές είναι το (Α,Α) (2,5 και 1): κανένας παίκτης δεν κερδίζει περισσότερο αν αλλάξει μόνος του επιλογή.\n• Το (Α,Α) είναι Pareto-efficient.\n• Ισορροπία Nash σε καθαρές στρατηγικές είναι το (Β,Β) (1 και 2,5): κανένας παίκτης δεν κερδίζει περισσότερο αν αλλάξει μόνος του επιλογή.\n• Το (Β,Β) είναι Pareto-efficient.\n• Η ισορροπία σε μικτές στρατηγικές είναι Pareto-dominated από τα (Α,Α) και (Β,Β).\n• Pareto-efficient, μεταξύ των τεσσάρων συνδυασμών του πίνακα: (Α,Α) και (Β,Β).\n• Μια ισορροπία Nash δεν είναι απαραίτητα Pareto-efficient.\n• Όρια: στατικό παίγνιο μίας περιόδου, με πλήρη πληροφόρηση και μόνο τις αποδοχές της ερώτησης. Δεν προβλέπει τι έκαναν ή θα κάνουν οι παίκτες και δεν δείχνει αιτιακή σχέση.\n\nΤο σταθερό παίγνιο ανταγωνισμού του KAIROS και η εκπαιδευμένη πολιτική του δεν χρησιμοποιήθηκαν εδώ.",
+  "user_game": {
+    "provenance": "deterministic_user_game_solver",
+    "status": "solved",
+    "payoff_provenance": {
+      "type": "hypothetical",
+      "declared": true,
+      "sources": [],
+      "verified_by_kairos": false,
+      "econometric": false,
+      "statement": {
+        "el": "Οι αποδοχές είναι οι υποθετικές μονάδες της ερώτησης, όχι εμπειρικά εκτιμήματα.",
+        "en": "The payoffs are the hypothetical units of the question, not empirical estimates."
+      }
+    },
+    "players": null,
+    "route": null,
+    "period": null,
+    "payoff_unit": null,
+    "row_strategies": [
+      "Α",
+      "Β"
+    ],
+    "column_strategies": [
+      "Α",
+      "Β"
+    ],
+    "labels": {
+      "Α": "πρότυπο της πρώτης επιχείρησης",
+      "Β": "πρότυπο της δεύτερης επιχείρησης"
+    },
+    "number_format": "decimal",
+    "payoff_matrix": {
+      "(Α,Α)": [
+        "2.5",
+        "1"
+      ],
+      "(Α,Β)": [
+        "0",
+        "0"
+      ],
+      "(Β,Α)": [
+        "0",
+        "0"
+      ],
+      "(Β,Β)": [
+        "1",
+        "2.5"
+      ]
+    },
+    "payoffs_as_written": {
+      "(Α,Α)": [
+        "2.5",
+        "1"
+      ],
+      "(Α,Β)": [
+        "0",
+        "0"
+      ],
+      "(Β,Α)": [
+        "0",
+        "0"
+      ],
+      "(Β,Β)": [
+        "1",
+        "2.5"
+      ]
+    },
+    "symmetric_game": false,
+    "best_responses": {
+      "row": {
+        "Α": [
+          "Α"
+        ],
+        "Β": [
+          "Β"
+        ]
+      },
+      "column": {
+        "Α": [
+          "Α"
+        ],
+        "Β": [
+          "Β"
+        ]
+      }
+    },
+    "dominant_strategies": {
+      "row": {
+        "strategy": null,
+        "kind": "none"
+      },
+      "column": {
+        "strategy": null,
+        "kind": "none"
+      }
+    },
+    "pure_nash_equilibria": [
+      [
+        "Α",
+        "Α"
+      ],
+      [
+        "Β",
+        "Β"
+      ]
+    ],
+    "mixed_nash_equilibria": [
+      {
+        "p_row_first": "5/7",
+        "q_column_first": "2/7",
+        "expected_payoffs": [
+          "5/7",
+          "5/7"
+        ],
+        "symmetric": false,
+        "pareto_dominated_by": [
+          "(Α,Α)",
+          "(Β,Β)"
+        ]
+      }
+    ],
+    "equilibrium_continua": [],
+    "degenerate": false,
+    "every_profile_is_an_equilibrium": false,
+    "pareto_efficient": [
+      "(Α,Α)",
+      "(Β,Β)"
+    ],
+    "pareto_dominated": {
+      "(Α,Β)": [
+        "(Α,Α)",
+        "(Β,Β)"
+      ],
+      "(Β,Α)": [
+        "(Α,Α)",
+        "(Β,Β)"
+      ]
+    },
+    "joint_payoffs": {
+      "(Α,Α)": "3.5",
+      "(Α,Β)": "0",
+      "(Β,Α)": "0",
+      "(Β,Β)": "3.5"
+    },
+    "max_joint_payoff": {
+      "profiles": [
+        "(Α,Α)",
+        "(Β,Β)"
+      ],
+      "joint_payoff": "3.5",
+      "includes": "payoffs_of_the_two_players",
+      "excludes": [
+        "third_parties",
+        "general_social_welfare"
+      ],
+      "scope": {
+        "el": "Το άθροισμα περιλαμβάνει μόνο τις αποδοχές των δύο παικτών. Δεν μετρά επιπτώσεις σε τρίτους ή τη γενική κοινωνική ευημερία.",
+        "en": "The sum includes only the payoffs of the two players. It does not measure effects on third parties or general social welfare."
+      },
+      "shown": {
+        "el": "3,5",
+        "en": "3.5"
+      }
+    },
+    "equilibrium_summary": {
+      "kind": "multiple",
+      "count": 3,
+      "pure": 2,
+      "completely_mixed": "one",
+      "lines": {
+        "el": [
+          "Ισορροπία σε μικτές στρατηγικές: η γραμμή παίζει Α με πιθανότητα ≈0,7143, η στήλη παίζει Α με πιθανότητα ≈0,2857. Αναμενόμενες αποδοχές: ≈0,7143 και ≈0,7143.",
+          "Το παίγνιο έχει συνολικά 3 ισορροπίες Nash: 2 σε καθαρές στρατηγικές και 1 πλήρως μικτή (εσωτερική)."
+        ],
+        "en": [
+          "Mixed-strategy equilibrium: the row player plays Α with probability ≈0.7143, the column player plays Α with probability ≈0.2857. Expected payoffs: ≈0.7143 and ≈0.7143.",
+          "The game has 3 Nash equilibria in all: 2 in pure strategies and 1 completely mixed (interior)."
+        ]
+      }
+    },
+    "interpretation": {
+      "el": [
+        "Ισορροπία Nash σε καθαρές στρατηγικές είναι το (Α,Α) (2,5 και 1): κανένας παίκτης δεν κερδίζει περισσότερο αν αλλάξει μόνος του επιλογή.",
+        "Το (Α,Α) είναι Pareto-efficient.",
+        "Ισορροπία Nash σε καθαρές στρατηγικές είναι το (Β,Β) (1 και 2,5): κανένας παίκτης δεν κερδίζει περισσότερο αν αλλάξει μόνος του επιλογή.",
+        "Το (Β,Β) είναι Pareto-efficient.",
+        "Η ισορροπία σε μικτές στρατηγικές είναι Pareto-dominated από τα (Α,Α) και (Β,Β).",
+        "Pareto-efficient, μεταξύ των τεσσάρων συνδυασμών του πίνακα: (Α,Α) και (Β,Β).",
+        "Μια ισορροπία Nash δεν είναι απαραίτητα Pareto-efficient.",
+        "Όρια: στατικό παίγνιο μίας περιόδου, με πλήρη πληροφόρηση και μόνο τις αποδοχές της ερώτησης. Δεν προβλέπει τι έκαναν ή θα κάνουν οι παίκτες και δεν δείχνει αιτιακή σχέση."
+      ],
+      "en": [
+        "A Nash equilibrium in pure strategies is (Α,Α) (2.5 and 1): no player gains by changing its own choice alone.",
+        "(Α,Α) is Pareto-efficient.",
+        "A Nash equilibrium in pure strategies is (Β,Β) (1 and 2.5): no player gains by changing its own choice alone.",
+        "(Β,Β) is Pareto-efficient.",
+        "The mixed-strategy equilibrium is Pareto-dominated by (Α,Α) and (Β,Β).",
+        "Pareto-efficient, among the four outcomes of the table: (Α,Α) and (Β,Β).",
+        "A Nash equilibrium is not necessarily a Pareto-efficient outcome.",
+        "Limits: a static one-shot game with complete information and only the payoffs of the question. It does not predict what the players did or will do, and it shows no causal effect."
+      ]
+    }
+  },
+  "coverage": {
+    "countries": [],
+    "requested_workflows": [
+      "user_game"
+    ],
+    "executed_workflows": [
+      "user_game"
+    ],
+    "also_covered": [],
+    "components": [
+      {
+        "workflow": "user_game",
+        "label": "το δικό σου παίγνιο 2×2",
+        "sectors": [],
+        "status": "completed"
+      }
+    ],
+    "not_executed": [],
+    "requested_sectors": [],
+    "analyzed_sectors": [],
+    "excluded_sectors": [],
+    "missing_sectors": [],
+    "added_sectors": [],
+    "assumed_sectors": [],
+    "unsupported_sectors": [],
+    "forbidden_only_sector": null,
+    "sector_issues": [],
+    "all_sectors": false,
+    "sector_scope": "unspecified",
+    "scenario_inputs": [],
+    "applied_scenario_inputs": [],
+    "unapplied_scenario_inputs": [],
+    "substitutions": [],
+    "data_limitations": [],
+    "awaiting_clarification": false,
+    "refused": false,
+    "language": "el",
+    "meaning": "Η κάλυψη δείχνει τι εκτελέστηκε, όχι αν ένα αποτέλεσμα είναι επιστημονικά επικυρωμένο.",
+    "outputs": {
+      "requested": [
+        "pure_nash_equilibria"
+      ],
+      "delivered": [
+        "payoff_matrix",
+        "best_responses",
+        "pure_nash_equilibria",
+        "dominant_strategies",
+        "mixed_nash_equilibria",
+        "mixed_expected_payoffs",
+        "pareto_efficient",
+        "max_joint_payoff",
+        "interpretation"
+      ],
+      "labels": {
+        "pure_nash_equilibria": "ισορροπίες Nash σε καθαρές στρατηγικές",
+        "payoff_matrix": "πίνακας αποδοχών",
+        "best_responses": "βέλτιστες αποκρίσεις",
+        "dominant_strategies": "κυρίαρχες στρατηγικές",
+        "mixed_nash_equilibria": "ισορροπία Nash σε μικτές στρατηγικές",
+        "mixed_expected_payoffs": "αναμενόμενες αποδοχές της μικτής ισορροπίας",
+        "pareto_efficient": "αποτελέσματα Pareto-efficient",
+        "max_joint_payoff": "μέγιστο άθροισμα αποδοχών",
+        "interpretation": "ερμηνεία και όρια"
+      }
+    },
+    "unmet_requests": [],
+    "coverage_status": "complete",
+    "suggested_question": null
+  }
+}

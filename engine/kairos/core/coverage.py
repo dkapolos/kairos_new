@@ -25,6 +25,8 @@ Reason codes (``CODES``) say why ONE item was not met; no code stands for severa
 
 Inside a user's own 2x2 game the same codes hold for its single outputs (``outputs``): one that is supported, was asked for
 and is not in the structured solution is an EXECUTION_ERROR; a method the solver does not have is an UNSUPPORTED_METHOD.
+A table that cannot be read as it is written is a CLARIFICATION_REQUIRED, and a game of another size an UNSUPPORTED_METHOD.
+Results that KAIROS's own fixed game does not give (mixed equilibria, dominance, Pareto) are listed the same way.
 
 Status: "incomplete_execution" when something the application supports was asked for and did not run or failed;
 "complete_with_disclosed_limitations" when everything supported ran and only unsupported items, or the declared limits of a
@@ -241,6 +243,8 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     cons = constraints if constraints is not None else parse_constraints(question)
     clarify = bool(result.get("needs_clarification"))
     refused = result.get("skill_id") == UNSUPPORTED           # nothing was started: the main request has no workflow
+    unread = _unread_game(result)                             # a game of the user's own that could not be solved as it is written
+    clarify, refused = clarify or unread.get("reason_code") == "CLARIFICATION_REQUIRED", refused or unread.get("reason_code") == "UNSUPPORTED_METHOD"
     parts = [] if clarify or refused else result.get("components") or [result]
     named = set(plan["named"] if plan else WP.named_workflows(question))
     executed: list[str] = []
@@ -268,6 +272,8 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
         analyzed += [s for s in secs if s not in analyzed]
         if sid == "user_game":
             outputs = _game_outputs(question, part["user_game"], el, miss)
+        if sid == "competition":
+            _fixed_game_outputs(question, el, miss)
         if sid == "showcase":
             blocks = (part.get("showcase") or {}).get("blocks") or {}
             for name, wf in WP.SHOWCASE_BLOCKS.items():
@@ -292,6 +298,10 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     for n in notes or []:                         # a reason specific to this run comes before the general one
         miss(n["workflow"], n["reason"], n["reason_code"], n["explicit"], label=n["label"])
     chosen = [p["skill_id"] for p in parts] if not (clarify or refused) else [result.get("intended_skill")]
+    if unread:
+        chosen = ["user_game"]
+        miss("user_game", unread["error_el"] if el else unread["error"], unread["reason_code"], True,
+             **({"supported": False, "label": _LARGER[0 if el else 1], "kind": "unsupported"} if refused else {}))
     order = [w for w in LABELS]
     requested = sorted({*(plan["requested"] if plan else WP.requested_workflows(question)), *[c for c in chosen if c in LABELS]},
                        key=lambda w: order.index(w) if w in order else 999)
@@ -312,7 +322,9 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     if "bootstrap_mcs" in requested and "bootstrap_mcs" in covered and "bootstrap_mcs" not in executed:
         miss("model_confidence_set", explicit="bootstrap_mcs" in named)      # the showcase runs the intervals of MC-3, not its second half
     also = sorted((covered & set(requested)) - set(executed), key=order.index)
-    for wf in WP.unsupported_requests(question, executed):
+    from .game_context import without_labels
+    own = without_labels(question, (result.get("user_game") or {}).get("labels") or {})      # a strategy's description asks for nothing
+    for wf in WP.unsupported_requests(own, executed):
         miss(wf)
     if cons["unsupported_components"] and not clarify:
         miss("subsector_comparison")
@@ -362,6 +374,25 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     c["coverage_status"] = status_of(c)
     c["suggested_question"] = suggestion(c, el)
     return c
+
+
+_LARGER = ("παίγνιο με περισσότερους από δύο παίκτες ή δύο στρατηγικές", "game with more than two players or two strategies")
+
+
+def _unread_game(result: dict[str, Any]) -> dict[str, Any]:
+    """The record of a user's game that was not solved, with its reason, or {}. Neither case is a failed run: a table to
+    complete or correct is a question to the user, and a larger game is a method the application does not have."""
+    g = result.get("user_game") or {} if result.get("skill_id") == "user_game" else {}
+    return g if g.get("status") == "unreadable" and g.get("reason_code") in ("CLARIFICATION_REQUIRED", "UNSUPPORTED_METHOD") else {}
+
+
+def _fixed_game_outputs(question: str, el: bool, miss: Any) -> None:
+    """KAIROS's own fixed game is searched for pure-strategy equilibria only. Any other result asked of it is listed."""
+    from . import game_context as CTX
+    for k in CTX.asked_of_fixed_game(question):
+        miss(f"fixed_game_{k}", "το σταθερό παίγνιο του KAIROS εξετάζεται μόνο για ισορροπίες σε καθαρές στρατηγικές" if el
+             else "KAIROS's own fixed game is searched for pure-strategy equilibria only", "UNSUPPORTED_METHOD", True,
+             label=f"{CTX.OUTPUTS[k][0]} (σταθερό παίγνιο)" if el else f"{CTX.OUTPUTS[k][1]} (fixed game)")
 
 
 def _game_outputs(question: str, solution: dict[str, Any], el: bool, miss: Any) -> dict[str, Any]:
