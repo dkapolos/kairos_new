@@ -25,7 +25,7 @@ def failed(name, body, **kw):
 
 
 def test_the_answers_of_this_version_pass(answers):
-    # the stubbed workbook is not the licensed one and the stubbed showcase is empty, so the checks on their values are exempt here
+    # the stubbed workbook is not the licensed one, and the stubbed resilience has no row for Greece: checks on their values are exempt here
     data = {"4_four_sectors": {"mean drawdown and R² equal the validated values", "621 of 621 observed rows in each sector"},
             "1_general": {GREECE}, "1_general_adapted": {GREECE}}
     for n, b in answers.items():
@@ -41,6 +41,12 @@ def test_the_answers_of_this_version_pass(answers):
     ("1_general", lambda b: b["coverage"]["executed_workflows"].remove("rl_evaluation"), "the other read-only workflows ran too"),
     ("1_general", lambda b: b["coverage"]["unmet_requests"][0].update(reason_code="OTHER"), "every unmet item has one reason code and a reason"),
     ("1_general", lambda b: b.update(text="Πλήρης κάλυψη. " + b["text"]), "the text opens with its status"),
+    ("1_general", lambda b: b.update(text="\n".join(ln for ln in b["text"].split("\n") if "Ισορροπία Nash" not in ln)), "the Nash equilibrium is in the text, with its payoffs"),
+    ("1_general", lambda b: b.update(text="\n".join(ln for ln in b["text"].split("\n") if "VECM" not in ln)), "every robustness check is in the text, or named with its reason"),
+    ("1_general", lambda b: b.update(text=b["text"].replace("Υποστηρίζεται, αλλά δεν εκτελέστηκε: ", "Δεν εκτελέστηκαν τα παρακάτω μη υποστηριζόμενα αιτήματα: ")),
+     "the scenario is not called unsupported"),
+    ("1_general", lambda b: b.update(text=b["text"].replace("όχι για κλάδο", "στον κλάδο M")), "the leading indicators keep their own scope"),
+    ("1_general", lambda b: b["coverage"]["request_plan"][0].update(narrative_disclosed=False), "every requested output is shown or named"),
     ("1_general_adapted", lambda b: b["coverage"].update(coverage_status="complete_with_disclosed_limitations"), "the status is incomplete_execution"),
     ("2_supply_chain", lambda b: b["coverage"].update(data_limitations=[]), "the simulated supplier shares are declared"),
     ("3_custom_game", lambda b: b["coverage"].update(executed_workflows=["competition"]), "only the user's game ran"),

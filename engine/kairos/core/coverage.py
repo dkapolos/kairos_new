@@ -10,6 +10,9 @@ Every answer carries ``coverage``:
     unmet_requests                              every item above that was not met, in one list, with its reason code and whether it blocks completion
     data_limitations                            simulated or synthetic inputs behind the results
     substitutions                               a skill that ran in place of another one, with the reason
+    request_plan                                one row for every single output that was asked for: which workflow supports it, whether a
+                                                result exists, where the text shows it, or why it is missing (core/request_plan.py)
+    scopes                                      what a result covers (area, sector, level, sample), read from the result itself
     coverage_status                             one of STATUSES
 
 Reason codes (``CODES``) say why ONE item was not met; no code stands for several cases:
@@ -28,7 +31,10 @@ and is not in the structured solution is an EXECUTION_ERROR; a method the solver
 A table that cannot be read as it is written is a CLARIFICATION_REQUIRED, and a game of another size an UNSUPPORTED_METHOD.
 Results that KAIROS's own fixed game does not give (mixed equilibria, dominance, Pareto) are listed the same way.
 
-Status: "incomplete_execution" when something the application supports was asked for and did not run or failed;
+A workflow that ran is not enough: an output it computed and the answer does not show is unmet too ("undisclosed", an
+EXECUTION_ERROR), because the user did not receive it.
+
+Status: "incomplete_execution" when something the application supports was asked for and did not run, failed or is not shown;
 "complete_with_disclosed_limitations" when everything supported ran and only unsupported items, or the declared limits of a
 general "run every workflow", are left; "complete" when nothing is left. A workflow the user names one by one is never a
 declared limit: if it did not run, the execution is incomplete.
@@ -119,6 +125,8 @@ REASONS = {
                     "it has three fixed presets and takes no user values, so it was not run as a substitute"),
     "dgp_benchmark": ("WORKFLOW_LIMIT", f"εκατοντάδες κλήσεις μοντέλου· {_ALONE[0]}", f"hundreds of model calls; {_ALONE[1]}"),
     "dgp_novelty": ("WORKFLOW_LIMIT", "εκπαιδεύει νέο μοντέλο· ζήτησέ τον ως χωριστή ερώτηση", f"it trains a new model; {_ALONE[1]}"),
+    "user_game": ("CLARIFICATION_REQUIRED", "λύνει παίγνιο με παίκτες, στρατηγικές και αποδοχές που δίνει ο χρήστης, και η ερώτηση δεν έδωσε· το σταθερό παίγνιο του KAIROS δεν το αντικαθιστά",
+                  "it solves a game with the user's own players, strategies and payoffs, and the question gave none; KAIROS's fixed game does not stand in for it"),
     "startup_scaleup": ("CLARIFICATION_REQUIRED", "αφορά συγκεκριμένη επιχείρηση και χώρα έδρας, που δεν δόθηκαν",
                         "it needs a specific business and its home country, which were not given"),
     "hc3_standard_errors": ("UNSUPPORTED_METHOD", *_NOT_A_FUNCTION), "leave_one_out": ("UNSUPPORTED_METHOD", *_NOT_A_FUNCTION),
@@ -213,6 +221,8 @@ def _error_of(result: dict[str, Any]) -> str | None:
         r = r.get("ci")
     if isinstance(r, dict) and r.get("error"):
         return public_message(r["error"])
+    if sid == "robustness":                       # one problem per check: it failed as a whole only when all four did
+        return step_problem(sid, {"ok": True, "result": {"robustness": r or {}}})
     return None
 
 
@@ -226,11 +236,33 @@ def analyzed_sectors(result: dict[str, Any]) -> list[str]:
     return [s for s in result.get("sectors_used") or [] if s]
 
 
-def _block_problem(block: dict[str, Any]) -> str | None:
+NO_RESULT = "the step finished without a result"
+
+
+def step_problem(step: str, block: dict[str, Any]) -> str | None:
+    """Why a showcase step gave nothing at all, or None when at least one of its outputs has a value."""
     if not block.get("ok"):
         return public_message(block.get("error") or "error")
     r = block.get("result")
-    return public_message(r["error"]) if isinstance(r, dict) and r.get("error") else None
+    if isinstance(r, dict) and r.get("error"):
+        return public_message(r["error"])
+    values = list(request_plan().step_values(step, r).values())
+    if not values or any(v is not None and "error" not in v for v in values):
+        return None
+    return next((public_message(v["error"]) for v in values if v), NO_RESULT)
+
+
+def output_problems(step: str, block: dict[str, Any]) -> dict[str, str]:
+    """{output id: reason} for the outputs of a step that has other outputs with a value: a robustness check that failed beside
+    three that did not."""
+    if step_problem(step, block) is not None:
+        return {}
+    return {o: public_message(v["error"]) if v else NO_RESULT for o, v in request_plan().step_values(step, block.get("result")).items() if v is None or "error" in v}
+
+
+def request_plan() -> Any:
+    from . import request_plan as RP
+    return RP
 
 
 # ------------------------------------------------------------------ the contract
@@ -265,6 +297,12 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
         err = (f"{'η εκτέλεση διακόπηκε από σφάλμα' if el else 'the run stopped with an error'} ({crash})" if crash else _error_of(part))
         secs = analyzed_sectors(part)
         components.append({"workflow": sid, "label": label(sid, el), "sectors": secs, "status": "failed" if err else "completed"})
+        unsolved = _unread_game(part) if part is not result else {}      # a game inside a larger request: a question to the user, not a failed run
+        if unsolved:
+            larger = unsolved["reason_code"] == "UNSUPPORTED_METHOD"
+            miss("user_game", unsolved["error_el"] if el else unsolved["error"], unsolved["reason_code"], True,
+                 **({"supported": False, "label": _LARGER[0 if el else 1], "kind": "unsupported"} if larger else {}))
+            continue
         if err:
             miss(sid, err if crash or not el else f"η ροή δεν έδωσε αποτέλεσμα («{err.rstrip('. ')}»)", error_code(err, bool(crash)))
             continue
@@ -274,17 +312,26 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
             outputs = _game_outputs(question, part["user_game"], el, miss)
         if sid == "competition":
             _fixed_game_outputs(question, el, miss)
+        if sid in ("competition", "robustness"):
+            _missing_outputs(sid, {"ok": True, "result": part.get("state") if sid == "competition" else part}, sid, el, miss)
         if sid == "showcase":
             blocks = (part.get("showcase") or {}).get("blocks") or {}
             for name, wf in WP.SHOWCASE_BLOCKS.items():
-                if name not in blocks or wf is None:
+                if name not in blocks:
                     continue
-                problem = _block_problem(blocks[name])
+                problem = step_problem(name, blocks[name])
                 if problem is None:
-                    covered.add(wf)
+                    covered |= {wf} - {None}
+                    _missing_outputs(name, blocks[name], wf, el, miss)
+                    if name == "competition" and not any(p["skill_id"] == "user_game" for p in parts):      # then the words are about the user's game
+                        _fixed_game_outputs(question, el, miss)
+                    continue
+                why = (f"το βήμα {name} δεν έδωσε αποτέλεσμα («{problem.rstrip('. ')}»)" if el else f"step {name} gave no result (\"{problem.rstrip('. ')}\")")
+                if wf is None:                    # a second output of a workflow that another step covers
+                    output, host, names = request_plan().STEP_OUTPUTS[name][0]
+                    miss(f"{host} [{output}]", why, error_code(problem, not blocks[name].get("ok")), label=names[0 if el else 1])
                 else:
-                    miss(wf, f"το βήμα {name} δεν έδωσε αποτέλεσμα («{problem.rstrip('. ')}»)" if el
-                         else f"step {name} gave no result (\"{problem.rstrip('. ')}\")", error_code(problem, not blocks[name].get("ok")))
+                    miss(wf, why, error_code(problem, not blocks[name].get("ok")))
         else:
             covered |= WP.provides(sid)
         second = ((part.get("bootstrap_mcs") or {}).get("mcs") or {}).get("error") if sid == "bootstrap_mcs" else None
@@ -323,11 +370,16 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
         miss("model_confidence_set", explicit="bootstrap_mcs" in named)      # the showcase runs the intervals of MC-3, not its second half
     also = sorted((covered & set(requested)) - set(executed), key=order.index)
     from .game_context import without_labels
-    own = without_labels(question, (result.get("user_game") or {}).get("labels") or {})      # a strategy's description asks for nothing
+    game = result if result.get("user_game") else next((p for p in parts if p.get("user_game")), {})
+    own = without_labels(question, (game.get("user_game") or {}).get("labels") or {})      # a strategy's description asks for nothing
     for wf in WP.unsupported_requests(own, executed):
         miss(wf)
     if cons["unsupported_components"] and not clarify:
         miss("subsector_comparison")
+
+    presets = [{"workflow": "stress_test", "preset": (p.get("stress") or {}).get("preset")} for p in parts if p["skill_id"] == "stress_test" and "stress_test" in executed]
+    leading = next((p for p in parts if p["skill_id"] == "leading_diagnostic" and "leading_diagnostic" in executed), None)
+    scopes = {"leading_diagnostic": _leading_scope(leading)} if leading else {}
 
     # --- sectors
     given = requested_sectors is not None
@@ -337,6 +389,11 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
         want = expand_all(cons["excluded_sectors"])
     if not want and result.get("requested_sector_words"):
         want = list(result["requested_sector_words"])
+    if leading and want and not cons["all_sectors"] and set(want) - set(scopes["leading_diagnostic"]["sectors"]):
+        secs = ", ".join(s for s in want if s not in scopes["leading_diagnostic"]["sectors"])      # asked for a sector, and the indicators have none
+        miss("leading_diagnostic [sector]", f"οι δείκτες που έδωσαν αποτέλεσμα αφορούν σύνολα χωρών, όχι τον κλάδο {secs}" if el
+             else f"the indicators with a result cover groups of countries, not sector {secs}", "UNSUPPORTED_METHOD", False,
+             label="πρόδρομοι δείκτες ανά κλάδο" if el else "leading indicators by sector", supported=False, kind="unsupported")
     gone = [s for s in want if s not in analyzed]
     added = [s for s in analyzed if want and s not in want]
     assumed = [s for s in result.get("assumed_sectors") or [] if s in analyzed]
@@ -344,7 +401,7 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     issues = [] if clarify or not executed else _sector_issues(cons, want, [] if sector_free else gone, analyzed, executed, missing, el)
 
     # --- scenario
-    applied, unapplied = SC.split(inputs, executed, el)
+    applied, unapplied = SC.split(inputs, executed, el, {p["skill_id"]: p.get("applied_scenario_inputs") or [] for p in parts})
 
     countries = [{**c, "name": CR.name(c["country"], el),
                   "issues": [{"workflow": w, "reason_code": "WORKFLOW_LIMIT" if CR.is_pooled(w) else "MISSING_DATA",
@@ -370,10 +427,47 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     }
     if outputs is not None:                       # additive: only for a user's own game
         c["outputs"] = outputs
+    # additive, each only where it says something: a fixed scenario of the application (never the user's own values), what a result
+    # covers, and what the question asks of the report itself
+    reports = request_plan().reports_asked(question) if plan and plan["mode"] == "all" and not clarify else []
+    c.update({k: v for k, v in (("applied_presets", presets), ("scopes", scopes), ("reports", reports)) if v})
     c["unmet_requests"] = _unmet(c)
     c["coverage_status"] = status_of(c)
     c["suggested_question"] = suggestion(c, el)
+    if executed and executed != ["user_game"]:    # a user's own game alone has its outputs in ``outputs``
+        c["request_plan"] = request_plan().build(question, parts, c, bool(result.get("components")))
     return c
+
+
+def undisclosed(c: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The contract after its text was compared with the request plan: every output that has a result and is not in the text
+    becomes an unmet item, and the status follows. Outputs without a result are unmet already."""
+    el = c["language"] == "el"
+    lost = [{"item": r["requested_output"], "label": r["label"], "reason_code": "EXECUTION_ERROR",
+             "reason": "υπολογίστηκε, αλλά το κείμενο της απάντησης δεν το παρουσιάζει" if el else "it was computed, but the text of the answer does not show it"}
+            for r in rows if r["executed"]]
+    if not lost:
+        return c
+    out = {**c, "undisclosed": lost}
+    out["unmet_requests"] = _unmet(out)
+    out["coverage_status"] = status_of(out)
+    out["suggested_question"] = suggestion(out, el)
+    return out
+
+
+def _missing_outputs(step: str, block: dict[str, Any], workflow: str | None, el: bool, miss: Any) -> None:
+    """A step whose other outputs have values: each one that has none is listed by itself, with its own reason."""
+    rp = request_plan()
+    for output, why in output_problems(step, block).items():
+        reason = f"δεν έδωσε αποτέλεσμα («{why.rstrip('. ')}»)" if el else f"it gave no result (\"{why.rstrip('. ')}\")"
+        miss(f"{workflow or step} [{output}]", reason, error_code(why), label=rp.OUTPUT_LABELS[output][0 if el else 1])
+
+
+def _leading_scope(part: dict[str, Any]) -> dict[str, Any]:
+    from .leading_diagnostic import overall_scope
+    r = part.get("leading_diag") or {}
+    return {**(r.get("scope") or overall_scope(r.get("results") or [])),
+            "indicators": [{"indicator": x["indicator"], **(x.get("scope") or {})} for x in r.get("results") or [] if x.get("usable")]}
 
 
 _LARGER = ("παίγνιο με περισσότερους από δύο παίκτες ή δύο στρατηγικές", "game with more than two players or two strategies")
@@ -502,6 +596,7 @@ def _unmet(c: dict[str, Any]) -> list[dict[str, Any]]:
     # a workflow that ran and has no figure for one country is a limit of its result, not a workflow that did not run
     rows += [{"type": "country", "item": x["country"], "label": f"{x['name']}: {label(i['workflow'], el)}", "reason_code": i["reason_code"],
               "reason": i["reason"], "supported": False, "explicit": True} for x in c["countries"] for i in x["issues"]]
+    rows += [{"type": "output", **{k: i[k] for k in ("item", "label", "reason_code", "reason")}, "supported": True, "explicit": True} for i in c.get("undisclosed") or []]
     return [{**r, "blocks_completion": _blocks(r)} for r in rows]
 
 
@@ -532,6 +627,12 @@ def violations(c: dict[str, Any], verdict: str | None) -> list[str]:
     o = c.get("outputs")
     if o and set(o["requested"]) - set(o["delivered"]) - {r["item"] for r in unmet}:
         out.append("a requested output is neither delivered nor listed as unmet")
+    items = {r["item"] for r in unmet}
+    for r in c.get("request_plan") or []:         # narrative_disclosed is None until the text exists
+        gone = r["narrative_disclosed"] is False and r["requested_output"] not in items if r["executed"] else not any(
+            r["requested_output"] in (i, f"scenario:{i}") for i in items)
+        if gone:
+            out.append(f"{r['requested_output']} is neither shown nor listed as unmet")
     return out
 
 
@@ -634,6 +735,8 @@ def country_lines(c: dict[str, Any], el: bool) -> list[str]:
         yes, no = (", ".join(label(w, el) for w in x[k]) for k in ("with_result", "without_result"))
         bits = ([f"Τιμές για τη χώρα δίνουν: {yes}." if el else f"Figures for it come from: {yes}."] if yes else [])
         bits += [f"Χωρίς χωριστό αποτέλεσμα για τη χώρα: {no}." if el else f"No separate result for it: {no}."] if no else []
+        free = ", ".join(label(w, el) for w in x.get("not_about_a_country") or [])
+        bits += [f"Δεν αφορά καμία χώρα: {free}." if el else f"About no country: {free}."] if free else []
         if bits:
             L.append((f"Χώρα της ερώτησης: {who}. " if el else f"Country in the question: {who}. ") + " ".join(bits))
     return L
@@ -643,13 +746,22 @@ def _assumed_line(c: dict[str, Any], el: bool) -> list[str]:
     if not c["assumed_sectors"]:
         return []
     s = ", ".join(c["assumed_sectors"])
-    w = [x["label"] for x in c["components"] if x["status"] == "completed" and x["workflow"] not in WP.MULTI_SECTOR and set(x["sectors"]) & set(c["assumed_sectors"])]
+    w = [x["label"] for x in c["components"] if x["status"] == "completed" and x["workflow"] not in (*WP.MULTI_SECTOR, "leading_diagnostic")
+         and set(x["sectors"]) & set(c["assumed_sectors"])]
+    if not w:
+        return []
     names = ", ".join(w)
     if len(w) == 1:
         return [f"Η ροή «{names}» τρέχει για έναν κλάδο κάθε φορά. Δεν όρισες ποιον, οπότε έτρεξε στον κλάδο αναφοράς {s}. Τα αποτελέσματά της αφορούν μόνο αυτόν." if el
                 else f"The workflow \"{names}\" runs on one sector at a time. You named none, so it ran on the reference sector {s}. Its results concern that sector only."]
     return [f"Τρέχουν για έναν κλάδο κάθε φορά: {names}. Δεν όρισες ποιον, οπότε έτρεξαν στον κλάδο αναφοράς {s}. Τα αποτελέσματά τους αφορούν μόνο αυτόν." if el
             else f"These run on one sector at a time: {names}. You named none, so they ran on the reference sector {s}. Their results concern that sector only."]
+
+
+def _applied_line(c: dict[str, Any], el: bool) -> list[str]:
+    """The inputs of the question that a result records as applied, with the workflow that applied each."""
+    return [f"Το σενάριο εφαρμόστηκε: {SC.label(i, el)}, στη ροή «{', '.join(label(w, el) for w in i['workflows'])}»." if el
+            else f"The scenario was applied: {SC.label(i, el)}, in the workflow \"{', '.join(label(w, el) for w in i['workflows'])}\"." for i in c["applied_scenario_inputs"]]
 
 
 # the first words of an answer that is not complete. narrative_conflicts() holds each of them to its status
@@ -661,23 +773,36 @@ def opening(c: dict[str, Any], el: bool) -> str:
     """The first lines of an answer: whether the supported part finished, what is unsupported, what ran and on which sectors."""
     status = c["coverage_status"]
     if status == "complete":
-        return "\n".join(_assumed_line(c, el))
+        return "\n".join([*_applied_line(c, el), *_assumed_line(c, el)])
     if status not in ("complete_with_disclosed_limitations", "incomplete_execution"):
         return ""
     unmet = c["unmet_requests"]
-    bad = [r for r in unmet if r["blocks_completion"]]
-    unsupported = [r for r in unmet if not r["blocks_completion"] and r["type"] != "country" and (not r["supported"] or r["reason_code"] == "UNAPPLIED_SCENARIO")]
-    limits = [r for r in unmet if not r["blocks_completion"] and r["type"] == "workflow" and r not in unsupported]
+    lost = [r for r in unmet if r["type"] == "output" and r["item"] in {x["item"] for x in c.get("undisclosed") or []}]
+    bad = [r for r in unmet if r["blocks_completion"] and r not in lost]
+    # each kind of reason has its own sentence. "Unsupported" is said of a method the application does not have, and of nothing else:
+    # a workflow that exists and was not run, a scenario that was not applied and data that do not exist are not unsupported requests
+    rest = [r for r in unmet if not r["blocks_completion"] and r["type"] not in ("country", "scenario_input", "sector")]
+    by = lambda *codes: [r for r in rest if r["reason_code"] in codes]  # noqa: E731
+    unsupported, preset = by("UNSUPPORTED_METHOD"), by("UNAPPLIED_SCENARIO")
     join = lambda rows: "· ".join(r["label"] for r in rows)  # noqa: E731
-    not_supported = (f"Δεν εκτελέστηκαν τα παρακάτω μη υποστηριζόμενα αιτήματα: {join(unsupported)}." if el
-                     else f"These unsupported requests did not run: {join(unsupported)}.") if unsupported else ""
+    first = [DONE_EL if el else DONE_EN] if status != "incomplete_execution" else [OPEN_EL if el else OPEN_EN]
     if status == "incomplete_execution":
-        first = OPEN_EL if el else OPEN_EN
         if bad:
-            first += f" Δεν εκτελέστηκαν ή απέτυχαν: {join(bad)}." if el else f" Did not run or failed: {join(bad)}."
-    else:
-        first = DONE_EL if el else DONE_EN
-    L = [f"{first} {not_supported}".strip()]
+            first.append(f"Δεν εκτελέστηκαν ή απέτυχαν: {join(bad)}." if el else f"Did not run or failed: {join(bad)}.")
+        if lost:
+            first.append(f"Υπολογίστηκαν, αλλά δεν παρουσιάζονται στο κείμενο: {join(lost)}." if el else f"Computed, but not shown in the text: {join(lost)}.")
+    if unsupported:
+        first.append(f"Δεν εκτελέστηκαν τα παρακάτω μη υποστηριζόμενα αιτήματα: {join(unsupported)}." if el else f"These unsupported requests did not run: {join(unsupported)}.")
+    L = [" ".join(first)]
+    if by("MISSING_DATA"):
+        L.append(f"Δεν υπάρχουν δεδομένα για: {join(by('MISSING_DATA'))}." if el else f"There are no data for: {join(by('MISSING_DATA'))}.")
+    if preset:
+        L.append(f"Υποστηρίζεται, αλλά δεν εκτελέστηκε: {join(preset)}. Δέχεται μόνο προκαθορισμένα σενάρια, όχι τις τιμές της ερώτησης." if el
+                 else f"Supported, but not run: {join(preset)}. It takes preset scenarios only, not the values of the question.")
+    if by("CLARIFICATION_REQUIRED"):
+        L.append(f"Χρειάζονται στοιχεία που η ερώτηση δεν έδωσε: {join(by('CLARIFICATION_REQUIRED'))}." if el
+                 else f"These need information that the question did not give: {join(by('CLARIFICATION_REQUIRED'))}.")
+    limits = by("WORKFLOW_LIMIT", "SIDE_EFFECT_BLOCKED")
     if limits:
         L.append(f"Ένα γενικό αίτημα δεν περιλαμβάνει: {join(limits)}. Οι λόγοι βρίσκονται στο τέλος." if el
                  else f"A general request does not include: {join(limits)}. The reasons are at the end.")
@@ -688,6 +813,7 @@ def opening(c: dict[str, Any], el: bool) -> str:
         one = len(c["executed_workflows"]) == 1
         L.append(f"{'Εκτελέστηκε' if one else 'Εκτελέστηκαν'}: {ran}. {'Αναλύθηκε' if len(c['analyzed_sectors']) == 1 else 'Αναλύθηκαν'}: {_sector_phrase(c, el)}." if el
                  else f"Ran: {ran}. Analysed: {_sector_phrase(c, el)}.")
+    L += _applied_line(c, el)
     un = c["unapplied_scenario_inputs"]
     if un and c["executed_workflows"]:
         s = "· ".join(SC.label(i, el) for i in un)
@@ -703,6 +829,7 @@ def opening(c: dict[str, Any], el: bool) -> str:
 
 
 RAN_EL, RAN_EN, NOT_RUN_EL, NOT_RUN_EN = "## Τι εκτελέστηκε", "## What ran", "## Τι δεν εκτελέστηκε", "## What did not run"
+LOST_EL, LOST_EN, DATA_EL, DATA_EN = "## Τι υπολογίστηκε και δεν παρουσιάζεται", "## What was computed and is not shown", "## Περιορισμοί δεδομένων", "## Data limitations"
 
 
 def closing(c: dict[str, Any], el: bool) -> str:
@@ -719,8 +846,10 @@ def closing(c: dict[str, Any], el: bool) -> str:
     if c["not_executed"]:
         L += [NOT_RUN_EL if el else NOT_RUN_EN]
         L += [f"• {m['label']} ({CODE_LABELS[m['reason_code']][0 if el else 1]}): {m['reason'].rstrip('. ')}." for m in c["not_executed"]] + [""]
+    if c.get("undisclosed"):
+        L += [LOST_EL if el else LOST_EN] + [f"• {i['label']} ({CODE_LABELS[i['reason_code']][0 if el else 1]}): {i['reason']}." for i in c["undisclosed"]] + [""]
     if c["data_limitations"]:
-        L += ["## Περιορισμοί δεδομένων" if el else "## Data limitations"] + [f"• {d['text'][:1].upper()}{d['text'][1:]}." for d in c["data_limitations"]] + [""]
+        L += [DATA_EL if el else DATA_EN] + [f"• {d['text'][:1].upper()}{d['text'][1:]}." for d in c["data_limitations"]] + [""]
     if c["suggested_question"]:
         L.append(f"Μια μικρή επόμενη ερώτηση που απαντιέται πλήρως: «{c['suggested_question']}»" if el
                  else f"A small next question that can be answered in full: \"{c['suggested_question']}\"")
@@ -788,4 +917,90 @@ def narrative_conflicts(c: dict[str, Any], text: str) -> list[str]:
             if re.search(name, s, re.I) and re.search(_RAN, s, re.I) and not _NOT.search(s) and m["workflow"].split(" [")[0] not in c["executed_workflows"]:
                 out.append(f"the text says that {m['workflow']} ran")
                 break
+    return out + _support_conflicts(c, text) + _scenario_conflicts(c, text) + _scope_conflicts(c, text)
+
+
+_CALLS_UNSUPPORTED = re.compile(r"μη\s+υποστηριζόμεν\w*|δεν\s+υποστηρίζ\w+|\bunsupported\b|\bnot\s+supported\b", re.I)
+
+
+def _support_conflicts(c: dict[str, Any], text: str) -> list[str]:
+    """A workflow of the application that the text calls unsupported."""
+    known = {m["label"]: m["workflow"] for m in c["not_executed"] if m["supported"]}
+    known.update({label(w, c["language"] == "el"): w for w in [*c["executed_workflows"], *c["also_covered"]]})
+    out = []
+    for s in _sentences(text):
+        if not _CALLS_UNSUPPORTED.search(s):
+            continue
+        listed = s.split(": ", 1)[1].rstrip(".").split("· ") if ": " in s else []
+        for name, w in known.items():
+            if (s.startswith(f"• {name} (") if s.startswith("•") else name in listed if listed else re.search(rf"(?<!\w){re.escape(name)}(?!\w)", s, re.I)):
+                out.append(f"the text calls {w} unsupported, the record says it is supported")
+    return list(dict.fromkeys(out))
+
+
+def _sentences(text: str) -> list[str]:
+    return re.split(r"(?<=[.;!?])\s+|\n+", text)
+
+
+_SCENARIO, _APPLIED = re.compile(r"\bσενάρι\w+|\bscenarios?\b", re.I), re.compile(r"εφαρμόστηκ\w+|εφαρμόσαμε|\b(?:was|were|is|has\s+been)\s+(?:not\s+)?applied\b", re.I)
+
+
+def _scenario_conflicts(c: dict[str, Any], text: str) -> list[str]:
+    """The scenario in the record and in the words. The one source is what the results record as applied: each input that was asked
+    for is applied or not, never both and never neither, and the text names it on the same side."""
+    asked = {(i["parameter"], i["value"]) for i in c["scenario_inputs"]}
+    yes, no = ({(i["parameter"], i["value"]) for i in c[k]} for k in ("applied_scenario_inputs", "unapplied_scenario_inputs"))
+    out = []
+    if yes & no or yes | no != asked:
+        out.append("the record does not say for every scenario input whether it was applied")
+    if not asked or not c["executed_workflows"]:
+        return out
+    said = [x for x in _sentences(text) if _SCENARIO.search(x) and _APPLIED.search(x)]
+    said_no = " ".join(x for x in said if _NOT.search(x))
+    said_yes = " ".join(x for x in said if not _NOT.search(x))
+    if said_yes and not yes:
+        out.append("the text says the scenario was applied, no result records it")
+    if said_no and not no:
+        out.append("the text says the scenario was not applied, the record says it was")
+    if c["coverage_status"] in ("complete_with_disclosed_limitations", "incomplete_execution"):
+        out += [f"the text does not say that {i['label']} was not applied" for i in c["unapplied_scenario_inputs"] if i["label"] not in said_no]
+        out += [f"the text does not name the applied input {i['label']}" for i in c["applied_scenario_inputs"] if i["label"] not in text or i["label"] in said_no]
+    return out
+
+
+_SECTOR_NAMED = re.compile(r"(?:\bκλάδο(?:ς|υ)?|\bκλάδους|\bsectors?)\s+([A-S](?:\d\d)?(?:-[A-S]?\d*)?)(?![\w])")
+
+
+def _scope_conflicts(c: dict[str, Any], text: str) -> list[str]:
+    """The scope of the leading indicators in the words against the structured result: no sector and no area that the result does
+    not have, each indicator with its own scope, and no claim that an aggregate ran on a sector."""
+    sc = (c.get("scopes") or {}).get("leading_diagnostic")
+    if not sc or "leading_diagnostic" not in c["executed_workflows"]:
+        return []
+    from . import leading_diagnostic as LD
+    el = c["language"] == "el"
+    name = label("leading_diagnostic", el)
+    title = name[:1].upper() + name[1:]
+    ends = "|".join(re.escape(h) for h in (RAN_EL, RAN_EN, NOT_RUN_EL, NOT_RUN_EN, LOST_EL, LOST_EN, DATA_EL, DATA_EN))
+    others = "|".join(re.escape(x["label"][:1].upper() + x["label"][1:]) for x in c["components"] if x["workflow"] != "leading_diagnostic")
+    if f"## {title}\n" in text:
+        body = re.split(rf"\n(?=(?:{ends})\b)" + (rf"|\n(?=## (?:{others})\n)" if others else ""), text.split(f"## {title}\n", 1)[1])[0]
+    else:
+        body = text.replace(opening(c, el), "").replace(closing(c, el), "") if len(c["components"]) == 1 else ""
+    out = []
+    for s in sorted(set(_SECTOR_NAMED.findall(body)) - set(sc["sectors"])):
+        out.append(f"the text gives the leading indicators sector {s}, the result has {', '.join(sc['sectors']) or 'no sector'}")
+    names = G.GEO_EL if el else LD.GEO_EN
+    said = {n for n in names.values() if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", body)}
+    real = {names.get(g, G.country(g) if el else g) for g in sc["geographies"]}
+    out += [f"the text gives the leading indicators the area {n}, the result does not" for n in sorted(said - real)]
+    if body:
+        for x in sc["indicators"]:
+            rec = {k: v for k, v in x.items() if k != "indicator"}
+            own = G._indicator_scope(rec) if el else LD.indicator_scope({"scope": rec})
+            if own not in body:
+                out.append(f"the text does not give the scope of {x['indicator']} ({own})")
+    for s in (text.replace(body, "") if body else text).split("\n"):
+        if name in s and re.search(r"κλάδο αναφοράς|reference sector", s) and sc["aggregation_level"] == "aggregate":
+            out.append("the text says the leading indicators ran on a reference sector, the result covers groups of countries")
     return out

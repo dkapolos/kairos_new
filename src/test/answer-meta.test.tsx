@@ -151,6 +151,61 @@ describe("coverage panel", () => {
     expect(row(box, "Ερώτηση που απαντιέται πλήρως")).toHaveTextContent("MC-3");
   });
 
+  it("lists the results inside a larger answer and those that its text does not show", () => {
+    const output = (requested_output: string, label: string, shown: boolean, executed = true) => ({
+      requested_output,
+      label,
+      kind: "result" as const,
+      executed,
+      narrative_disclosed: shown,
+    });
+    render(
+      <CoveragePanel
+        coverage={{
+          ...limits,
+          coverage_status: "incomplete_execution",
+          components: [
+            {
+              workflow: "showcase",
+              label: "επίδειξη πλαισίου",
+              sectors: ["M"],
+              status: "completed",
+            },
+            { workflow: "rl_evaluation", label: "αξιολόγηση RL", sectors: [], status: "completed" },
+          ],
+          request_plan: [
+            output("showcase", "επίδειξη πλαισίου", true),
+            output("fixed_game_nash", "ισορροπία Nash του σταθερού παιγνίου", true),
+            output("robustness_vecm", "έλεγχος robustness, VECM", false),
+            output("user_game", "το δικό σου παίγνιο 2×2", true, false),
+          ],
+          undisclosed: [
+            { item: "robustness_vecm", label: "έλεγχος robustness, VECM", reason: "υπολογίστηκε" },
+          ],
+          countries: [
+            {
+              country: "GRC",
+              name: "Ελλάδα",
+              with_result: ["showcase"],
+              without_result: [],
+              not_about_a_country: ["rl_evaluation"],
+            },
+          ],
+        }}
+      />,
+    );
+    const box = screen.getByTestId("coverage") as HTMLDetailsElement;
+    const given = row(box, "Ζητούμενα που δόθηκαν");
+    expect(given).toHaveTextContent("ισορροπία Nash του σταθερού παιγνίου");
+    expect(given).not.toHaveTextContent("VECM");
+    expect(given).not.toHaveTextContent("το δικό σου παίγνιο");
+    expect(given).not.toHaveTextContent("επίδειξη πλαισίου");
+    expect(row(box, "Υπολογίστηκαν, αλλά δεν παρουσιάζονται στο κείμενο")).toHaveTextContent(
+      "έλεγχος robustness, VECM",
+    );
+    expect(row(box, "Χώρα της ερώτησης")).toHaveTextContent("Δεν αφορά καμία χώρα: αξιολόγηση RL");
+  });
+
   it("says why a requested sector was not analysed", () => {
     render(
       <CoveragePanel

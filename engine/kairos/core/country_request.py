@@ -133,7 +133,9 @@ _SHOWCASE_KEYS = (("forecast", "growth"), ("nowcast", "crisis_prob"), ("supply_c
 # Estimates over all countries, and where their payload sits. Some also list countries; the rest have no figure for one of them.
 _POOLED = {"institutions": None, "cross_country": "cross_country", "cross_sector": None, "convergence": "convergence", "governance": None,
            "recovery": "recovery", "quarterly_resilience": "quarterly_resilience", "bootstrap_mcs": None, "robustness": None,
-           "variable_analysis": None, "stress_test": None, "mc2_backtest": None, "resilience": "resilience"}
+           "variable_analysis": None, "stress_test": None, "mc2_backtest": None, "resilience": "resilience", "leading_diagnostic": None}
+# results about no country at all: a simulated market
+_NO_COUNTRY = ("rl_evaluation",)
 
 
 def values(part: dict[str, Any], iso: str) -> dict[str, float] | list[dict[str, Any]] | None:
@@ -186,7 +188,8 @@ def applies(sid: str) -> bool:
 
 
 def results(question: str, parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """For every country the question asks about: the workflows whose result has figures for it, and those that have none."""
+    """For every country the question asks about: the workflows whose result has figures for it, those that have none, and, where
+    there are any, those that are about no country."""
     out = []
     for iso in extract(question):
         yes, no = [], []
@@ -194,7 +197,8 @@ def results(question: str, parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
             sid = p.get("skill_id")
             if applies(sid):
                 (yes if has_result(p, iso) else no).append(sid)
-        out.append({"country": iso, "with_result": yes, "without_result": no})
+        free = [p["skill_id"] for p in parts if p.get("skill_id") in _NO_COUNTRY]
+        out.append({"country": iso, "with_result": yes, "without_result": no, **({"not_about_a_country": free} if free else {})})
     return out
 
 

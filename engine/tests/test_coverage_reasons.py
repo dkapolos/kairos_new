@@ -28,11 +28,14 @@ def test_a_general_request_runs_every_read_only_workflow_and_declares_the_rest(w
     ran = b["coverage"]["executed_workflows"]
     assert ran == [*WP.COMBINABLE, *WP.GENERAL] and set(ran) == world.workflows()
     assert outcome(b) == ("complete_with_disclosed_limitations", "sound_with_disclosed_limits")
-    assert b["text"].startswith(DONE) and "+20% για 12 μήνες" in b["text"].split("\n")[0] and "+10%" in b["text"].split("\n")[0]
+    # the first words say that the supported part finished; the scenario and the preset stress test are never called "unsupported"
+    assert b["text"].startswith(COV.DONE_EL + "\n") and "μη υποστηριζόμεν" not in b["text"].split("##")[0]
+    applied = next(ln for ln in b["text"].split("\n") if ln.startswith("Το σενάριο δεν εφαρμόστηκε"))
+    assert "+20% για 12 μήνες" in applied and "+10%" in applied and "Υποστηρίζεται, αλλά δεν εκτελέστηκε: σενάριο πίεσης." in b["text"]
     c = codes(b)
     assert c["imported_input_cost"] == c["energy_price"] == c["stress_test"] == "UNAPPLIED_SCENARIO"
     assert c["digital_twin"] == c["twin_montecarlo"] == c["news"] == "SIDE_EFFECT_BLOCKED"
-    assert c["dgp_benchmark"] == c["dgp_novelty"] == "WORKFLOW_LIMIT" and c["startup_scaleup"] == "CLARIFICATION_REQUIRED"
+    assert c["dgp_benchmark"] == c["dgp_novelty"] == "WORKFLOW_LIMIT" and c["startup_scaleup"] == c["user_game"] == "CLARIFICATION_REQUIRED"
     assert not set(c.values()) & {"ROUTING_ERROR", "EXECUTION_ERROR"}
     assert "NEWS_WRITE" not in world.workflows(), "the full recommendation must not add to the news store inside a plan"
 

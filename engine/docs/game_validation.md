@@ -96,7 +96,7 @@ payoff, dominance or sum changed.
 - Two players with two strategies each, static, complete information. Matrices, Markdown tables and prose are not read.
 - The fixed game is searched for pure-strategy equilibria only. Its payoffs are set by the system and are not estimates.
 - For a crisis level between 0.5 and 2/3 the fixed game has two asymmetric equilibria. `core/risk_scoring.py::nash_payoff` uses
-  the first one, (EXPAND, EXIT), in the small competition penalty of the investment ranking. This is a modelling choice of
-  another workflow and was left as it is.
+  the first one, (EXPAND, EXIT), in the small competition penalty of the investment ranking. No document says which of the two it
+  should follow, so this is an open decision, with its effect on the ranking, in `docs/integrated_request.md`.
 - "Is this a game of the user's own?" and "which results are asked for?" are decided by rules on Greek and English
   phrasings. An unusual wording can be missed; `coverage.outputs` shows what was understood.

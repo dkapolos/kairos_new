@@ -87,6 +87,34 @@ BLOCKS = ("forecast", "nowcast", "supply_chain", "cross_sector", "valuation", "c
           "governance", "cross_country", "convergence", "mc2_backtest", "mc3_bootstrap", "variable_analysis")
 
 
+def showcase_blocks():
+    """What each step of the showcase returns, in its real shape and with invented numbers: a step that returns nothing is a step
+    without a result (core/coverage.py), so the stub must return something."""
+    st = _state("M", "2026Q4")
+    cp = {c: 0.4 for c in ("GRC", "EST", "DEU")}
+    r = {
+        "forecast": {"forecast": st["forecast"]}, "nowcast": {"nowcast": {**st["nowcast"], "crisis_prob": cp}}, "supply_chain": {"supply_chain": st["supply_chain"]},
+        "cross_sector": {"cross_sector": {"sectors": ["C", "J", "K", "M"], "granger": [{"cause": "J", "effect": "M", "significant": True}], "spillover": {"overall": {"r2": 0.91}}}},
+        "valuation": {"npv": st["npv"]}, "competition": {"game_theory": st["game_theory"], "competitive_rl": st["competitive_rl"]},
+        "robustness": {"robustness": {
+            "sector": "M", "country_for_timeseries": "EST", "fmols": {"betas": [0.21, 0.33], "n": 26, "r2": 0.95},
+            "vecm": {"cointegration_vector": [1.0, -2.5, 0.7], "variables": ["VA_Q", "EMP", "I_GFCF"], "alpha_adjustment": [-0.11, 0.0, 0.0], "coint_rank": 1, "n": 27},
+            "gmm": {"persistence_rho": 0.74, "pvalues": {"d_lag_dep": 0.03}, "n": 60}, "hansen": {"gamma_star": 1200.5, "regime_low_slope": 0.4, "regime_high_slope": 0.1, "f_stat": 12.3, "n": 81}}},
+        "source_diagnostic": {"n_sources": 2, "keep": ["GDELT"], "table": [{"source": "GDELT", "unique_variance": 0.61}, {"source": "ESI", "unique_variance": 0.17}]},
+        "resilience_annual": {"regression": {"r2": 0.364, "n": 23}, "most_resilient_voc": "CME"},
+        "resilience_walkforward": {"mean_spearman_rho": 0.21, "folds": [{}, {}], "verdict": "weak generalization"},
+        "resilience_quarterly": {"r2": 0.18, "n_observations": 88, "r2_ci_low": 0.05, "r2_ci_high": 0.52}, "recovery": {"r2": 0.09, "censored_share": 0.2},
+        "governance": {"r2_governance_index": 0.13, "direction": "no clear direction", "year": 2019, "n_cells": 23, "indicators": ["a", "b"]},
+        "cross_country": {"countries": ["GRC", "EST", "DEU"], "n_significant_links": 2, "n_years": 27, "network_leaders": [{"country": "DEU", "leads_n": 2}],
+                          "top_bilateral": [{"a": "DEU", "b": "EST", "corr": 0.88}]},
+        "convergence": {"verdict": "neither explains much", "delta_r2_voc_beyond_gdp": 0.01, "base_year": 2000, "n_cells": 23},
+        "mc2_backtest": {"n_sims": 4000, "converged": True, "crisis_years": [2009, 2012, 2020], "metrics": {"detection_rate": {"mean": 0.64}, "fp_rate": {"mean": 0.05}}},
+        "mc3_bootstrap": {"by_voc": {"CME": {"mean": 88.7, "ci_low": 82.0, "ci_high": 93.0}, "MME": {"mean": 66.1, "ci_low": 34.0, "ci_high": 84.0}}},
+        "variable_analysis": {"pair": "VA_Q vs I_RD", "fe_loglog_elasticity": 0.31, "level_correlation": 0.96, "n_obs": 625, "n_countries": 24}}
+    assert list(r) == list(BLOCKS)
+    return {b: {"ok": True, "result": v} for b, v in r.items()}
+
+
 @pytest.fixture
 def world(no_network, monkeypatch, tmp_path):
     """The application with stubbed analytics; .ran lists what was actually executed, as (workflow, sector)."""
@@ -107,8 +135,7 @@ def world(no_network, monkeypatch, tmp_path):
 
     def run_showcase(sector="M", quarter="2026Q4", live=True, on_progress=None):
         ran.append(("showcase", sector))
-        return {"sector": sector, "blocks": {b: {"ok": True, "result": {}} for b in BLOCKS},
-                "key_findings": ["Forecast: highest expected growth EST (+1.6%), lowest GRC (-5.2%)."],
+        return {"sector": sector, "blocks": showcase_blocks(), "key_findings": [],
                 "summary": {"blocks_run": 18, "blocks_ok": 18, "blocks_failed": 0}}
 
     def analyze(codes, sector="C"):
@@ -138,9 +165,12 @@ def world(no_network, monkeypatch, tmp_path):
 
     def diagnose_leading(news_sector="M", **kw):
         ran.append(("leading_diagnostic", news_sector))
-        return {"results": [{"indicator": "OECD_CLI", "usable": True, "separation_sd": 0.62, "verdict": "LEADS (elevated pre-crisis)"},
+        return {"results": [{"indicator": "OECD_CLI", "usable": True, "separation_sd": 0.62, "verdict": "LEADS (elevated pre-crisis)",
+                             "scope": {"geography": "EA20", "sector": None, "aggregation_level": "aggregate", "months": 310, "period": ["2001-01-31", "2026-10-31"],
+                                       "crises": ["2008 GFC", "2020 COVID", "2022 Energy"]}},
                             {"indicator": "NewsSentiment", "usable": False, "note": "too short"}],
-                "best_indicator": "OECD_CLI", "best_separation": 0.62, "summary": "At least one leading indicator separates pre-crisis from calm."}
+                "best_indicator": "OECD_CLI", "best_separation": 0.62, "scope": {"aggregation_level": "aggregate", "geographies": ["EA20"], "sectors": []},
+                "summary": "At least one leading indicator separates pre-crisis from calm."}
 
     def bootstrap_ci(sector, n_boot=400):
         ran.append(("bootstrap_mcs", sector))

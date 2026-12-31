@@ -128,94 +128,103 @@ def _trim(state: dict) -> dict:
 
 
 def _key_findings(blocks: dict, verdict: dict | None = None) -> list[str]:
-    """One headline line per capability, pulled from its result — so the chat
+    """One headline line per output, pulled from its result — so the chat
     answer SHOWS numbers, not just 'it ran'. The verdict line (when computable) comes first;
     every money figure carries its unit (EUR million)."""
-    from .verdict import money
-    f = []
-    if verdict:
-        f.append(verdict["headline"])
-    def g(name):
-        b = blocks.get(name, {})
-        return b.get("result") if b.get("ok") else None
+    return [text for _, text in findings(blocks, verdict)]
 
-    r = g("forecast")
-    if isinstance(r, dict) and r.get("forecast"):
-        gr = r["forecast"].get("annual_growth", {})
-        if gr:
-            top = max(gr, key=gr.get); lo = min(gr, key=gr.get)
-            f.append(f"Forecast: highest expected growth {top} ({gr[top]:+.1%}), "
-                     f"lowest {lo} ({gr[lo]:+.1%}).")
-    r = g("nowcast")
-    if isinstance(r, dict) and r.get("nowcast"):
-        nc = r["nowcast"]
-        cp = nc.get("crisis_prob")
-        if isinstance(cp, dict) and cp:
-            vals = [float(v) for v in cp.values()]
-            mean_cp = sum(vals) / len(vals)
-            on_alert = sum(1 for v in vals if v >= 0.4)
-            f.append(f"Crisis nowcast: mean crisis probability {mean_cp:.0%} across "
-                     f"{len(vals)} countries, {on_alert} on elevated alert; "
-                     f"sources {', '.join(nc.get('sources', [])[:4])}.")
-        else:
-            sig = nc.get("crisis_probability", "—")
-            sig = f"{float(sig):.0%}" if isinstance(sig, (int, float)) else sig
-            f.append(f"Crisis nowcast: macro crisis signal {sig}; "
-                     f"sources {', '.join(nc.get('sources', [])[:4])}.")
-    r = g("supply_chain")
-    if isinstance(r, dict) and r.get("supply_chain"):
-        sc = r["supply_chain"]
-        rs = sc.get("risk_score", {})
-        if rs:
-            worst = max(rs, key=rs.get)
-            bn = sc.get("bottlenecks", [])
-            f.append(f"Supply chain: highest-risk node {worst} (risk {rs[worst]}), "
-                     f"bottlenecks {', '.join(bn) if bn else 'none'}.")
-    r = g("cross_sector")
-    if isinstance(r, dict) and r.get("cross_sector"):
-        cs = r["cross_sector"]
-        sig_links = [gl for gl in cs.get("granger", []) if gl.get("significant")]
-        f.append(f"Spillovers: R²={cs.get('spillover', {}).get('overall', {}).get('r2','—')}, "
-                 f"{len(sig_links)} significant Granger links.")
-    r = g("valuation")
-    if isinstance(r, dict) and r.get("npv"):
-        npv = r["npv"]
-        best = max(npv, key=lambda c: npv[c].get("expanded_npv", 0) if isinstance(npv[c], dict) else 0)
-        ev = npv[best].get("expanded_npv")
-        f.append(f"Valuation: highest expanded NPV {best} ({money(ev) if isinstance(ev, (int, float)) else '—'}); "
-                 f"absolute NPV scales with sector size, so this is the largest opportunity, not necessarily "
-                 f"the best-risk-adjusted one.")
-    r = g("competition")
-    if isinstance(r, dict) and r.get("competitive_rl"):
-        f.append(f"Competition (RL, sector-level pricing/output posture): "
-                 f"'{r['competitive_rl'].get('recommended_competitive_stance','—')}'.")
-    r = g("resilience_annual")
-    if isinstance(r, dict):
-        reg = r.get("regression", {}) if isinstance(r, dict) else {}
-        f.append(f"Institutional resilience (annual): VoC R²={reg.get('r2','—')}, "
-                 f"most resilient {r.get('most_resilient_voc','—')}.")
-    r = g("resilience_quarterly")
-    if isinstance(r, dict) and "r2" in r:
-        f.append(f"Resilience (quarterly, 5 crises, n={r.get('n_observations','—')}): "
-                 f"R²={r.get('r2')} CI[{r.get('r2_ci_low')},{r.get('r2_ci_high')}].")
-    r = g("recovery")
-    if isinstance(r, dict) and "r2" in r:
-        f.append(f"Recovery speed: VoC R²={r.get('r2')}.")
-    r = g("governance")
-    if isinstance(r, dict) and "r2_governance_index" in r:
-        f.append(f"Governance (WGI): index R²={r.get('r2_governance_index')} "
-                 f"— {r.get('direction','')}.")
-    r = g("convergence")
-    if isinstance(r, dict) and "verdict" in r:
-        f.append(f"Convergence test: {r.get('verdict')}.")
-    r = g("mc2_backtest")
-    if isinstance(r, dict) and r.get("metrics"):
-        m = r["metrics"]
-        f.append(f"MC-2 backtest ({r.get('n_sims','—')} sims): detection "
-                 f"{m['detection_rate']['mean']:.0%}, FP {m['fp_rate']['mean']:.0%}.")
-    r = g("variable_analysis")
-    if isinstance(r, dict) and r.get("pair"):
-        f.append(f"Econometrics {r['pair']}: elasticity "
-                 f"{r.get('fe_loglog_elasticity','—')}, "
-                 f"corr {r.get('level_correlation','—')}.")
-    return f
+
+def findings(blocks: dict, verdict: dict | None = None, skip: tuple[str, ...] = ()) -> list[tuple[str | None, str]]:
+    """(output id, line) for every output of every step that gave a result, the verdict first with no id. The numbers are those
+    of request_plan.step_values, so a line and the request plan can never show two different figures. ``skip``: steps whose own
+    workflow answers elsewhere in the same answer."""
+    from .request_plan import step_values
+    out: list[tuple[str | None, str]] = [(None, verdict["headline"])] if verdict else []
+    for step, block in blocks.items():
+        if not block.get("ok") or step in skip:
+            continue
+        r = block.get("result")
+        for output, v in step_values(step, r).items():
+            if v is None:
+                continue
+            try:
+                out.append((output, _failed(output, v["error"]) if "error" in v else _LINES[output](v, r)))
+            except (KeyError, IndexError, TypeError, AttributeError):      # an unusual result: no line, and the request plan reports the omission
+                continue
+    return out
+
+
+def _failed(output: str, error: str) -> str:
+    from .coverage import public_message
+    from .request_plan import OUTPUT_LABELS
+    name = OUTPUT_LABELS[output][1]
+    return f"{name[:1].upper()}{name[1:]}: no result (\"{public_message(error).rstrip('. ')}\")."
+
+
+def _nowcast_line(v: dict, r: dict) -> str:
+    return (f"Crisis nowcast: mean crisis probability {v['mean']:.0%} across {v['countries']} countries, {v['elevated']} on elevated alert; "
+            f"sources {', '.join(r['nowcast'].get('sources', [])[:4])}.")
+
+
+def _supply_line(v: dict, r: dict) -> str:
+    top, bn = v["highest"], r["supply_chain"].get("bottlenecks", [])
+    return f"Supply chain: highest-risk node {top['country']} (risk {top['value']} out of 100), bottlenecks {', '.join(bn) if bn else 'none'}. Supplier shares are simulated."
+
+
+def _valuation_line(v: dict, r: dict) -> str:
+    from .verdict import money
+    return (f"Valuation: highest expanded NPV {v['highest']['country']} ({money(v['highest']['value'])}); absolute NPV scales with sector size, "
+            "so this is the largest opportunity, not necessarily the best-risk-adjusted one.")
+
+
+def _fixed_game_line(v: dict, r: dict) -> str:
+    from .game_context import fixed_game_equilibria
+    return (f"Nash equilibrium: KAIROS's own fixed game (EXPAND, HOLD, EXIT) {fixed_game_equilibria({'nash_equilibria': v['equilibria']}, False)}, "
+            f"at crisis level {v['crisis_level']}. The payoffs are set by the system, they are not estimates, and equilibria in mixed strategies were not searched.")
+
+
+def _network_line(v: dict, r: dict) -> str:
+    lead, top = v.get("leader"), v.get("strongest_pair")
+    return (f"Cross-country spillovers ({v['countries']} countries, common European trend removed): {v['n_significant_links']} statistically significant Granger links"
+            + (f", most of them from {lead['country']} ({lead['leads_n']})" if lead else "") + "."
+            + (f" Strongest correlation: {top['a']} and {top['b']} ({top['corr']})." if top else "") + " No causal effect is shown.")
+
+
+def _gmm_line(v: dict, r: dict) -> str:
+    p = (v.get("pvalues") or {}).get("d_lag_dep")
+    return f"Robustness check, Arellano–Bond GMM (all countries, n={v['n']}): persistence coefficient {v['persistence_rho']}" + (f", p={p}" if p is not None else "") + "."
+
+
+# output of a step -> its line, from the numbers of request_plan.step_values and, for context only, the step's own result
+_LINES: dict[str, Callable[[dict, dict], str]] = {
+    "growth_forecast": lambda v, r: (f"Forecast: highest expected growth {v['highest']['country']} ({v['highest']['value']:+.1%}), "
+                                     f"lowest {v['lowest']['country']} ({v['lowest']['value']:+.1%})."),
+    "crisis_probability": _nowcast_line, "supply_risk_index": _supply_line,
+    "sector_spillovers": lambda v, r: f"Cross-sector spillovers: R²={v['r2']}, {v['significant_granger_links']} statistically significant Granger links.",
+    "expanded_npv": _valuation_line, "fixed_game_nash": _fixed_game_line,
+    "rl_stance": lambda v, r: f"Competition, stance of the RL policy (not of the game's equilibrium): '{v['recommended_competitive_stance']}'.",
+    "robustness_fmols": lambda v, r: (f"Robustness check, FMOLS ({v['country']}, n={v['n']}): long-run coefficients {v['betas'][0]} for employment and {v['betas'][1]} for "
+                                      f"investment, R²={v['r2']}."),
+    "robustness_vecm": lambda v, r: (f"Robustness check, VECM ({v['country']}, n={v['n']}): cointegration vector "
+                                     + ", ".join(f"{n} {b}" for n, b in zip(v.get("variables") or [], v["cointegration_vector"]))
+                                     + f"; adjustment speed of the first variable {v['alpha_adjustment'][0]}. The single cointegrating relation is fixed in advance."),
+    "robustness_gmm": _gmm_line,
+    "robustness_hansen": lambda v, r: (f"Robustness check, Hansen threshold (all countries, n={v['n']}): investment threshold {v['gamma_star']} in national currency, employment slope "
+                                       f"{v['regime_low_slope']} below and {v['regime_high_slope']} above it, F={v['f_stat']}."),
+    "source_contribution": lambda v, r: (f"Contribution of the nowcast sources ({v['n_sources']} sources): "
+                                         + (f"distinct information comes from {', '.join(v['keep'])}." if v["keep"] else "none gives clearly distinct information.")
+                                         + " Share of variance that the other sources do not explain: " + ", ".join(f"{n} {x}" for n, x in v["unique_variance"].items()) + "."),
+    "annual_resilience": lambda v, r: f"Institutional resilience (annual): VoC R²={v['r2']}, most resilient {v.get('most_resilient_voc', '—')}.",
+    "walk_forward": lambda v, r: (f"Out-of-sample resilience ({v['held_out_crises']} held-out crises): mean rank correlation {v['mean_spearman_rho']}, "
+                                  f"{v.get('verdict') or 'no verdict'}. The sample is small."),
+    "quarterly_r2": lambda v, r: f"Resilience (quarterly, n={v.get('n_observations', '—')}): R²={v['r2']}, 95% CI [{v.get('r2_ci_low')}, {v.get('r2_ci_high')}].",
+    "recovery_speed": lambda v, r: f"Recovery speed: VoC R²={v['r2']}.",
+    "governance_r2": lambda v, r: f"Governance (WGI): index R²={v['r2_governance_index']} — {v.get('direction', '')}.",
+    "country_network": _network_line,
+    "convergence_verdict": lambda v, r: (f"Convergence test: {v['verdict']}"
+                                         + (f" (R² added by the VoC types: {v['delta_r2_voc_beyond_gdp']})" if v.get("delta_r2_voc_beyond_gdp") is not None else "") + "."),
+    "mc2_metrics": lambda v, r: f"MC-2 backtest ({v['n_sims']} sims): detection {v['detection_rate']:.0%}, FP {v['fp_rate']:.0%}.",
+    "mc3_intervals": lambda v, r: ("Bootstrap 95% intervals (MC-3) of the mean resilience score: "
+                                   + ", ".join(f"{k} {d['mean']} [{d['ci_low']}, {d['ci_high']}]" for k, d in v["by_voc"].items()) + "."),
+    "variable_pair": lambda v, r: f"Econometrics {v['pair']}: elasticity {v.get('fe_loglog_elasticity', '—')}, corr {v.get('level_correlation', '—')}.",
+}

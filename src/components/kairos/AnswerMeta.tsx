@@ -49,11 +49,27 @@ export type Coverage = {
   assumed_sectors?: string[];
   applied_scenario_inputs?: Input[];
   unapplied_scenario_inputs?: Input[];
-  countries?: { country: string; name?: string; with_result: string[]; without_result: string[] }[];
+  countries?: {
+    country: string;
+    name?: string;
+    with_result: string[];
+    without_result: string[];
+    not_about_a_country?: string[];
+  }[];
   sector_issues?: { sector: string; reason_code: ReasonCode; reason: string }[];
   data_limitations?: { input: string; text: string }[];
   /** the single results of a user's own game: what the question asks for and what the solution contains */
   outputs?: { requested: string[]; delivered: string[]; labels: Record<string, string> };
+  /** every single output of a larger request: whether it has a result and whether the text shows it (engine: core/request_plan.py) */
+  request_plan?: {
+    requested_output: string;
+    label: string;
+    kind: "result" | "scenario_input" | "method" | "report";
+    executed: boolean;
+    narrative_disclosed: boolean | null;
+  }[];
+  /** outputs that were computed and that the text does not show */
+  undisclosed?: { item: string; label: string; reason: string }[];
   suggested_question?: string | null;
   meaning?: string;
 };
@@ -95,6 +111,7 @@ const TEXT = {
     },
     ran: "Ran",
     outputs: "Requested results delivered",
+    lost: "Computed, but not shown in the text",
     sectors: "Sectors analysed",
     excluded: "Excluded sectors",
     missing: "Sectors not analysed",
@@ -107,6 +124,7 @@ const TEXT = {
     country: "Country in the question",
     figures: "figures from",
     noFigures: "no separate result from",
+    noCountry: "about no country",
     data: "Data limitations",
     next: "A question that can be answered in full",
     kind: { unsupported: "not supported", skipped: "not run", failed: "failed" },
@@ -134,6 +152,7 @@ const TEXT = {
     },
     ran: "Εκτελέστηκαν",
     outputs: "Ζητούμενα που δόθηκαν",
+    lost: "Υπολογίστηκαν, αλλά δεν παρουσιάζονται στο κείμενο",
     sectors: "Κλάδοι που αναλύθηκαν",
     excluded: "Κλάδοι που εξαιρέθηκαν",
     missing: "Κλάδοι που δεν αναλύθηκαν",
@@ -146,6 +165,7 @@ const TEXT = {
     country: "Χώρα της ερώτησης",
     figures: "τιμές από",
     noFigures: "χωρίς χωριστό αποτέλεσμα από",
+    noCountry: "δεν αφορά καμία χώρα",
     data: "Περιορισμοί δεδομένων",
     next: "Ερώτηση που απαντιέται πλήρως",
     kind: { unsupported: "δεν υποστηρίζεται", skipped: "δεν εκτελέστηκε", failed: "απέτυχε" },
@@ -176,6 +196,15 @@ export function CoveragePanel({ coverage }: { coverage?: Coverage | null | undef
   } = coverage;
   const { applied_scenario_inputs = [], unapplied_scenario_inputs = [], countries = [] } = coverage;
   const { sector_issues = [], data_limitations = [], outputs } = coverage;
+  const { request_plan = [], undisclosed = [] } = coverage;
+  // the results inside a larger answer that are not workflows of their own, such as the equilibrium of the fixed game
+  const shown = request_plan.filter(
+    (r) =>
+      r.kind === "result" &&
+      r.executed &&
+      r.narrative_disclosed &&
+      !components.some((c) => c.workflow === r.requested_output),
+  );
   const given = outputs?.requested.filter((o) => outputs.delivered.includes(o)) ?? [];
   const why = (code: ReasonCode | undefined, kind: Missing["kind"]) =>
     code ? `${t.code[code]}, ${code}` : t.kind[kind];
@@ -208,6 +237,20 @@ export function CoveragePanel({ coverage }: { coverage?: Coverage | null | undef
           <Row name={t.outputs}>
             {given.map((o) => (
               <li key={o}>{outputs.labels[o] ?? o}</li>
+            ))}
+          </Row>
+        )}
+        {shown.length > 0 && (
+          <Row name={t.outputs}>
+            {shown.map((r) => (
+              <li key={r.requested_output}>{r.label}</li>
+            ))}
+          </Row>
+        )}
+        {undisclosed.length > 0 && (
+          <Row name={t.lost}>
+            {undisclosed.map((u) => (
+              <li key={u.item}>{u.label}</li>
             ))}
           </Row>
         )}
@@ -247,6 +290,8 @@ export function CoveragePanel({ coverage }: { coverage?: Coverage | null | undef
                 {c.name ?? c.country}
                 {c.with_result.length > 0 && `. ${cap(t.figures)}: ${names(c.with_result)}`}
                 {c.without_result.length > 0 && `. ${cap(t.noFigures)}: ${names(c.without_result)}`}
+                {!!c.not_about_a_country?.length &&
+                  `. ${cap(t.noCountry)}: ${names(c.not_about_a_country)}`}
               </li>
             ))}
           </Row>
