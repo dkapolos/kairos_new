@@ -1,4 +1,4 @@
-"""Acceptance run: put the five recorded questions to a running KAIROS and check each answer's structure.
+"""Acceptance run: put the five recorded questions, and one about annual real investment, to a running KAIROS and check each answer's structure.
 
     export KAIROS_API_KEY=...                       # never printed or stored
     python engine/tests/accept_answers.py https://<tag>---<service-host> --out evidence \
@@ -32,10 +32,14 @@ from typing import Any, Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from live_questions import Q1, Q1_ADAPTED, Q2, Q3, Q4  # noqa: E402
 
-QUESTIONS = {"1_general": Q1, "1_general_adapted": Q1_ADAPTED, "2_supply_chain": Q2, "3_custom_game": Q3, "4_four_sectors": Q4}
+# written for this check, not a recorded question: what question 4 asks of four sectors, for one of them
+ONE_SECTOR = "Δείξε τις κοινές κινήσεις ετήσιων πραγματικών επενδύσεων, απασχόλησης και ωρών εργασίας στον κλάδο F."
+QUESTIONS = {"1_general": Q1, "1_general_adapted": Q1_ADAPTED, "2_supply_chain": Q2, "3_custom_game": Q3, "4_four_sectors": Q4, "5_one_sector_investment": ONE_SECTOR}
 SECTIONS = list("ABCDEFGHIJKLMNOPQRS")
 # the independently validated values: mean drawdown in percent and R², one decimal and three decimals
 VALIDATED = {"C10-C12": (5.6, 0.206), "R-S": (9.6, 0.284), "M": (4.1, 0.364), "F": (12.4, 0.707)}
+# sector F, recomputed outside the application: growth correlation, elasticity within countries, R², observations, countries
+VALIDATED_INVESTMENT = {"investment_employment": (0.144, 1.947, 0.452, 752, 28), "investment_hours": (0.166, 1.86, 0.438, 752, 28)}
 _LEAKS = re.compile(r"\.run\.app|gserviceaccount|\bgs://|storage\.googleapis|AIza[\w-]{10}|x-api-key", re.I)
 
 
@@ -200,7 +204,26 @@ def _four_sectors(body: dict[str, Any], add: Callable[..., None]) -> None:
     add("621 of 621 observed rows in each sector", set(rows.values()) == {(621, 621, "observed")} and len(rows) == 4, rows)
 
 
-CHECKS = {"1_general": _general, "1_general_adapted": _general_adapted, "2_supply_chain": _supply_chain, "3_custom_game": _custom_game, "4_four_sectors": _four_sectors}
+def _one_sector_investment(body: dict[str, Any], add: Callable[..., None]) -> None:
+    """For one sector annual real investment is analysed. The workflow has to run, on both pairs, next to capital_labour, and the
+    answer has to hold its numbers."""
+    c = body["coverage"]
+    _contract(body, add, "complete")
+    add("capital_labour and variable_analysis ran, on sector F", (c["executed_workflows"], c["analyzed_sectors"]) == (["capital_labour", "variable_analysis"], ["F"]),
+        [c["executed_workflows"], c["analyzed_sectors"]])
+    add("nothing is called unsupported, limited or left out", not c["not_executed"] and not c.get("unmet_requests"), c["not_executed"])
+    keys = ("growth_correlation", "fe_loglog_elasticity", "fe_within_r2", "n_obs", "n_countries")
+    got = {r["requested_output"]: tuple((r["result"] or {}).get(k) for k in keys) for r in c.get("request_plan") or [] if r["requested_output"] in VALIDATED_INVESTMENT}
+    add("both pairs have a result", set(got) == set(VALIDATED_INVESTMENT) and all(v is not None for t in got.values() for v in t), got)
+    part = next((s for s in body.get("sections") or [] if s["workflow"] == "variable_analysis"), {"text": ""})["text"]
+    lines = [ln for ln in part.split("\n") if ln.startswith("• ")]
+    add("the text holds the numbers of the results", len(lines) == 2 and all(any(all(str(v).replace(".", ",") in ln for v in t) for ln in lines) for t in got.values()), lines)
+    add("the flow is not confused with the capital stock", "όχι το απόθεμα κεφαλαίου" in part and "εθνικό νόμισμα" in part, part[:160])
+    add("the estimates equal the validated values", got == VALIDATED_INVESTMENT, got)
+
+
+CHECKS = {"1_general": _general, "1_general_adapted": _general_adapted, "2_supply_chain": _supply_chain, "3_custom_game": _custom_game, "4_four_sectors": _four_sectors,
+          "5_one_sector_investment": _one_sector_investment}
 
 
 def check(name: str, body: dict[str, Any], job_id: str | None = None, revision: str | None = None, commit: str | None = None) -> list[dict[str, Any]]:

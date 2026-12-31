@@ -27,7 +27,7 @@ def failed(name, body, **kw):
 def test_the_answers_of_this_version_pass(answers):
     # the stubbed workbook is not the licensed one, and the stubbed resilience has no row for Greece: checks on their values are exempt here
     data = {"4_four_sectors": {"mean drawdown and R² equal the validated values", "621 of 621 observed rows in each sector"},
-            "1_general": {GREECE}, "1_general_adapted": {GREECE}}
+            "1_general": {GREECE}, "1_general_adapted": {GREECE}, "5_one_sector_investment": {"the estimates equal the validated values"}}
     for n, b in answers.items():
         assert set(failed(n, b)) <= data.get(n, set()), (n, failed(n, b))
 
@@ -61,6 +61,10 @@ def test_the_answers_of_this_version_pass(answers):
     ("3_custom_game", lambda b: b.update(text=b["text"] + " DEFENSIVE EXIT"), "the fixed game and its policy do not appear"),
     ("4_four_sectors", lambda b: next(r for r in b["coverage"]["unmet_requests"] if r["item"] == "investment_flows").update(reason_code="UNSUPPORTED_METHOD", supported=False, blocks_completion=False),
      "only the comparison of annual real investment keeps it incomplete, as a limit"),
+    ("5_one_sector_investment", lambda b: b["coverage"].update(executed_workflows=["capital_labour"]), "capital_labour and variable_analysis ran, on sector F"),
+    ("5_one_sector_investment", lambda b: b["coverage"].update(not_executed=[{"workflow": "investment_flows", "reason_code": "UNSUPPORTED_METHOD"}]), "nothing is called unsupported, limited or left out"),
+    ("5_one_sector_investment", lambda b: b["coverage"]["request_plan"][-1].update(result=None), "both pairs have a result"),
+    ("5_one_sector_investment", lambda b: b["sections"][-1].update(text=b["sections"][-1]["text"].replace("0,939", "0,5")), "the text holds the numbers of the results"),
     ("4_four_sectors", lambda b: b["coverage"].update(not_executed=[]), "HC3, leave-one-out and bootstrap are declared as unavailable"),
     ("4_four_sectors", lambda b: b.update(note="https://x-abc.a.run.app"), "no internal address, account or key in the answer"),
 ])

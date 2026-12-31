@@ -128,19 +128,14 @@ def test_in_a_general_request_the_showcases_own_variable_analysis_is_not_denied(
     assert "variable_analysis" in b["coverage"]["also_covered"] and gone["reason_code"] == "WORKFLOW_LIMIT" and "υποκατάστατο" not in gone["reason"]
 
 
-def test_only_the_comparison_of_sectors_changed_its_reason():
-    """The table of reasons is the one before this change, and so is the answer about a single sector."""
+def test_no_other_reason_changed():
+    """The table of reasons, without annual real investment: it has no fixed reason any more (one sector: tests/test_investment_flow.py)."""
     assert {k: v[0] for k, v in COV.REASONS.items()} == {
         "digital_twin": "SIDE_EFFECT_BLOCKED", "twin_montecarlo": "SIDE_EFFECT_BLOCKED", "news": "SIDE_EFFECT_BLOCKED", "stress_test": "UNAPPLIED_SCENARIO",
         "dgp_benchmark": "WORKFLOW_LIMIT", "dgp_novelty": "WORKFLOW_LIMIT", "user_game": "CLARIFICATION_REQUIRED", "startup_scaleup": "CLARIFICATION_REQUIRED",
         "hc3_standard_errors": "UNSUPPORTED_METHOD", "leave_one_out": "UNSUPPORTED_METHOD", "bootstrap_checks": "UNSUPPORTED_METHOD",
         "upstream_exposure": "MISSING_DATA", "cost_transmission_channels": "UNSUPPORTED_METHOD", "adaptation_options": "UNSUPPORTED_METHOD",
-        "investment_flows": "UNSUPPORTED_METHOD", "model_confidence_set": "WORKFLOW_LIMIT", "subsector_comparison": "MISSING_DATA"}
-
-
-def test_one_sector_keeps_the_answer_it_had(world):  # noqa: F811
-    b = world.ask("Πώς κινήθηκαν οι πραγματικές επενδύσεις και η απασχόληση στον κλάδο F;")
-    assert codes(b) == {"investment_flows": "UNSUPPORTED_METHOD"} and outcome(b) == ("complete_with_disclosed_limitations", "sound_with_disclosed_limits")
+        "model_confidence_set": "WORKFLOW_LIMIT", "subsector_comparison": "MISSING_DATA"}
 
 
 def test_the_three_combinable_workflows_named_together_all_run(world):  # noqa: F811

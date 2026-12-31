@@ -140,7 +140,7 @@ def world(no_network, monkeypatch, tmp_path):
 
     def analyze(codes, sector="C"):
         ran.append(("variable_analysis", sector))
-        return {"pair": "VA_Q vs II_Q", "sector": sector, "n_obs": 100, "n_countries": 23, "level_correlation": 0.99,
+        return {"pair": "VA_Q vs II_Q", "sector": sector, "n_obs": 100, "n_countries": 23, "years": "1995-2021", "level_correlation": 0.99,
                 "growth_correlation": 0.6, "fe_loglog_elasticity": 0.8, "fe_within_r2": 0.939, "granger_pvalues": {}, "note": ""}
 
     rec = Recorder(overrides={c: {"r2": r} for c, r in R2.items()})
@@ -185,7 +185,7 @@ def world(no_network, monkeypatch, tmp_path):
     monkeypatch.setattr(showcase, "run_showcase", run_showcase)
     monkeypatch.setattr(var_analysis, "analyze_variables", analyze)
     monkeypatch.setattr(variables, "list_variables", lambda: {"national": ["VA_Q", "GO_Q", "II_Q", "COMP", "EMP", "H_EMP"],
-                                                              "capital": ["I_RD", "I_GFCF", "K_GFCF"]})
+                                                              "capital": ["I_RD", "I_GFCF", "Iq_GFCF", "K_GFCF"]})
     monkeypatch.setattr(RA, "_default_analyze", analyse_sector)
     monkeypatch.setattr(RA, "_default_probe", lambda: probe_for())
     monkeypatch.setattr(CL, "run_capital_labour", run_cl)

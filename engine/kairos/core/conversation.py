@@ -355,8 +355,8 @@ def _run(s: Session, quarter: str, on_progress, answer_fn, notes: list[str],
                       **extra_kw)
         if not r.get("needs_clarification"):
             break
-        if r.get("slot") in ("sector_codes", "structured_results"):
-            # unsupported code in a multi-sector question: the clarification is final text (no slot to
+        if r.get("slot") in ("sector_codes", "structured_results", "variables"):
+            # unsupported code in a multi-sector question, or no measure to compare: the clarification is final text (no slot to
             # fill); the user re-sends the question with supported codes as a NEW question
             return {**r, "conversation_notes": notes}, s.to_dict()
         s.skill_id = r.get("intended_skill") or s.skill_id

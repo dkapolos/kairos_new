@@ -653,7 +653,9 @@ def _checked_text(req: AskRequest, result: dict, summary: dict, question: str) -
     qa: dict[str, Any] | None = None
     written = summary.get("language") == question_language(question)       # already in the user's language
     unapplied = (result.get("coverage") or {}).get("unapplied_scenario_inputs")
-    if req.explain and sid not in _NO_EXPLAIN_SKILLS and (unapplied or result.get("brief")):
+    from .core.investment import pairs
+    fixed = sid in _NO_EXPLAIN_SKILLS or bool(pairs(result))      # its text is written from the results and is not explained by a model
+    if req.explain and not fixed and (unapplied or result.get("brief")):
         # The question asks about a shock that no workflow applied: a model asked to explain these results would read them
         # as its effect. Or this is one part of a general request, whose parts are reported and not interpreted one by one.
         # In both cases the deterministic text stands alone, in the language of the question.
@@ -664,7 +666,7 @@ def _checked_text(req: AskRequest, result: dict, summary: dict, question: str) -
                 text = translate_deterministic_text(question, text)
             except Exception:  # noqa: BLE001
                 _log.warning("answer translation failed", exc_info=True, extra=fields(skill_id=sid))
-    elif req.explain and sid not in _NO_EXPLAIN_SKILLS:
+    elif req.explain and not fixed:
         try:
             # explain + post-generation QA (verdict/RCA/number consistency, claims, script, truncation);
             # regenerates on violations and withholds the narrative if it still fails.

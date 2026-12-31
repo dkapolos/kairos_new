@@ -86,15 +86,40 @@ after a conversion to euro, or estimating the threshold on a common unit, would 
   exist in the application and are `UNSUPPORTED_METHOD`.
 - The comparison of a line with the text is exact. Where the text had to be translated, a line counts as shown when all its numbers are
   in its section.
-- Annual real investment is analysed by `variable_analysis`, for one sector at a time. Next to `capital_labour` on several sectors,
-  `investment_flows` is therefore a `WORKFLOW_LIMIT` with `supported: true`, no longer an `UNSUPPORTED_METHOD`. By the rule that already
-  held for a one-sector workflow asked for several sectors, the execution is then `incomplete_execution` (it was
-  `complete_with_disclosed_limitations`). This is the case of question 4. No rule of the status changed.
-  A question about a single sector still gets `UNSUPPORTED_METHOD` when `capital_labour` answers it. That is not accurate either, because
-  `variable_analysis` covers one sector. It is a matter of routing and was left as it is.
+- Annual real investment is compared with employment or hours for one sector at a time. A comparison across sectors in one request is a
+  `WORKFLOW_LIMIT` with `supported: true`, and the execution is then `incomplete_execution` by the rule that already held for a one-sector
+  workflow asked for several sectors. This is the case of question 4. See "Annual real investment" below.
 - "Complete" is about coverage. It is not a scientific validation.
 
+## Annual real investment
+
+`capital_labour` rests on the real capital stock. A question that asks for annual real investment asks for the flow, and
+`variable_analysis` has it. `core/investment.py` reads such a request and `workflow_plan.make_plan` decides what runs.
+
+| The question names | What runs | What the record says |
+|---|---|---|
+| One sector, and employment, hours or both | `variable_analysis` on the investment volume (`Iq_GFCF`, or the asset the question names) and each measure (`EMP`, `H_EMP`), next to `capital_labour` and any other workflow the question names | One row for each pair in `request_plan` (`investment_employment`, `investment_hours`), with the numbers of the text |
+| One sector and no measure of labour | `variable_analysis` on the investment volume alone | `variable_analysis` |
+| "Labour" without a measure, or a kind of asset that is not one series | Nothing. The answer asks which | `CLARIFICATION_REQUIRED`, slot `variables` |
+| No sector | Nothing. The answer asks for it, then runs the whole request | `CLARIFICATION_REQUIRED`, slot `sector` |
+| Several sectors, all, or "in which sectors", together with labour or resilience | `capital_labour`, `resilience_all` | `investment_flows`: `WORKFLOW_LIMIT` |
+
+- A pair without data is `MISSING_DATA` and one that broke is `EXECUTION_ERROR`; the other pair stays in the answer. Both make the execution
+  incomplete. If the routing ever left a one-sector request out, that would be a `ROUTING_ERROR`. No rule of the status changed, and
+  `investment_flows` has no `UNSUPPORTED_METHOD` any more.
+- The answer gives the correlation of annual growth rates and the elasticity within countries with its R². It leaves out the correlation of
+  levels and the Granger test of the same analysis, because investment is in national currency and both would mostly compare currencies.
+- "Real investment" used to select the current-price series (`I_GFCF`) in `variable_analysis`. It now selects the volume. `analyze_variables`
+  itself computes what it did; it also returns the years of a pair.
+- Not changed: when the question uses the word "correlation" for several sectors, `variable_analysis` runs on the first one, names the
+  others as a `WORKFLOW_LIMIT`, and lists `capital_labour` as a `ROUTING_ERROR`; the profile of one variable gives an "EU trend" over a
+  mean of national currencies.
+
 ## Tests
+
+`tests/test_investment_flow.py`: the eight combinations of four sectors and two pairs with the real analysis on synthetic panels, against
+numbers computed in another way; the words against the structured result; the questions back; the failures; the comparison across sectors;
+the plans of the other questions. With `KAIROS_KLEMS_TEST_DIR` it also checks the eight pairs on the real workbooks.
 
 `tests/test_integrated_request.py`, on the verbatim questions: the equilibrium with its payoffs or the reason it is missing, each
 robustness estimate or its reason, no contradiction about the scenario, the scope of the leading indicators in six cases, the words

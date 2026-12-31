@@ -217,7 +217,14 @@ def _mc3(a: _Answer) -> tuple[str, str, str, str]:
 
 
 def _variables(a: _Answer) -> tuple[str, str, str, str]:
+    from . import investment as INV
     r = a.block("variable_analysis")
+    pairs = [p for p in INV.pairs(a.parts.get("variable_analysis")) if not p.get("error")]
+    if pairs:
+        what = _join([INV.name(p, a.el) for p in pairs], a.el)
+        also = ("· στην επίδειξη, VA_Q και I_RD" if a.el else "; in the showcase, VA_Q and I_RD") if r else ""
+        return ((f"EU KLEMS, {what}, {pairs[0]['n_countries']} χώρες{also}", "συσχέτιση ετήσιων ρυθμών μεταβολής, λογαριθμική παλινδρόμηση με σταθερές επιδράσεις χώρας", EXPLORATORY, "κοινή κίνηση, όχι αιτία") if a.el else
+                (f"EU KLEMS, {what}, {pairs[0]['n_countries']} countries{also}", "correlation of annual growth rates, log regression with country fixed effects", EXPLORATORY, "co-movement, not a cause"))
     size = (f", {r['n_obs']} παρατηρήσεις, {r['n_countries']} χώρες" if a.el else f", {r['n_obs']} observations, {r['n_countries']} countries") if r.get("n_obs") and r.get("n_countries") else ""
     return (("EU KLEMS, προστιθέμενη αξία (VA_Q) και επενδύσεις σε έρευνα (I_RD)" + size, "λογαριθμική παλινδρόμηση με σταθερές επιδράσεις χώρας", EXPLORATORY, "κοινή κίνηση, όχι αιτία") if a.el else
             ("EU KLEMS, value added (VA_Q) and R&D investment (I_RD)" + size, "log regression with country fixed effects", EXPLORATORY, "co-movement, not a cause"))

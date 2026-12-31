@@ -52,6 +52,7 @@ from typing import Any
 
 from . import country_request as CR
 from . import greek_text as G
+from . import investment as INV
 from . import nace
 from . import scenario as SC
 from . import workflow_plan as WP
@@ -137,8 +138,6 @@ REASONS = {
                                    "there are no pass-through coefficients to cost, output or value added"),
     "adaptation_options": ("UNSUPPORTED_METHOD", "η ροή δεν αξιολογεί αναδιαπραγμάτευση, αποθέματα ή διαφοροποίηση· δεν προστέθηκαν γενικές συμβουλές",
                            "the workflow does not assess renegotiation, inventories or diversification; no generic advice was added"),
-    "investment_flows": ("UNSUPPORTED_METHOD", "η ανάλυση χρησιμοποιεί το πραγματικό απόθεμα κεφαλαίου, όχι τις επενδύσεις κάθε έτους",
-                         "the workflow uses the real capital stock, not the investment of each year"),
     "model_confidence_set": ("WORKFLOW_LIMIT", "η επίδειξη υπολογίζει μόνο τα διαστήματα bootstrap· ζήτησέ το ως χωριστή ερώτηση",
                              f"the showcase computes only the bootstrap intervals; {_ALONE[1]}"),
     "subsector_comparison": ("MISSING_DATA", "τα δεδομένα δίνουν μόνο την ενιαία ομάδα, όχι τους επιμέρους υποκλάδους",
@@ -168,7 +167,7 @@ def is_supported(workflow: str) -> bool:
     """Whether an item is something the application implements (an unsupported method has a label but no workflow)."""
     from .router import SKILL_BY_ID
     base = workflow.split(" [")[0]
-    return base in SKILL_BY_ID or base == "model_confidence_set"
+    return base in SKILL_BY_ID or base in ("model_confidence_set", "investment_flows")      # parts of bootstrap_mcs and of variable_analysis
 
 
 def _missing(workflow: str, el: bool, reason: str | None = None, code: str | None = None, explicit: bool = True) -> dict[str, Any]:
@@ -180,7 +179,7 @@ def _missing(workflow: str, el: bool, reason: str | None = None, code: str | Non
             "supported": supported, "explicit": explicit, "kind": kind}
 
 
-def _investment_across_sectors(n: int, substitute_ran: bool, el: bool) -> str:
+def _investment_across_sectors(n: int, ran: set[str], el: bool) -> str:
     """Why annual real investment is missing from a comparison of ``n`` sectors: ``variable_analysis`` relates it to employment or
     hours for one sector at a time. That is a limit of this request, not a method the application does not have."""
     parts = [(f"η ανάλυση ετήσιων πραγματικών επενδύσεων υποστηρίζεται για έναν κλάδο κάθε φορά· η σύγκριση των {n} κλάδων που ζητήθηκε "
@@ -190,9 +189,8 @@ def _investment_across_sectors(n: int, substitute_ran: bool, el: bool) -> str:
              ("η οικονομετρική ανάλυση μεταβλητών δεν εκτελέστηκε ως υποκατάστατο", "the econometric variable analysis was not run as a substitute"),
              ("οι κοινές κινήσεις της απάντησης χρησιμοποιούν το πραγματικό απόθεμα κεφαλαίου, όχι τις επενδύσεις κάθε έτους",
               "the co-movement in this answer uses the real capital stock, not the investment of each year")]
-    if substitute_ran:
-        del parts[1]
-    return ("· " if el else "; ").join(p[0 if el else 1] for p in parts)
+    said = [parts[0], *(parts[1:2] if "variable_analysis" not in ran else []), *(parts[2:] if "capital_labour" in ran else [])]
+    return ("· " if el else "; ").join(p[0 if el else 1] for p in said)
 
 
 # a module that says so itself: the data are not there, as opposed to a computation that broke
@@ -323,6 +321,10 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
             continue
         executed.append(sid)
         analyzed += [s for s in secs if s not in analyzed]
+        for p in INV.pairs(part) if sid == "variable_analysis" else []:       # one pair without a result beside one that has it
+            if p.get("error"):
+                why = public_message(p["error"])
+                miss(f"{sid} [{p['output']}]", f"δεν έδωσε αποτέλεσμα («{why.rstrip('. ')}»)" if el else f"it gave no result (\"{why.rstrip('. ')}\")", error_code(why), label=INV.name(p, el))
         if sid == "user_game":
             outputs = _game_outputs(question, part["user_game"], el, miss)
         if sid == "competition":
@@ -388,11 +390,14 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     game = result if result.get("user_game") else next((p for p in parts if p.get("user_game")), {})
     own = without_labels(question, (game.get("user_game") or {}).get("labels") or {})      # a strategy's description asks for nothing
     compared = list(requested_sectors or cons["requested_sectors"]) or analyzed
+    given_flow = any(INV.analysed(p) for p in parts) or any(m["workflow"] == "variable_analysis" for m in missing)      # it ran, or it is listed with its own reason
     for wf in WP.unsupported_requests(own, executed):
-        if wf == "investment_flows" and len(compared) > 1:
-            miss(wf, _investment_across_sectors(len(compared), "variable_analysis" in covered, el), "WORKFLOW_LIMIT", True, supported=True)
-        else:
+        if wf != "investment_flows":
             miss(wf)
+        elif len(compared) > 1:
+            miss(wf, _investment_across_sectors(len(compared), covered, el), "WORKFLOW_LIMIT", True)
+        elif not given_flow:                      # one sector, and the routing left it out
+            miss(wf, explicit=True)
     if cons["unsupported_components"] and not clarify:
         miss("subsector_comparison")
 

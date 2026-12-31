@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release the engine to Cloud Run in separate, reviewable steps. Run by the service's owner, for example in Cloud Shell.
 #
-#   bash engine/release.sh candidate   build and test the image, deploy it WITHOUT traffic, ask the five recorded questions
+#   bash engine/release.sh candidate   build and test the image, deploy it WITHOUT traffic, ask the acceptance questions
 #   bash engine/release.sh promote     only after a passing candidate: same image without the test allowlist, then traffic
 #   bash engine/release.sh rollback    give traffic back to the revision that served before
 #   bash engine/release.sh status      which revision serves now
@@ -70,7 +70,7 @@ candidate() {
   [ "$(serving)" = "$before" ] || die "the serving revision changed while deploying the candidate"
 
   dir=$(fresh "$STATE/acceptance-candidate")
-  say "Five recorded questions on $cand (evidence in $dir)"
+  say "Acceptance questions on $cand (evidence in $dir)"
   accept "$url" "$dir" "$cand" || die "acceptance failed; production is unchanged. Send $dir/manifest.json"
   echo "$dir" > "$STATE/accepted"
   say "Candidate passed. Production is unchanged. Next: bash engine/release.sh promote"

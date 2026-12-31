@@ -307,6 +307,7 @@ Added after four questions put to the live application exposed nine issues; the 
 |---|---|
 | `core/sector_request.py` | Reads what a sentence says about a sector code: requested, excluded ("εκτός του M"), or "not only M" (M stays allowed). Single letters count only in a sector context, so `N = μη επένδυση` is not sector N. |
 | `core/workflow_plan.py` | Lists the workflows a question asks for, and those it names one by one. Several named workflows run one after the other. A request for every workflow runs `resilience_all`, `capital_labour`, `showcase`, and the read-only workflows the showcase does not contain (`GENERAL`). News refresh and the Twin are never part of a plan because they store state; MC-1 and the diffusion test are left out for their cost. |
+| `core/investment.py` | Reads a request for annual real investment (the flow, not the capital stock) and runs it for one sector, a pair for each measure of labour. Asks when the measure or the kind of asset is not defined. See `docs/integrated_request.md`. |
 | `core/scenario.py` | Reads the shocks a user states (for example +20% on imported inputs). No workflow accepts such an input, so each one is reported as not applied. |
 | `core/coverage.py` | Compares what was asked with what the structured result contains, gives each unmet item one reason code, and derives the status and the automatic review from those items. See "Coverage status" below. |
 | `core/country_request.py` | Reads the country of the question (names and adjectives, not languages) and copies its values from each structured result. A workflow without a figure for it is listed as a disclosed limitation. |
@@ -404,7 +405,7 @@ Merging to `main` and publishing from Lovable update the repository and the inte
 Cloud Run keeps serving its current revision until the steps below. They are run by the owner, from a clean checkout of
 the merged commit, for example in Cloud Shell.
 
-    bash engine/release.sh candidate    # build and test the image, deploy it without traffic, ask the five questions
+    bash engine/release.sh candidate    # build and test the image, deploy it without traffic, ask the acceptance questions
     bash engine/release.sh promote      # only after a passing candidate; asks for the word "promote" before moving traffic
     bash engine/release.sh rollback     # back to the revision that served before
 
