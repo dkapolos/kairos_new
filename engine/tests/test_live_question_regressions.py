@@ -140,7 +140,7 @@ def world(no_network, monkeypatch, tmp_path):
 
     def analyze(codes, sector="C"):
         ran.append(("variable_analysis", sector))
-        return {"pair": "VA_Q vs II_Q", "sector": sector, "n_obs": 100, "n_countries": 23, "level_correlation": 0.99,
+        return {"pair": "VA_Q vs II_Q", "sector": sector, "n_obs": 100, "n_countries": 23, "years": "1995-2021", "level_correlation": 0.99,
                 "growth_correlation": 0.6, "fe_loglog_elasticity": 0.8, "fe_within_r2": 0.939, "granger_pvalues": {}, "note": ""}
 
     rec = Recorder(overrides={c: {"r2": r} for c, r in R2.items()})
@@ -185,7 +185,7 @@ def world(no_network, monkeypatch, tmp_path):
     monkeypatch.setattr(showcase, "run_showcase", run_showcase)
     monkeypatch.setattr(var_analysis, "analyze_variables", analyze)
     monkeypatch.setattr(variables, "list_variables", lambda: {"national": ["VA_Q", "GO_Q", "II_Q", "COMP", "EMP", "H_EMP"],
-                                                              "capital": ["I_RD", "I_GFCF", "K_GFCF"]})
+                                                              "capital": ["I_RD", "I_GFCF", "Iq_GFCF", "K_GFCF"]})
     monkeypatch.setattr(RA, "_default_analyze", analyse_sector)
     monkeypatch.setattr(RA, "_default_probe", lambda: probe_for())
     monkeypatch.setattr(CL, "run_capital_labour", run_cl)
@@ -301,8 +301,8 @@ def test_issue_7_question_4_runs_both_workflows_and_declares_the_missing_checks(
     assert [s for w, s in world.ran if w == "capital_labour"] == FOUR
     missing = {n["workflow"]: n["reason_code"] for n in b["coverage"]["not_executed"]}
     assert {"hc3_standard_errors": "UNSUPPORTED_METHOD", "leave_one_out": "UNSUPPORTED_METHOD",
-            "bootstrap_checks": "UNSUPPORTED_METHOD"}.items() <= missing.items()
-    assert b["coverage"]["coverage_status"] == "complete_with_disclosed_limitations"
+            "bootstrap_checks": "UNSUPPORTED_METHOD", "investment_flows": "WORKFLOW_LIMIT"} == missing
+    assert b["coverage"]["coverage_status"] == "incomplete_execution"      # annual real investment exists, for one sector at a time
 
 
 # 8 ------------------------------------------------------------------ a forecast says what it rests on

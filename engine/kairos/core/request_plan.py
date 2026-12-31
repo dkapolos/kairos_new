@@ -171,6 +171,7 @@ def build(question: str, parts: list[dict[str, Any]], c: dict[str, Any], section
     ``sectioned``: the answer has one section for each workflow; the text of a single workflow has none."""
     from . import coverage as COV
     from . import greek_text as G
+    from . import investment as INV
     el = c["language"] == "el"
     i = 0 if el else 1
     title = lambda w: _title(COV.label(w, el)) if sectioned else None  # noqa: E731
@@ -186,12 +187,17 @@ def build(question: str, parts: list[dict[str, Any]], c: dict[str, Any], section
     lines = dict(G.showcase_findings(show, skip_steps(c)) if el else english_findings(show, skip_steps(c))) if show else {}
     for wf in c["requested_workflows"]:
         if wf in done:
-            for output, names, shown in _SECTION_OUTPUTS.get(wf, ((wf, COV.LABELS[wf], ""),)):
+            pairs = {p["output"]: p for p in INV.pairs(done[wf])}      # annual real investment: one output for each pair, found by its own line
+            for output, names, shown in ([(o, (INV.name(p, True), INV.name(p, False)), "") for o, p in pairs.items()] or _SECTION_OUTPUTS.get(wf, ((wf, COV.LABELS[wf], ""),))):
                 gone = missing.get(output) or missing.get(f"{wf} [{output}]")
                 if gone:
                     unmet(gone, wf)
+                elif output in pairs:
+                    rows.append(_row(output, names[i], "result", wf, wf, True, title(wf), re.escape(INV.line(pairs[output], el)), INV.values(pairs[output])))
                 else:
                     rows.append(_row(output, names[i], "result", wf, wf, True, title(wf), shown or None))
+            if pairs and lines.get("variable_pair"):                 # the pair of the showcase is another one
+                rows.append(_row("variable_pair", OUTPUT_LABELS["variable_pair"][i], "result", wf, "showcase", True, title("showcase"), lines["variable_pair"], steps["variable_analysis"]["variable_pair"]))
         elif wf in c["also_covered"]:
             inside = [(n, o, names) for n, outs in STEP_OUTPUTS.items() if n in steps for o, w, names in outs if w == wf]
             if not inside:                                   # part of another workflow's own answer, not of the showcase
@@ -210,7 +216,7 @@ def build(question: str, parts: list[dict[str, Any]], c: dict[str, Any], section
     listed = {r["requested_output"] for r in rows}
     for k, m in missing.items():
         if k not in listed:
-            unmet(m)
+            unmet(m, _HELD_BY.get(k) if m["supported"] else None)
     for s in c["applied_scenario_inputs"]:
         rows.append(_row(f"scenario:{s['parameter']}", s["label"], "scenario_input", "a workflow that takes this parameter", s["workflows"][0], True, None, s["label"], {"value": s["value"], "unit": s["unit"]}))
     for s in c["unapplied_scenario_inputs"]:
@@ -220,6 +226,8 @@ def build(question: str, parts: list[dict[str, Any]], c: dict[str, Any], section
     return rows
 
 
+# a quantity that is no workflow of its own: the workflow that has it
+_HELD_BY = {"investment_flows": "variable_analysis"}
 # a workflow inside another one's own answer: the words that show its figure there
 _INSIDE = {"forecast_growth": r"ανάπτυξη|growth", "crisis_nowcast": r"κρίσης|crisis", "supply_chain_risk": r"εφοδι|προμηθευτ|suppl", "valuation_npv": r"NPV",
            "competition": r"ανταγωνισμ|παίγνι|compet|game", "institutions": r"μετάδοσ|transmission|institution"}

@@ -210,5 +210,5 @@ def test_a_synthetic_crisis_signal_is_declared_in_the_nowcast_answer():
 
 
 def test_the_reason_for_missing_investment_flows_does_not_use_one_word_for_two_things():
-    reason = COV.REASONS["investment_flows"][1]
+    reason = COV._investment_across_sectors(4, {"capital_labour"}, True)
     assert "ροή" not in reason and "απόθεμα κεφαλαίου" in reason

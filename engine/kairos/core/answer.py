@@ -296,6 +296,14 @@ def _summarize(result: dict) -> dict:
 
     if sid == "variable_analysis":
         va = result.get("var_analysis", {})
+        if va.get("pairs") and "error" not in va:      # annual real investment: written from the results, in the language of the question
+            from . import investment as INV
+            from .text_qa import question_language
+            out["language"] = question_language(result.get("question") or "")
+            el = out["language"] == "el"
+            out["text"] = INV.text(va, el)
+            out["table"] = pd.DataFrame([{"pair": INV.name(p, el), **INV.values(p)} for p in va["pairs"] if not p.get("error")])
+            return out
         if "error" in va and "available" in va:
             avail = va["available"]
             out["text"] = ("Specify a variable. Available — national: "

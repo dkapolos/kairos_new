@@ -95,6 +95,7 @@ def _pair(v1: str, d1: pd.DataFrame, v2: str, d2: pd.DataFrame) -> dict:
         "pair": f"{v1} vs {v2}",
         "descriptions": {v1: describe_variable(v1), v2: describe_variable(v2)},
         "n_obs": int(len(m)), "n_countries": int(m["country"].nunique()),
+        "years": f"{int(m['year'].min())}-{int(m['year'].max())}",
         "level_correlation": round(lvl_corr, 3) if lvl_corr is not None else None,
         "growth_correlation": round(gr_corr, 3) if gr_corr is not None else None,
         "fe_loglog_elasticity": round(beta, 3) if beta is not None else None,

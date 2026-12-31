@@ -506,8 +506,9 @@ def test_7_the_other_locked_questions_keep_their_answers(world):  # noqa: F811
     q2, q3, q4, q5 = (world.ask(q) for q in (Q2, Q3, Q4, Q5))
     assert [x["coverage"]["executed_workflows"] for x in (q2, q3, q4, q5)] == [["supply_chain_risk"], ["user_game"], ["resilience_all", "capital_labour"], ["user_game"]]
     assert status(q3) == status(q5) == ("complete", "sound") and "request_plan" not in q3["coverage"]
-    # the answer on the four sectors opens with the very same words as before
-    assert q4["text"].startswith("Ολοκληρώθηκε η υποστηριζόμενη ανάλυση. Δεν εκτελέστηκαν τα παρακάτω μη υποστηριζόμενα αιτήματα: τυπικά σφάλματα HC3· "
+    # the four sectors: annual real investment, which exists for one sector at a time, is no longer in the list of missing methods
+    assert q4["text"].startswith("Η εκτέλεση δεν ολοκληρώθηκε. Δεν εκτελέστηκαν ή απέτυχαν: ετήσιες πραγματικές επενδύσεις. "
+                                 "Δεν εκτελέστηκαν τα παρακάτω μη υποστηριζόμενα αιτήματα: τυπικά σφάλματα HC3· "
                                  "έλεγχοι leave-one-out· έλεγχοι bootstrap του θεσμικού υποδείγματος")
     assert status(q2) == ("complete_with_disclosed_limitations", "sound_with_disclosed_limits")
     assert "Δεν υπάρχουν δεδομένα για: άμεση και upstream έκθεση από πίνακες εισροών–εκροών" in q2["text"] and "Το σενάριο δεν εφαρμόστηκε" in q2["text"]

@@ -692,6 +692,10 @@ def route(question: str, exclude: frozenset[str] = frozenset()) -> dict:
         return {"skill_id": "supply_chain_risk",
                 "rationale": "Explicit supply-chain or imported-input shock question -> supply-chain workflow.",
                 "source": "rule", "locked": True}
+    from . import investment
+    if "variable_analysis" not in exclude and investment.alone(question):
+        return {"skill_id": "variable_analysis", "rationale": "Annual real investment of a sector -> variable analysis of the investment volume.",
+                "source": "rule", "locked": True}
     # Hard precedence: if the question names actual workbook variable codes
     # (VA_Q, COMP, I_RD...), it's an econometrics request — route there directly,
     # so "correlation" doesn't get pulled to cross-sector spillovers.
@@ -893,6 +897,15 @@ def _is_discussion(question: str) -> bool:
     return is_discussion_request(question)
 
 
+def _ask_variables(question: str, intended: str, **review) -> dict:
+    """The question back when it asks for annual real investment and does not define a variable (core/investment.py)."""
+    from .investment import clarification
+    from .text_qa import question_language
+    return {"question": question, "skill_id": "clarify", "skill_title": "Clarification needed",
+            "rationale": "The question names annual real investment and does not define every variable.", "needs_clarification": True, "slot": "variables",
+            "intended_skill": intended, "clarification": clarification(question, question_language(question) == "el"), "router_critic": None, "rerouted_from": None, **review}
+
+
 def _run_plan(plan: dict, question: str, sector: str | None, quarter: str, on_progress, home_country: str | None) -> dict:
     """Run the planned workflows one after the other. One that fails is reported and never stops the others, and a
     single-sector workflow never decides a sector silently: it runs on the first sector the user named. In a general
@@ -902,19 +915,24 @@ def _run_plan(plan: dict, question: str, sector: str | None, quarter: str, on_pr
     from .obs import fields, get_logger
     from .sector_request import clarification_text, expand_all, parse_constraints
     from .text_qa import question_language
+    from . import investment as INV
     from .workflow_plan import MULTI_SECTOR
     el = question_language(question) == "el"
     cons = parse_constraints(question)
+    flow = INV.read(question) if "variable_analysis" in plan["run"] else None
     # the request's `sector` field names a sector, unless the question itself asks for every one
     named = cons["requested_sectors"] or ([sector] if sector and not cons["all_sectors"] else [])
     if not named and not cons["all_sectors"]:                  # "in manufacturing": a sector given as a word
-        named = [s for s in extract_sectors(question) if s not in cons["excluded_sectors"]]
+        named = [s for s in (INV.sectors(question) if flow else extract_sectors(question)) if s not in cons["excluded_sectors"]]
     if cons["unsupported"]:
         return {"question": question, "skill_id": "clarify", "skill_title": "Clarification needed",
                 "rationale": "A sector code in the question is not supported.", "needs_clarification": True,
                 "slot": "sector_codes", "intended_skill": plan["run"][0],
                 "clarification": clarification_text({"unsupported": cons["unsupported"], "sectors": named}, el),
                 "router_critic": None, "rerouted_from": None}
+    undefined = bool(flow and flow["missing"])       # annual real investment: compared with what, or in which asset?
+    if undefined and plan["mode"] == "combined":
+        return _ask_variables(question, PLAN)
     single = [w for w in plan["run"] if w not in MULTI_SECTOR]
     if plan["mode"] == "combined" and not named and any(w != "showcase" and w not in _SECTOR_AGNOSTIC_SKILLS for w in single):
         # several workflows that analyse one sector each, and no sector: ask, never fill in the reference one
@@ -929,6 +947,9 @@ def _run_plan(plan: dict, question: str, sector: str | None, quarter: str, on_pr
     for wf in plan["run"]:
         if wf in MULTI_SECTOR:
             jobs_.append((wf, len(many), {"sector": None, "multi_sector": {"sectors": many, "scope": "sections"}}))
+            continue
+        if wf == "variable_analysis" and undefined:
+            notes.append(_plan_note("investment_flows", el, "CLARIFICATION_REQUIRED", True, *INV.ASKED[flow["missing"]]))
             continue
         steps = 18 if wf == "showcase" else 1
         if wf in _NO_SECTOR_RESULT:
@@ -1085,6 +1106,10 @@ def _answer_one(question: str, sector: str | None = None, quarter: str = current
         skill = SKILL_BY_ID["resilience_all"]
         decision = {**decision, "skill_id": skill.id,
                     "rationale": "All-sectors resilience request -> all-sectors workflow."}
+    from . import investment as INV
+    flow = INV.read(question) if skill.id == "variable_analysis" else None      # annual real investment has its own variables
+    if flow and flow["missing"]:
+        return _ask_variables(question, skill.id, router_critic=router_critic, rerouted_from=rerouted_from)
     named_request = None
     if skill.id in ("resilience", "resilience_all") and not sector_locked and forced != "resilience_all":
         from .sector_request import clarification_text, multi_sector_request
@@ -1347,10 +1372,15 @@ def _answer_one(question: str, sector: str | None = None, quarter: str = current
     elif skill.id == "variable_analysis":
         from ..data.variables import extract_variable_codes
         from ..core.var_analysis import analyze_variables
-        secs = extract_sectors(question)
+        secs = [] if sector_locked else INV.sectors(question) if flow else extract_sectors(question)
         sec = secs[0] if secs else sector
-        codes = extract_variable_codes(question)
-        extra["var_analysis"] = analyze_variables(codes, sector=sec)
+        if flow and flow["labour"]:               # a pair for each measure of labour
+            extra["var_analysis"] = INV.run(flow, sec)
+        else:
+            codes = extract_variable_codes(question)
+            if flow and all(c.startswith(("I_", "Iq_")) for c in codes):
+                codes = [flow["investment"]]      # nothing to compare it with: its own profile
+            extra["var_analysis"] = analyze_variables(codes, sector=sec)
         extra["sectors_used"] = [sec]
         from .state import new_state
         from ..agents.analytical import agent_setup

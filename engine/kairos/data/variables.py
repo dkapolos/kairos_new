@@ -120,7 +120,10 @@ def extract_variable_codes(question: str, max_vars: int = 2) -> list[str]:
         for code in avail:
             if tok.upper() == code.upper() and code not in found:
                 found.append(code)
+    real = re.search(r"πραγματικ\w+\s+επενδύσ|\breal\s+invest", ql)       # "real investment" is the volume (Iq_), not the current-price series (I_)
     for key, code in ALIASES.items():
+        if real and code.startswith("I_") and "Iq_" + code[2:] in avail:
+            code = "Iq_" + code[2:]
         if key in ql and code in avail and code not in found:
             found.append(code)
     return found[:max_vars]
