@@ -69,7 +69,7 @@ def _contract(body: dict[str, Any], add: Callable[..., None], expected: str) -> 
               or (r["supported"] and r["reason_code"] == "MISSING_DATA")]
     add("no supported workflow failed", not broken, broken)
     add(f"the status is {expected}", c["coverage_status"] == expected, c["coverage_status"])
-    head = {"complete_with_disclosed_limitations": "Ολοκληρώθηκε η υποστηριζόμενη ανάλυση. Δεν εκτελέστηκαν τα παρακάτω μη υποστηριζόμενα αιτήματα: ",
+    head = {"complete_with_disclosed_limitations": "Ολοκληρώθηκε η υποστηριζόμενη ανάλυση.",
             "incomplete_execution": "Η εκτέλεση δεν ολοκληρώθηκε."}.get(c["coverage_status"], "")
     add("the text opens with its status", body["text"].startswith(head), body["text"][:90])
     add("the text and the record agree", not (body.get("qa") or {}).get("coverage_conflicts"), (body.get("qa") or {}).get("coverage_conflicts"))
@@ -89,6 +89,34 @@ def _greece(body: dict[str, Any], add: Callable[..., None], pooled: frozenset[st
     add("every workflow that has figures by country gives them for Greece", set(x.get("without_result") or []) <= pooled and bool(x.get("with_result")), x)
 
 
+def _outputs(body: dict[str, Any], add: Callable[..., None]) -> None:
+    """Every single output that the general question asks for is in the text, or the text says why it is not. A workflow that ran
+    is not enough: once the equilibrium and the robustness estimates were computed and printed nowhere."""
+    c, text = body["coverage"], body["text"]
+    plan = {r["requested_output"]: r for r in c.get("request_plan") or []}
+    add("every requested output is shown or named", bool(plan) and all(r["narrative_disclosed"] for r in plan.values()), [k for k, r in plan.items() if not r["narrative_disclosed"]])
+    game = plan.get("fixed_game_nash") or {}
+    eqs = (game.get("result") or {}).get("equilibria") or []
+    line = next((ln for ln in text.split("\n") if ln.startswith("• Ισορροπία Nash: ")), "")
+    add("the Nash equilibrium is in the text, with its payoffs", bool(game.get("executed")) and bool(line) and
+        all(f"({e['profile'][0]}, {e['profile'][1]})" in line and all(str(p).replace(".", ",") in line for p in e["payoff"]) for e in eqs), line)
+    add("a game of the user's own is asked for, not replaced", _codes(body).get("user_game") == "CLARIFICATION_REQUIRED" and "user_game" not in c["executed_workflows"], _codes(body).get("user_game"))
+    gone = {m["workflow"]: m for m in c["not_executed"]}
+    said = {}
+    for m in ("FMOLS", "VECM", "GMM", "Hansen"):
+        key = f"robustness_{m.lower()}"
+        missing = gone.get(f"robustness [{key}]") or gone.get("robustness")
+        said[m] = any(ln.startswith("• Έλεγχοι robustness, ") and m in ln for ln in text.split("\n")) if missing is None else f"• {missing['label']} (" in text
+    add("every robustness check is in the text, or named with its reason", all(said.values()), said)
+    wrong = [s for s in re.split(r"(?<=[.;!?])\s+|\n+", text) if re.search(r"μη\s+υποστηριζόμεν|δεν\s+υποστηρίζ", s, re.I) and re.search(r"σενάριο|\+20%|\+10%", s)]
+    add("the scenario is not called unsupported", not wrong, wrong)
+    if "leading_diagnostic" in c["executed_workflows"]:
+        sc = (c.get("scopes") or {}).get("leading_diagnostic") or {}
+        part = text.split("## Διάγνωση πρόδρομων δεικτών\n", 1)[-1].split("\n\n## ", 1)[0]
+        named = set(re.findall(r"κλάδο\w*\s+([A-S](?:\d\d)?)\b", part))
+        add("the leading indicators keep their own scope", bool(sc) and named <= set(sc["sectors"]) and (sc["aggregation_level"] != "aggregate" or "όχι για κλάδο" in part), [sc, sorted(named)])
+
+
 def _general(body: dict[str, Any], add: Callable[..., None], expected: str = "complete_with_disclosed_limitations") -> None:
     c, codes = body["coverage"], _codes(body)
     _contract(body, add, expected)
@@ -104,6 +132,7 @@ def _general(body: dict[str, Any], add: Callable[..., None], expected: str = "co
     add("the reference sector of the showcase is stated", "showcase" not in c["executed_workflows"] or c["assumed_sectors"] == ["M"], c["assumed_sectors"])
     add("nothing with side effects ran, and each is named so", not {"news", "digital_twin", "twin_montecarlo"} & set(c["executed_workflows"])
         and {codes.get(w) for w in ("news", "digital_twin", "twin_montecarlo")} == {"SIDE_EFFECT_BLOCKED"}, codes)
+    _outputs(body, add)
     add("MC-1 and the diffusion test are named as limits", codes.get("dgp_benchmark") == codes.get("dgp_novelty") == "WORKFLOW_LIMIT", codes)
 
 

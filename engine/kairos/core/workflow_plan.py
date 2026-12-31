@@ -42,8 +42,9 @@ HEAVY = ("dgp_benchmark", "dgp_novelty")
 NEEDS_INPUT = ("startup_scaleup",)
 # these cover every sector by themselves; any other sector workflow analyses one sector at a time
 MULTI_SECTOR = ("resilience_all", "capital_labour")
-# not analyses a general request can mean: a discussion of earlier results, a description of sources, a user's own game
-_NOT_ANALYSES = ("resilience_discussion", "data_sources", "user_game")
+# not analyses a general request can mean: a discussion of earlier results, a description of sources. A user's own game is one: without
+# payoffs in the question it cannot run, and the coverage contract says so instead of leaving it out
+_NOT_ANALYSES = ("resilience_discussion", "data_sources")
 
 _PROHIBITION = re.compile(r"^\s*(?:και\s+)?(?:μην?|do\s+not|don'?t|never|avoid|απόφυγε|χωρίς\s+να)\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.;!?])\s+|\n+")
@@ -194,11 +195,32 @@ def unsupported_requests(question: str, workflows: tuple[str, ...] | list[str] =
     """Checks and quantities the question names that the application does not have."""
     q = asks(question)
     out = [k for k, rx in _UNSUPPORTED if rx.search(q)]
-    if _BOOTSTRAP.search(q) and not _MC3.search(q) and "bootstrap_mcs" not in workflows:
+    # next to HC3 or leave-one-out, "bootstrap" is a check of the institutional model, which the intervals of MC-3 are not
+    if _BOOTSTRAP.search(q) and not _MC3.search(q) and ("bootstrap_mcs" not in workflows or {"hc3_standard_errors", "leave_one_out"} & set(out)):
         out.insert(sum(k in ("hc3_standard_errors", "leave_one_out") for k in out), "bootstrap_checks")
     if "capital_labour" in workflows and _INVESTMENT.search(q):
         out.append("investment_flows")
     return out
+
+
+_RUN = re.compile(r"\b(?:τρέξε\w*|εκτέλεσε\w*|εκτελέστε|κάλεσε|καλέστε|συμπερίλαβε\w*|συμπεριλαμβαν\w+|run|execute|include)\b", re.I)
+_GAME_WORDS = re.compile(r"παίγνι\w*|παιγνί\w*|\bgame\b|\bnash\b|payoffs?|αποδοχ\w*|αποδόσ\w*|στρατηγικ\w*|\bstrateg\w+|παίκτ\w*|\bplayers?\b|\d\s*[,;]\s*[+\-−–]?\d", re.I)
+
+
+def _beside_game(question: str) -> set[str]:
+    """Other workflows asked for next to a game of the user's own. Only sentences that order a run and hold nothing of the game
+    count: the words that describe a strategy ("diversify the supply chain") ask for nothing."""
+    q = "\n".join(s for s in _SENTENCE.split(asks(question)) if _RUN.search(s) and not _GAME_WORDS.search(s))
+    if not q:
+        return set()
+    found = {k for k, rx in _CAP if rx.search(q)} - {"competition"}
+    if is_supply_chain_request(q):
+        found.add("supply_chain_risk")
+    if wants_resilience(q) and not found & {"quarterly_resilience", "recovery", "governance"}:
+        found.add("resilience_all")
+    if wants_capital_labour(q):
+        found.add("capital_labour")
+    return found
 
 
 def named_workflows(question: str) -> list[str]:
@@ -207,7 +229,8 @@ def named_workflows(question: str) -> list[str]:
     from .router import SKILLS
     from .user_game import has_user_game
     if has_user_game(question):                    # the user's own game; its wording describes strategies, not requests
-        return ["user_game"]
+        beside = _beside_game(question)
+        return ["user_game", *[s.id for s in SKILLS if s.id in beside]]
     q = asks(question)
     found = {k for k, rx in _CAP if rx.search(q)}
     if is_supply_chain_request(question):
@@ -227,7 +250,7 @@ def requested_workflows(question: str) -> list[str]:
     """The workflows named one by one and, for "run every workflow", all the others."""
     from .router import SKILLS
     named = named_workflows(question)
-    if named == ["user_game"] or not wants_all_workflows(question):
+    if not wants_all_workflows(question):
         return named
     return [s.id for s in SKILLS if s.id in named or s.id not in _NOT_ANALYSES]
 
@@ -248,12 +271,17 @@ def provides(skill_id: str) -> set[str]:
     return out
 
 
+# (workflow, another one that computes it on the way and does not report it): MC-3, of which the showcase has only the intervals, the crisis
+# transmission of the full recommendation, and the inputs that a valuation, a supply-chain answer or a scale-up plan uses without printing them
+_NOT_REPORTED = (("bootstrap_mcs", "showcase"), ("institutions", "full_recommendation"), ("supply_chain_risk", "valuation_npv"),
+                 ("crisis_nowcast", "supply_chain_risk"), ("supply_chain_risk", "startup_scaleup"), ("valuation_npv", "startup_scaleup"))
+
+
 def cover(workflows: list[str]) -> list[str]:
-    """The fewest of these workflows whose answers contain all of them: a valuation already contains the forecast. Two
-    exceptions run by themselves when named: MC-3, of which the showcase computes only the intervals, and the crisis
-    transmission, which the full recommendation computes but does not report."""
+    """The fewest of these workflows whose answers contain all of them: a valuation already contains the forecast. Those in
+    ``_NOT_REPORTED`` run by themselves when named."""
     def inside(w: str, other: str) -> bool:
-        return w in provides(other) and (w, other) not in (("bootstrap_mcs", "showcase"), ("institutions", "full_recommendation"))
+        return w in provides(other) and (w, other) not in _NOT_REPORTED
     out = list(workflows)
     for w in sorted(workflows, key=lambda x: len(provides(x))):
         if any(inside(w, o) for o in out if o != w):
@@ -276,11 +304,12 @@ def make_plan(question: str) -> dict[str, Any] | None:
     {"mode": "all" | "combined", "run": [...], "requested": [...], "named": [...]}. Workflows that write shared state,
     need hundreds of model calls or need a business are never planned; the coverage contract names them."""
     named = named_workflows(question)
-    if named == ["user_game"]:
+    own = ["user_game"] if "user_game" in named else []          # the question gives a game: it runs, and no other game in its place
+    if own and named == own and not wants_all_workflows(question):
         return None
     plan = {"requested": requested_workflows(question), "named": named}
     if wants_all_workflows(question):
-        return {"mode": "all", "run": [*COMBINABLE, *GENERAL, *_runnable(question, ["stress_test"])], **plan}
+        return {"mode": "all", "run": [*COMBINABLE, *GENERAL, *own, *_runnable(question, ["stress_test"])], **plan}
     # in advice for a business a named figure is an input of the answer, not a second question
     allowed = [w for w in named if w in COMBINABLE] if _ADVICE.search(asks(question)) else named
     run = cover([w for w in _runnable(question, allowed) if w not in (*SIDE_EFFECTS, *HEAVY, *NEEDS_INPUT)])

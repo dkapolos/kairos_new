@@ -45,12 +45,14 @@ def test_the_supply_chain_answer_gives_the_figures_of_the_country_in_the_questio
 
 
 def test_a_workflow_without_a_figure_for_the_country_is_a_disclosed_limit_and_is_named(world):
-    b = world.ask(Q1)                                   # the stubbed showcase returns empty blocks
+    b = world.ask(Q1)                                   # the stubbed all-sector resilience has no row for Greece
     x = b["coverage"]["countries"][0]
-    assert x["country"] == "GRC" and "showcase" in x["without_result"]
+    assert x["country"] == "GRC" and "resilience_all" in x["without_result"] and "showcase" in x["with_result"]
+    assert "leading_diagnostic" in x["without_result"] and x["not_about_a_country"] == ["rl_evaluation"]
+    assert "Δεν αφορά καμία χώρα: αξιολόγηση πολιτικής RL." in b["text"]
     assert "Χωρίς χωριστό αποτέλεσμα για τη χώρα: " in b["text"]
     codes = {i["workflow"]: i["reason_code"] for i in x["issues"]}
-    assert codes["showcase"] == "MISSING_DATA" and codes["institutions"] == "WORKFLOW_LIMIT", codes     # no value / no value possible
+    assert codes["resilience_all"] == "MISSING_DATA" and codes["institutions"] == codes["leading_diagnostic"] == "WORKFLOW_LIMIT", codes     # no value / no value possible
 
 
 def test_country_gap_alone_is_enough_for_a_disclosed_limitation():

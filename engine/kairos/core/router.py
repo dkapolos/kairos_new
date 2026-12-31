@@ -934,6 +934,9 @@ def _run_plan(plan: dict, question: str, sector: str | None, quarter: str, on_pr
         if wf in _NO_SECTOR_RESULT:
             jobs_.append((wf, steps, {"sector": None, "sector_locked": True}))
             continue
+        if wf == "leading_diagnostic":                 # groups of countries, whatever the sector; only its news indicator is read for one
+            jobs_.append((wf, steps, {"sector": one, "sector_locked": True}))
+            continue
         if not named and one in cons["excluded_sectors"]:
             notes.append(_plan_note(wf, el, "CLARIFICATION_REQUIRED", wf in plan["named"],
                                     f"τρέχει για έναν κλάδο και δεν ορίστηκε ποιος· ο κλάδος αναφοράς {one} εξαιρέθηκε και δεν επιλέχθηκε άλλος",
@@ -1263,8 +1266,9 @@ def _answer_one(question: str, sector: str | None = None, quarter: str = current
         secs = extract_sectors(question)
         sec = secs[0] if secs else sector
         from ..core.leading_diagnostic import diagnose_leading
-        extra["leading_diag"] = diagnose_leading(news_sector=sec)
-        extra["sectors_used"] = [sec]
+        extra["leading_diag"] = diagnose_leading(news_sector=None if sec in cons["excluded_sectors"] else sec)
+        # the indicators cover groups of countries: a sector is reported only when one of them, the news, was really read for it
+        extra["sectors_used"] = list((extra["leading_diag"].get("scope") or {}).get("sectors") or [])
         from .state import new_state
         state = new_state(sector, quarter)
     elif skill.id == "rl_evaluation":

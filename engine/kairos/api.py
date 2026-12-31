@@ -801,20 +801,40 @@ def _refused_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
 
 
 def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, Any]:
-    """The answer, with its words held to its contract. When a model's narrative says something else than the structured
-    record (a workflow that did not run, full coverage that is not there), the answer is written again without it; if the
-    words still disagree, the automatic review says so."""
+    """The answer, with its words held to its contract. Every output of the request plan is looked up in the text: one that was
+    computed and is not there becomes an unmet item, and the answer is written again with it declared. When a model's narrative
+    says something else than the structured record (a workflow that did not run, full coverage that is not there), the answer is
+    written again without it; if the words still disagree, the automatic review says so."""
     from .core import coverage as COV
+    from .core import request_plan as RP
     cov = result.get("coverage")
     if result.get("skill_id") == COV.UNSUPPORTED:
         return _refused_answer(req, result, question)
-    body = _composed(req, result, question)
-    conflicts = COV.narrative_conflicts(cov, body["text"]) if cov else []
+
+    def compose(narrative: bool) -> tuple[dict[str, Any], list[str]]:
+        nonlocal cov, result
+        body = _composed(req, result, question, narrative=narrative)
+        if not cov or not cov.get("request_plan"):
+            return body, COV.narrative_conflicts(cov, body["text"]) if cov else []
+        gaps = RP.disclose(cov, body["text"])
+        declared = COV.undisclosed(cov, gaps)
+        if declared is not cov:                   # computed and not in the text: the status falls, and the text says which they are
+            _log.warning("computed outputs are missing from the text", extra=fields(skill_id=result.get("skill_id"), outputs=", ".join(i["item"] for i in declared["undisclosed"])))
+            cov = declared
+            result = {**result, "coverage": cov, "router_critic": COV.review(cov, (result.get("router_critic") or {}).get("skill_choice_review"), question_language(question) == "el")}
+            body = _composed(req, result, question, narrative=narrative)
+            RP.disclose(cov, body["text"])
+        body["coverage"] = _json_safe({**cov, "request_plan": RP.public(cov["request_plan"])})
+        out = COV.narrative_conflicts(cov, body["text"])
+        listed = {i["item"] for i in cov.get("undisclosed") or []}
+        return body, out + [f"the text neither shows nor names {r['requested_output']}" for r in cov["request_plan"] if not r["narrative_disclosed"] and r["requested_output"] not in listed]
+
+    body, conflicts = compose(True)
     if conflicts and req.explain:
         _log.warning("narrative disagrees with the coverage contract", extra=fields(skill_id=result.get("skill_id"), conflicts=len(conflicts)))
-        body = _composed(req, result, question, narrative=False)
-        body["qa"] = {**(body["qa"] or {}), "withheld": True, "coverage_conflicts": conflicts}
-        conflicts = COV.narrative_conflicts(cov, body["text"])
+        found = conflicts
+        body, conflicts = compose(False)
+        body["qa"] = {**(body["qa"] or {}), "withheld": True, "coverage_conflicts": found}
     if conflicts:
         body["qa"] = {**(body["qa"] or {}), "passed": False, "coverage_conflicts": conflicts}
         el = question_language(question) == "el"
@@ -827,7 +847,7 @@ def _compose_answer(req: AskRequest, result: dict, question: str) -> dict[str, A
         fixed = {**cov, "coverage_status": COV.status_of(cov)}
         if COV.violations(fixed, None):
             fixed["coverage_status"] = "incomplete_execution"
-        body["coverage"] = _json_safe(fixed)
+        body["coverage"] = _json_safe({**fixed, "request_plan": RP.public(fixed.get("request_plan"))} if fixed.get("request_plan") else fixed)
         body["router_critic"] = COV.review(fixed, None, question_language(question) == "el")
     return body
 
@@ -864,8 +884,10 @@ def _composed(req: AskRequest, result: dict, question: str, narrative: bool = Tr
         text, qa = _checked_text(req, result if narrative else {**result, "brief": True}, summary, question)
         text = "\n\n".join(x for x in (text, _country_note(result, summary, question), _forecast_note(result, question)) if x)
     if cov:
-        # an answer with something unmet opens with it, and closes with the lists of what ran and what did not
-        text = "\n\n".join(x for x in (COV.opening(cov, el), text, COV.closing(cov, el)) if x)
+        # an answer with something unmet opens with it, and closes with the lists of what ran and what did not. Between them, the
+        # summary by sector and the facts of each workflow, when the question asks for them
+        from .core.workflow_facts import sections as asked_for
+        text = "\n\n".join(x for x in (COV.opening(cov, el), text, asked_for(question, components, cov), COV.closing(cov, el)) if x)
     text, leaked = strip_chart_residue(text)     # defence in depth: axis ticks never belong in text
     routed = result.get("rationale") or result.get("skill_id", "")
     if el:
@@ -919,6 +941,9 @@ def _composed(req: AskRequest, result: dict, question: str, narrative: bool = Tr
     if result.get("skill_id") == "user_game":
         body["user_game"] = summary.get("user_game")
     if components:      # additive: a multi-workflow answer, part by part, with each part's structured result
+        own = next((sm["user_game"] for part, sm in pieces if part["skill_id"] == "user_game"), None)
+        if own:
+            body["user_game"] = own
         body["sectors"] = sectors_used
         body["sections"] = _json_safe(sections)
         for part, sm in pieces:

@@ -227,6 +227,23 @@ _OF_FIXED = {k: re.compile(rx, re.I) for k, rx in {
 }.items()}
 
 
+def fixed_game_equilibria(gt: dict[str, Any], el: bool) -> str:
+    """The pure-strategy equilibria of KAIROS's own fixed game WITH their payoffs, copied from the structured result."""
+    n = (lambda x: str(x).replace(".", ",")) if el else str
+
+    def one(e: dict[str, Any]) -> str:
+        (a, b), (p, q) = e["profile"], e["payoff"]
+        if p == q:
+            return f"({a}, {b}) με αποδοχή {n(p)} για κάθε παίκτη" if el else f"({a}, {b}) with payoff {n(p)} for each player"
+        return f"({a}, {b}) με αποδοχές {n(p)} για τον πρώτο και {n(q)} για τον δεύτερο παίκτη" if el else f"({a}, {b}) with payoffs {n(p)} for the first and {n(q)} for the second player"
+    eqs = [one(e) for e in gt["nash_equilibria"]]
+    if not eqs:
+        return "δεν έχει ισορροπία Nash σε καθαρές στρατηγικές" if el else "has no Nash equilibrium in pure strategies"
+    if len(eqs) == 1:
+        return f"έχει μία ισορροπία Nash σε καθαρές στρατηγικές: {eqs[0]}" if el else f"has one pure-strategy Nash equilibrium: {eqs[0]}"
+    return (f"έχει {len(eqs)} ισορροπίες Nash σε καθαρές στρατηγικές: " if el else f"has {len(eqs)} pure-strategy Nash equilibria: ") + ("· " if el else "; ").join(eqs)
+
+
 def asked_of_fixed_game(question: str) -> list[str]:
     """Outputs asked of KAIROS's own fixed game that its workflow does not compute."""
     from .workflow_plan import asks

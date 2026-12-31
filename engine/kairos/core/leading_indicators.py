@@ -24,6 +24,12 @@ from . import eurostat_io
 from .live_cache import cached_fetch
 
 
+def _covers(s: pd.Series, geography: str) -> pd.Series:
+    """The series with the area it covers written on it, so that an answer never has to assume it. No value changes."""
+    s.attrs["geography"] = geography
+    return s
+
+
 @cached_fetch()
 def fetch_eurostat_esi(geo: str = "EU27_2020") -> pd.Series | None:
     """Eurostat Economic Sentiment Indicator (monthly). Code ei_bssi_m_r2,
@@ -67,7 +73,7 @@ def fetch_eurostat_esi(geo: str = "EU27_2020") -> pd.Series | None:
                                      errors="coerce")
             s = s.dropna().sort_index()
             if len(s) >= 12:
-                return s
+                return _covers(s, geo)
         except Exception:  # noqa: BLE001
             continue
     return None
@@ -108,7 +114,7 @@ def fetch_oecd_cli(country_iso3: str = "EA20") -> pd.Series | None:
             # collapse any duplicate months
             s = s.groupby(s.index).mean()
             if len(s) >= 12:
-                return s
+                return _covers(s, ctry)               # the area that answered, which can be a later candidate than the one asked for
         except Exception:  # noqa: BLE001
             continue
     # FRED fallback: OECD CLI normalized per country (more reliable than OECD API
@@ -129,7 +135,7 @@ def fetch_oecd_cli(country_iso3: str = "EA20") -> pd.Series | None:
                           index=pd.to_datetime(df[tcol], errors="coerce"))
             s = s.dropna().sort_index()
             if len(s) >= 12:
-                return s
+                return _covers(s, country_iso3 if country_iso3 in fred_map and not country_iso3.startswith("EA") else "EA19")
     except Exception:  # noqa: BLE001
         pass
     return None
@@ -171,7 +177,7 @@ def fetch_yield_curve(country: str = "EA") -> pd.Series | None:
         spread = (out["10y"].resample("ME").mean()
                   - out["3m"].resample("ME").mean()).dropna()
         if len(spread) >= 12:
-            return spread
+            return _covers(spread, "EA")
     return None
 
 

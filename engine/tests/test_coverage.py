@@ -80,11 +80,12 @@ def test_a_workflow_that_returned_an_error_did_not_execute():
 
 
 def test_a_showcase_step_without_a_result_is_not_counted_even_when_it_raised_nothing():
-    blocks = {"forecast": {"ok": True, "result": {}}, "governance": {"ok": True, "result": {"error": "WGI unavailable"}},
+    growth = {"forecast": {"annual_growth": {"EST": 0.02, "GRC": -0.01}}}
+    blocks = {"forecast": {"ok": True, "result": growth}, "valuation": {"ok": True, "result": {"note": "ran"}}, "governance": {"ok": True, "result": {"error": "WGI unavailable"}},
               "recovery": {"ok": False, "error": "timeout"}}
     c = COV.build("showcase on sector M", single("showcase", showcase={"sector": "M", "blocks": blocks}), False)
     codes = {m["workflow"]: m["reason_code"] for m in c["not_executed"]}
-    assert codes == {"governance": "MISSING_DATA", "recovery": "EXECUTION_ERROR"} and c["coverage_status"] == "incomplete_execution"
+    assert codes == {"valuation_npv": "EXECUTION_ERROR", "governance": "MISSING_DATA", "recovery": "EXECUTION_ERROR"} and c["coverage_status"] == "incomplete_execution"
 
 
 def test_a_workflow_asked_for_by_name_but_replaced_by_another_is_declared():

@@ -41,7 +41,8 @@ def _greek_text(result: dict, summary: dict) -> str | None:
         if sid == "capital_labour" and result.get(sid, {}).get("sectors"):
             return G.capital_labour(result[sid], bool((result[sid].get("request") or {}).get("asks_unsupported_proxy")))
         if sid == "showcase":
-            return G.showcase(result["showcase"])
+            from .request_plan import skip_steps
+            return G.showcase(result["showcase"], skip_steps(result.get("coverage") or {}))
         if sid == "supply_chain_risk":
             return G.supply_chain(s, result, countries)
         if sid == "forecast_growth":
@@ -60,6 +61,8 @@ def _greek_text(result: dict, summary: dict) -> str | None:
             return G.rl_evaluation(result["rl_eval"])
         if sid == "leading_diagnostic":
             return G.leading_diagnostic(result["leading_diag"])
+        if sid == "robustness":
+            return G.robustness(result["robustness"])
         if sid == "bootstrap_mcs":
             return G.bootstrap_mcs(result["bootstrap_mcs"], G._sec(s, result))
         if sid == "stress_test":
@@ -115,12 +118,16 @@ def _summarize(result: dict) -> dict:
         r = result.get("leading_diag", {})
         rows = r.get("results", [])
         best = r.get("best_indicator")
+        from .leading_diagnostic import indicator_scope, scope_text
+        ok = [x for x in rows if x.get("usable")]
         out["text"] = r.get("summary", "") + (
-            f" Best: **{best}** (separation {r.get('best_separation')} SD)." if best else "")
+            f" Best: **{best}** (separation {r.get('best_separation')} SD)." if best else "") + (
+            f" {scope_text(r)} By indicator: " + "; ".join(f"{x['indicator']} {x['separation_sd']} SD ({indicator_scope(x)})" for x in ok) + "." if ok else "")
         tab = pd.DataFrame([{
             "indicator": x["indicator"], "usable": x.get("usable", False),
             "verdict": x.get("verdict") or x.get("note", ""),
             "separation_sd": x.get("separation_sd"),
+            "covers": indicator_scope(x) if x.get("usable") else None,
         } for x in rows])
         out["table"] = tab
         usable = tab[tab["usable"] == True] if not tab.empty else tab  # noqa: E712
@@ -131,9 +138,11 @@ def _summarize(result: dict) -> dict:
     if sid == "showcase":
         sh = result.get("showcase", {})
         sm = sh.get("summary", {})
-        findings = sh.get("key_findings", [])
-        from .coverage import _block_problem
-        problems = {k: _block_problem(v) for k, v in sh.get("blocks", {}).items()}
+        from .coverage import step_problem
+        from .request_plan import skip_steps
+        from .showcase import findings as findings_of
+        findings = [t for _, t in findings_of(sh.get("blocks", {}), sh.get("verdict"), skip_steps(result.get("coverage") or {}))]
+        problems = {k: step_problem(k, v) for k, v in sh.get("blocks", {}).items()}
         head = (f"Framework showcase on sector {sh.get('sector')} — "
                 f"{sum(p is None for p in problems.values())}/{sm.get('blocks_run')} steps returned a result. "
                 f"Finishing without an error is not a scientific validation, and some inputs are simulated or synthetic. "
@@ -573,16 +582,11 @@ def _summarize(result: dict) -> dict:
     if sid == "robustness":
         rb = result.get("robustness", {})
         sec = rb.get("sector", "?")
-        fm, ve = rb.get("fmols", {}), rb.get("vecm", {})
-        gm, ha = rb.get("gmm", {}), rb.get("hansen", {})
-        out["text"] = (
-            f"Robustness suite for sector {sec} "
-            f"(time-series country {rb.get('country_for_timeseries')}). "
-            f"FMOLS long-run betas={fm.get('betas')} (R²={fm.get('r2')}); "
-            f"VECM rank={ve.get('coint_rank')}, α={ve.get('alpha_adjustment')}; "
-            f"GMM persistence ρ={gm.get('persistence_rho')}; "
-            f"Hansen threshold γ*={ha.get('gamma_star')} "
-            f"(low slope {ha.get('regime_low_slope')}, high {ha.get('regime_high_slope')}).")
+        # one line per check, each with its own numbers; a check that failed is named with its own reason
+        from .showcase import findings as findings_of
+        lines = findings_of({"robustness": {"ok": True, "result": {"robustness": rb}}})
+        out["text"] = (f"Robustness suite for sector {sec}.\n" + "\n".join(f"• {t}" for _, t in lines)
+                       + "\nIt does not include HC3 standard errors, leave-one-out checks or a bootstrap of the institutional model.")
         return out
 
     if sid == "cross_sector":
@@ -817,11 +821,8 @@ def _summarize(result: dict) -> dict:
 
     elif sid == "competition":
         gt = s["game_theory"]; rl = s["competitive_rl"]
-        profs = [n["profile"] for n in gt["nash_equilibria"]]
-        nash_txt = "; ".join(" vs ".join(map(str, p)) if isinstance(p, (list, tuple)) else str(p) for p in profs)
-        many = (f"{len(profs)} pure-strategy Nash equilibria, strategy combinations where" if len(profs) > 1 else
-                "one pure-strategy Nash equilibrium, the strategy combination where") + " no competitor gains by changing course alone: "
-        found = (many + nash_txt) if profs else "no Nash equilibrium in pure strategies"
+        from .game_context import fixed_game_equilibria
+        stable = " No competitor gains by leaving such a combination alone." if gt["nash_equilibria"] else ""
         pa = rl.get("peak_actions")
         pa_txt = (f" At the simulated peak-crisis point (regime bias "
                   f"{rl.get('crisis_bias_applied', 0):+.2f} from this sector/quarter's "
@@ -829,7 +830,7 @@ def _summarize(result: dict) -> dict:
                   f"index {pa['output_index']}, R&D investment {pa['rnd_investment']}."
                   if pa else "")
         out["text"] = (f"Game-theory view: KAIROS's own fixed game (EXPAND, HOLD, EXIT, with payoffs set by the "
-                       f"system and a crisis level of {gt['crisis_level']}) has {found}. "
+                       f"system and a crisis level of {gt['crisis_level']}) {fixed_game_equilibria(gt, False)}.{stable} "
                        f"Equilibria in mixed strategies were not searched. "
                        f"The trained MADDPG agent, which learned by playing thousands "
                        f"of simulated market rounds, recommends: "

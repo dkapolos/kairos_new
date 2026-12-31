@@ -70,9 +70,52 @@ def evaluate_indicator(name: str, s: pd.Series) -> dict:
             "separation_sd": sep, "verdict": verdict, "per_crisis": per}
 
 
+def _with_scope(r: dict, geography: str | None, sector: str | None) -> dict:
+    """What one indicator's result is about: area, sector (None for an aggregate), sample and period. The area comes from the
+    series itself; one that does not carry it stays None, and is reported as not stated."""
+    if not r.get("usable"):
+        return r
+    return {**r, "scope": {"geography": geography, "sector": sector, "aggregation_level": "sector" if sector else "aggregate" if geography else None,
+                           "months": r["n_months"], "period": [r["data_start"], r["data_end"]],
+                           "crises": [p["crisis"] for p in r["per_crisis"] if p["in_sample"]]}}
+
+
+def overall_scope(results: list[dict]) -> dict:
+    """The scope of the whole diagnostic: "aggregate" when every usable indicator covers a group of countries, "sector" when each
+    concerns a sector, "mixed" when both occur, None when one of them does not say."""
+    scopes = [r.get("scope") or {} for r in results if r.get("usable")]
+    levels = {s.get("aggregation_level") for s in scopes}
+    return {"aggregation_level": None if not levels or None in levels else levels.pop() if len(levels) == 1 else "mixed",
+            "geographies": list(dict.fromkeys(s["geography"] for s in scopes if s.get("geography"))),
+            "sectors": list(dict.fromkeys(s["sector"] for s in scopes if s.get("sector")))}
+
+
+GEO_EN = {"EU27_2020": "EU-27", "EA20": "euro area", "EA19": "euro area", "EA": "euro area", "G7": "G7 countries", "OECD": "OECD countries",
+          "GBR": "United Kingdom", "USA": "United States"}
+NO_SCOPE_EN = "scope not stated"
+
+
+def scope_text(r: dict) -> str:
+    """The scope of a finished diagnostic in English, from its record only. greek_text.leading_diagnostic says the same in Greek."""
+    sc = r.get("scope") or {}
+    areas = " and ".join(dict.fromkeys(GEO_EN.get(g, g) for g in sc.get("geographies") or []))
+    secs = ", ".join(sc.get("sectors") or [])
+    head = {"aggregate": f"Scope: groups of countries ({areas}), not a sector.", "sector": f"Scope: sector {secs}.",
+            "mixed": f"Scope: some indicators cover groups of countries ({areas}) and others sector {secs}, as stated for each."}.get(
+        sc.get("aggregation_level") or "", "Scope: the result does not state for every indicator which area or sector it covers.")
+    return head
+
+
+def indicator_scope(x: dict) -> str:
+    sc = x.get("scope") or {}
+    where = f"sector {sc['sector']}" if sc.get("sector") else GEO_EN.get(sc["geography"], sc["geography"]) if sc.get("geography") else NO_SCOPE_EN
+    return where + (f", {sc['period'][0][:7]} to {sc['period'][1][:7]}, {sc['months']} months" if sc.get("period") and sc.get("months") else "")
+
+
 def diagnose_leading(country_oecd: str = "EA20", geo_eurostat: str = "EU27_2020",
-                     news_sector: str = "M") -> dict:
-    """Fetch each leading indicator and test its predictive separation."""
+                     news_sector: str | None = "M") -> dict:
+    """Fetch each leading indicator and test its predictive separation. The indicators are aggregates of countries, except the
+    news sentiment, which is read for one sector: ``scope`` says which is which. With no ``news_sector`` it is left out."""
     results = []
     for name, fetch in LEADING_FETCHERS.items():
         try:
@@ -88,7 +131,7 @@ def diagnose_leading(country_oecd: str = "EA20", geo_eurostat: str = "EU27_2020"
             results.append({"indicator": name, "usable": False,
                             "note": "not available / too short"})
             continue
-        results.append(evaluate_indicator(name, s))
+        results.append(_with_scope(evaluate_indicator(name, s), getattr(s, "attrs", {}).get("geography"), None))
 
     # NewsSentiment (news_aggregator.py) is sector-scoped, not a single
     # EU-wide/OECD series like the fetchers above, so it doesn't fit
@@ -99,7 +142,7 @@ def diagnose_leading(country_oecd: str = "EA20", geo_eurostat: str = "EU27_2020"
     # rather than fabricating a signal from a short/noisy series.
     try:
         from .news_aggregator import fetch_news_signal
-        ns = fetch_news_signal(news_sector)
+        ns = fetch_news_signal(news_sector) if news_sector else None
     except Exception:  # noqa: BLE001
         ns = None
     if ns is None or len(ns) < 12:
@@ -107,12 +150,12 @@ def diagnose_leading(country_oecd: str = "EA20", geo_eurostat: str = "EU27_2020"
                         "note": "not available / too short (needs >=12 months of "
                                 "accumulated refresh_news.command history)"})
     else:
-        results.append(evaluate_indicator("NewsSentiment", ns))
+        results.append(_with_scope(evaluate_indicator("NewsSentiment", ns), None, news_sector))
     # rank usable indicators by separation
     usable = [r for r in results if r.get("usable")]
     usable.sort(key=lambda r: r.get("separation_sd", -9), reverse=True)
     best = usable[0] if usable else None
-    return {"results": results,
+    return {"results": results, "scope": overall_scope(results),
             "best_indicator": best["indicator"] if best else None,
             "best_separation": best["separation_sd"] if best else None,
             "summary": ("At least one leading indicator separates pre-crisis from calm."

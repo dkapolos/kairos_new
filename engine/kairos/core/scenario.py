@@ -111,15 +111,25 @@ def label(item: dict[str, Any], el: bool) -> str:
     return f"{item['label_el' if el else 'label_en']} {'+' if v >= 0 else '−'}{num}%{tail}"
 
 
-def split(inputs: list[dict[str, Any]], executed: list[str], el: bool) -> tuple[list[dict], list[dict]]:
-    """(applied, unapplied) against the workflows that really ran; each unapplied input carries the reason."""
+def split(inputs: list[dict[str, Any]], executed: list[str], el: bool, recorded: dict[str, list[dict[str, Any]]] | None = None) -> tuple[list[dict], list[dict]]:
+    """(applied, unapplied) against the workflows that really ran; each unapplied input carries the reason.
+
+    ``recorded``: what each workflow's own result says it applied ({"parameter", "value"}). With it, an input counts as applied
+    only when a result records it: that a workflow could take a parameter does not show that it did. This pair is the one
+    source for everything an answer says about the scenario (core/coverage.py holds the text to it)."""
     applied, unapplied = [], []
     for it in [{**i, "label": label(i, el)} for i in inputs]:
         takers = [w for w in executed if it["parameter"] in ACCEPTS.get(w, frozenset())]
-        if takers:
-            applied.append({**it, "workflows": takers})
+        shown = takers if recorded is None else [w for w in takers if any(
+            (r.get("parameter"), r.get("value")) == (it["parameter"], it["value"]) for r in recorded.get(w) or [])]
+        if shown:
+            applied.append({**it, "workflows": shown})
             continue
-        why = ("Καμία διαθέσιμη ροή δεν δέχεται αυτή την παράμετρο ως είσοδο. Κανένα αποτέλεσμα δεν δείχνει την επίδρασή της."
-               if el else "No available workflow takes this parameter as an input. No result shows its effect.")
+        if takers:
+            why = ("Μια ροή δέχεται αυτή την παράμετρο, αλλά το αποτέλεσμά της δεν δείχνει ότι την εφάρμοσε." if el
+                   else "A workflow takes this parameter, but its result does not show that it was applied.")
+        else:
+            why = ("Καμία διαθέσιμη ροή δεν δέχεται αυτή την παράμετρο ως είσοδο. Κανένα αποτέλεσμα δεν δείχνει την επίδρασή της." if el
+                   else "No available workflow takes this parameter as an input. No result shows its effect.")
         unapplied.append({**it, "kind": "not_applied", "reason_code": "UNAPPLIED_SCENARIO", "reason": why})
     return applied, unapplied
