@@ -34,7 +34,7 @@ def _stated(rx: re.Pattern, text: str) -> bool:
     return any(not _NEGATED.search(line[:m.start()]) for line in re.split(r"(?<=[.;!?])\s+|\n+", text) for m in rx.finditer(line))
 
 
-def _body(question: str, labels: dict[str, str]) -> str:
+def without_labels(question: str, labels: dict[str, str]) -> str:
     """The question without the definitions of its strategies: their words describe a move, not the game or a request."""
     body = question or ""
     for name, words in labels.items():
@@ -160,7 +160,7 @@ def _payoff_unit(body: str) -> str | None:
 
 def read(question: str, strategies: list[str], labels: dict[str, str] | None = None) -> dict[str, Any]:
     """Everything the question declares about its game. Two different values for one fact leave it empty."""
-    body = _body(question, labels or {})
+    body = without_labels(question, labels or {})
     route = next((m for rx in _ROUTE for m in [rx.search(body)] if m), None)
     unit = _payoff_unit(body)
     profits = any(_stated(_PROFIT, s) and (_PAYOFF_WORD.search(_PROFIT.sub("", s)) or any(rx.search(s) for rx in _UNIT))
@@ -194,6 +194,7 @@ _ASKS = {k: re.compile(rx, re.I) for k, rx in {
     "max_joint_payoff": r"(?:joint|combined|sum\s+of)[^.\n]{0,30}pay|maximi[sz]\w+[^.\n]{0,40}(?:sum|joint|total)|άθροισμ\w*[^.\n]{0,30}(?:αποδοχ|κερδ)|(?:κοινό|μέγιστο)\s+(?:\w+\s+)?άθροισμ",
     "interpretation": r"interpret|explain|\blimits?\b|limitation|ερμην|εξήγησ|\bόρια\b|περιορισμ",
 }.items()}
+_ONLY_SOME = re.compile(r"\bpure\b|καθαρ\w+|mixed|μικτ", re.I)      # the question itself says which kind it wants
 _STATIC = ("λύνονται μόνο στατικά παίγνια 2×2 με τις αποδοχές της ερώτησης· η μέθοδος δεν έχει υλοποιηθεί",
            "only static 2x2 games with the payoffs of the question are solved; this method is not implemented")
 UNSUPPORTED: dict[str, tuple[re.Pattern, tuple[str, str], tuple[str, str]]] = {k: (re.compile(rx, re.I), names, why) for k, (rx, names, why) in {
@@ -203,6 +204,13 @@ UNSUPPORTED: dict[str, tuple[re.Pattern, tuple[str, str], tuple[str, str]]] = {k
     "repeated_game": (r"repeated\s+game|folk\s+theorem|επαναλαμβανόμεν\w+\s+(?:παίγν|παιγν)", ("επαναλαμβανόμενο παίγνιο", "repeated game"), _STATIC),
     "evolutionary_stability": (r"evolutionar\w+\s+stab|\bESS\b|εξελικτικ\w+\s+(?:σταθερ|ευσταθ)", ("εξελικτικά σταθερή στρατηγική", "evolutionarily stable strategy"), _STATIC),
     "equilibrium_refinement": (r"trembling|proper\s+equilibri|risk[- ]dominan|κυριαρχί\w+\s+κινδύνου", ("επιλογή μεταξύ ισορροπιών (refinement)", "equilibrium refinement"), _STATIC),
+    "security_strategy": (r"\bmaximin|\bminimax|\bminmax|security\s+(?:level|strateg)|μεγιστοελάχιστ|ελαχιστομέγιστ|στρατηγικ\w+\s+ασφάλειας", ("στρατηγικές maximin και minimax", "maximin and minimax strategies"), _STATIC),
+    "iterated_elimination": (r"iterat\w+\s+(?:\w+\s+){0,2}?(?:elimination|deletion|dominance)|rationali[sz]ab|επαναληπτικ\w+\s+(?:απαλοιφ|απαλειφ|διαγραφ|εξάλειψ)|διαδοχικ\w+\s+(?:απαλοιφ|απαλειφ|διαγραφ|εξάλειψ)|εκλογικεύσιμ",
+                             ("διαδοχική απαλοιφή κυριαρχούμενων στρατηγικών", "iterated elimination of dominated strategies"), _STATIC),
+    "incomplete_information": (r"bayes\w*[- ](?:nash|game|equilibri)|(?:incomplete|private|asymmetric)\s+information|(?:ελλιπ|ατελ|ασύμμετρ|ιδιωτικ)\w+\s+πληροφόρησ|(?:παίγνι|ισορροπί)\w*\s+(?:\w+\s+)?bayes",
+                               ("παίγνιο με ελλιπή πληροφόρηση", "game with incomplete information"), _STATIC),
+    "quantal_response": (r"quantal|logit\s+equilibri|level[- ]k\b", ("ισορροπία quantal response", "quantal response equilibrium"), _STATIC),
+    "price_of_anarchy": (r"price\s+of\s+(?:anarchy|stability)|(?:τίμημα|κόστος)\w*\s+της\s+αναρχίας", ("τίμημα της αναρχίας", "price of anarchy"), _STATIC),
     "bargaining_solution": (r"nash\s+bargaining|shapley|kalai|διαπραγματευτικ\w+\s+λύσ", ("λύση διαπραγμάτευσης", "bargaining solution"), _STATIC),
     "welfare_analysis": (r"consumer\s+surplus|deadweight|social(?:ly)?\s+(?:welfare|optim)|welfare\s+(?:analys|effect)|πλεόνασμα\w*\s+(?:του\s+|των\s+)?καταναλωτ|κοινωνικ\w+\s+(?:ευημερ|βέλτιστ|όφελ)",
                          ("ανάλυση κοινωνικής ευημερίας", "social-welfare analysis"),
@@ -211,9 +219,26 @@ UNSUPPORTED: dict[str, tuple[re.Pattern, tuple[str, str], tuple[str, str]]] = {k
 }.items()}
 
 
+_OF_FIXED = {k: re.compile(rx, re.I) for k, rx in {
+    "mixed_nash_equilibria": r"mixed[- ]strateg|mixed\s+(?:nash|equilibri)|μικτ\w+\s+(?:στρατηγικ|ισορροπ)",
+    "dominant_strategies": r"dominan\w+\s+strateg|(?:κυρίαρχ|κυριαρχ)\w+\s+στρατηγικ",
+    "pareto_efficient": r"\bpareto\b",
+    "max_joint_payoff": r"(?:joint|combined|sum\s+of)[^.\n]{0,30}payoff|άθροισμ\w*[^.\n]{0,30}αποδοχ",
+}.items()}
+
+
+def asked_of_fixed_game(question: str) -> list[str]:
+    """Outputs asked of KAIROS's own fixed game that its workflow does not compute."""
+    from .workflow_plan import asks
+    text = asks(question)
+    return [k for k, rx in _OF_FIXED.items() if _stated(rx, text)]
+
+
 def requested(question: str, labels: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
     """(supported outputs, unsupported methods) the question asks for. A question that names no output asks for all of them."""
     from .workflow_plan import asks
-    text = asks(_body(question, labels or {}))
+    text = asks(without_labels(question, labels or {}))
     named = [k for k, rx in _ASKS.items() if _stated(rx, text)]
+    if "pure_nash_equilibria" in named and not _ONLY_SOME.search(text):       # "all Nash equilibria": the mixed ones too
+        named = [k for k in _ASKS if k in named or k == "mixed_nash_equilibria"]
     return named or list(OUTPUTS), [k for k, (rx, _, _) in UNSUPPORTED.items() if _stated(rx, text)]

@@ -9,6 +9,7 @@ import { Icon, ICONS } from "./Icon.jsx";
 import type { Lang } from "./labels";
 
 type Words = { el: string; en: string };
+type Dominant = { strategy: string | null; kind: "strict" | "weak" | "none" };
 export type UserGame = {
   status: string;
   payoff_provenance?: {
@@ -22,10 +23,13 @@ export type UserGame = {
   period?: { quarter: string; as_written: string } | null;
   payoff_unit?: string | null;
   labels?: Record<string, string>;
+  dominant_strategies?: { row: Dominant; column: Dominant };
   pure_nash_equilibria?: string[][];
+  /** Every other equilibrium and how many there are in all, in the engine's own sentences. */
+  equilibrium_summary?: { lines: { el: string[]; en: string[] } };
   pareto_efficient?: string[];
   pareto_dominated?: Record<string, string[]>;
-  max_joint_payoff?: { profiles: string[]; joint_payoff: string; scope: Words };
+  max_joint_payoff?: { profiles: string[]; joint_payoff: string; shown?: Words; scope: Words };
 };
 
 const TEXT = {
@@ -40,7 +44,11 @@ const TEXT = {
     unit: "Unit of the payoffs",
     origin: "Nature of the payoffs",
     sources: "Sources named in the question, not checked by KAIROS",
+    dominant: "Dominant strategies",
+    strict: "strictly dominant",
+    weak: "weakly dominant",
     nash: "Pure-strategy Nash equilibria",
+    mixed: "Mixed strategies and number of equilibria",
     efficient: "Pareto-efficient outcomes",
     dominated: "Pareto-dominated outcomes",
     by: "by",
@@ -58,7 +66,11 @@ const TEXT = {
     unit: "Μονάδα των αποδοχών",
     origin: "Φύση των αποδοχών",
     sources: "Πηγές που αναφέρει η ερώτηση, χωρίς έλεγχο από το KAIROS",
+    dominant: "Κυρίαρχες στρατηγικές",
+    strict: "αυστηρά κυρίαρχη",
+    weak: "ασθενώς κυρίαρχη",
     nash: "Ισορροπίες Nash σε καθαρές στρατηγικές",
+    mixed: "Μικτές στρατηγικές και πλήθος ισορροπιών",
     efficient: "Αποτελέσματα Pareto-efficient",
     dominated: "Αποτελέσματα Pareto-dominated",
     by: "από",
@@ -84,6 +96,8 @@ export function GamePanel({
   const spaced = (profile: string) => profile.replace(",", ", ");
   const number = (v: string) => (lang === "el" ? v.replace(".", ",") : v);
   const written = game.period?.as_written;
+  const dominant = ({ strategy, kind }: Dominant) =>
+    strategy && kind !== "none" ? `${strategy} (${t[kind]})` : t.none;
   const rows: [string, string | string[]][] = [];
   if (players)
     rows.push([t.players, [`${players.row} (${t.row})`, `${players.column} (${t.column})`]]);
@@ -100,7 +114,18 @@ export function GamePanel({
   rows.push([t.origin, origin.statement[lang]]);
   if (origin.declared && origin.type !== "hypothetical" && origin.sources?.length)
     rows.push([t.sources, origin.sources]);
+  if (game.dominant_strategies) {
+    const { row, column } = game.dominant_strategies;
+    rows.push([
+      t.dominant,
+      [
+        `${players?.row ?? t.row}: ${dominant(row)}`,
+        `${players?.column ?? t.column}: ${dominant(column)}`,
+      ],
+    ]);
+  }
   rows.push([t.nash, nash.join(", ") || t.none]);
+  if (game.equilibrium_summary) rows.push([t.mixed, game.equilibrium_summary.lines[lang]]);
   if (game.pareto_efficient) rows.push([t.efficient, game.pareto_efficient.map(spaced).join(", ")]);
   if (dominated.length)
     rows.push([
@@ -110,7 +135,7 @@ export function GamePanel({
   if (top)
     rows.push([
       t.sum,
-      `${number(top.joint_payoff)}${game.payoff_unit ? ` ${game.payoff_unit}` : ""}: ${top.profiles.map(spaced).join(", ")}. ${top.scope[lang]}`,
+      `${top.shown?.[lang] ?? number(top.joint_payoff)}${game.payoff_unit ? ` ${game.payoff_unit}` : ""}: ${top.profiles.map(spaced).join(", ")}. ${top.scope[lang]}`,
     ]);
   return (
     <details className="kx-details kx-coverage" lang={lang} data-testid="game" open>

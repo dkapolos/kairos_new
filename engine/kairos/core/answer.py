@@ -818,17 +818,19 @@ def _summarize(result: dict) -> dict:
     elif sid == "competition":
         gt = s["game_theory"]; rl = s["competitive_rl"]
         profs = [n["profile"] for n in gt["nash_equilibria"]]
-        nash_txt = ("; ".join(" vs ".join(map(str, p)) if isinstance(p, (list, tuple))
-                              else str(p) for p in profs) or "none found")
+        nash_txt = "; ".join(" vs ".join(map(str, p)) if isinstance(p, (list, tuple)) else str(p) for p in profs)
+        many = (f"{len(profs)} pure-strategy Nash equilibria, strategy combinations where" if len(profs) > 1 else
+                "one pure-strategy Nash equilibrium, the strategy combination where") + " no competitor gains by changing course alone: "
+        found = (many + nash_txt) if profs else "no Nash equilibrium in pure strategies"
         pa = rl.get("peak_actions")
         pa_txt = (f" At the simulated peak-crisis point (regime bias "
                   f"{rl.get('crisis_bias_applied', 0):+.2f} from this sector/quarter's "
                   f"nowcast), the policy set price index {pa['price_index']}, output "
                   f"index {pa['output_index']}, R&D investment {pa['rnd_investment']}."
                   if pa else "")
-        out["text"] = (f"Game-theory view (crisis level {gt['crisis_level']}): the Nash "
-                       f"equilibrium — the strategy combination where no competitor "
-                       f"gains by changing course alone — is: {nash_txt}. "
+        out["text"] = (f"Game-theory view: KAIROS's own fixed game (EXPAND, HOLD, EXIT, with payoffs set by the "
+                       f"system and a crisis level of {gt['crisis_level']}) has {found}. "
+                       f"Equilibria in mixed strategies were not searched. "
                        f"The trained MADDPG agent, which learned by playing thousands "
                        f"of simulated market rounds, recommends: "
                        f"**{rl['recommended_competitive_stance']}** "

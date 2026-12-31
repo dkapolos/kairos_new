@@ -119,9 +119,12 @@ def agent_game_theory(s: KairosState) -> KairosState:
     # touch you). Without the HOLD penalty, EXIT was strictly dominated by
     # HOLD at every crisis level in [0,1] — mathematically incapable of ever
     # being recommended, however severe the crisis. With it, the game now has
-    # the full realistic arc: EXPAND dominant at low crisis, HOLD dominant at
-    # moderate crisis (~0.7-0.75), EXIT dominant only at genuinely extreme,
-    # near-existential crisis (~0.85+) — verified across the full [0,1] range.
+    # the full realistic arc of pure equilibria: (EXPAND, EXPAND) up to a crisis
+    # level of 0.5; two asymmetric ones, (EXPAND, EXIT) and (EXIT, EXPAND), between
+    # 0.5 and 2/3; (HOLD, HOLD) up to 0.8; (EXIT, EXIT) above it. EXPAND is strictly
+    # dominant only at low crisis and EXIT only at extreme crisis; HOLD is an
+    # equilibrium strategy, never a dominant one. Checked against an independent
+    # solver over the full [0,1] range (tests/test_game_validation.py).
     def adj(a1, a2):
         u1, u2 = base[(a1, a2)]
         if a1 == "EXPAND": u1 -= 4 * crisis

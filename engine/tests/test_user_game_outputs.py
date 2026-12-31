@@ -274,7 +274,7 @@ def test_an_unsupported_method_does_not_excuse_a_missing_supported_output():
 
 
 def test_a_method_the_question_rules_out_is_not_a_request():
-    assert CTX.requested("Find the Nash equilibrium. Do not compute consumer surplus. Μην υπολογίσεις correlated equilibrium.") == (["pure_nash_equilibria"], [])
+    assert CTX.requested("Find the Nash equilibrium. Do not compute consumer surplus. Μην υπολογίσεις correlated equilibrium.") == (["pure_nash_equilibria", "mixed_nash_equilibria"], [])
     assert CTX.requested("Solve it.") == (list(CTX.OUTPUTS), []), "a question that names no output asks for all of them"
 
 
@@ -317,13 +317,21 @@ def test_the_answer_and_its_record_say_the_same(world):  # noqa: F811
     assert not (b["qa"] or {}).get("coverage_conflicts")
 
 
-def test_the_interface_is_tested_on_this_very_answer(world):  # noqa: F811
-    """src/test/user-game.test.tsx renders this fixture. When the answer changes on purpose, write it again from the API."""
-    path = Path(__file__).resolve().parents[2] / "src/test/fixtures/user-game-answer.json"
+MIXED = """Λύσε το παίγνιο. Οι αποδοχές είναι υποθετικές μονάδες.
+Α = πρότυπο της πρώτης επιχείρησης
+Β = πρότυπο της δεύτερης επιχείρησης
+(Α,Α) = (2,5; 1), (Α,Β) = (0; 0), (Β,Α) = (0; 0), (Β,Β) = (1; 2,5)
+Δώσε όλες τις ισορροπίες Nash."""
+
+
+@pytest.mark.parametrize("question,file", [(Q5, "user-game-answer.json"), (MIXED, "user-game-mixed.json")])
+def test_the_interface_is_tested_on_this_very_answer(world, question, file):  # noqa: F811
+    """src/test/user-game.test.tsx renders these fixtures. When an answer changes on purpose, write it again from the API."""
+    path = Path(__file__).resolve().parents[2] / "src/test/fixtures" / file
     if not path.exists():
         pytest.skip("the engine alone, without the interface")
     kept = json.loads(path.read_text(encoding="utf-8"))
-    b = world.ask(Q5)
+    b = world.ask(question)
     assert {k: b[k] for k in kept} == kept
 
 
@@ -353,6 +361,8 @@ def equilibrium_digest(solver, joint):
         s = solver.solve(game(a))
         kept = {k: s[k] for k in ("payoff_matrix", "symmetric_game", "best_responses", "dominant_strategies", "pure_nash_equilibria", "equilibrium_continua", "degenerate",
                                   "every_profile_is_an_equilibrium", "joint_payoffs")}
+        # the payoffs at the two ends of a continuum were added later; what was there before is compared as it was
+        kept["equilibrium_continua"] = [{end: {k: v for k, v in c[end].items() if k != "expected_payoffs"} for end in ("from", "to")} for c in s["equilibrium_continua"]]
         kept["mixed"] = [{k: m[k] for k in ("p_row_first", "q_column_first", "expected_payoffs", "symmetric")} for m in s["mixed_nash_equilibria"]]
         kept["joint"] = [s[joint]["profiles"], s[joint]["joint_payoff"]]
         h.update(json.dumps(solver.to_json(kept), sort_keys=True).encode())

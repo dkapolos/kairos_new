@@ -367,9 +367,11 @@ def crisis_nowcast(state: dict[str, Any], result: dict[str, Any], countries: lis
 
 def competition(state: dict[str, Any], result: dict[str, Any]) -> str:
     gt, rl, sec = state["game_theory"], state["competitive_rl"], _sec(state, result)
-    eq = "· ".join(" / ".join(map(str, n["profile"])) for n in gt["nash_equilibria"]) or "καμία"
-    return (f"Ανταγωνισμός στον κλάδο {sec} ({sector_name(sec)}). Το σταθερό παίγνιο του KAIROS (EXPAND, HOLD, EXIT, με αποδοχές που ορίζει το ίδιο το σύστημα) έχει "
-            f"ισορροπία Nash: {eq}. Επίπεδο κρίσης που χρησιμοποιήθηκε: {num(gt['crisis_level'])}. Χωριστά, η πολιτική ενισχυτικής μάθησης προτείνει: "
+    eqs = [" / ".join(map(str, n["profile"])) for n in gt["nash_equilibria"]]
+    eq = ("δεν έχει ισορροπία Nash σε καθαρές στρατηγικές" if not eqs else f"έχει μία ισορροπία Nash σε καθαρές στρατηγικές: {eqs[0]}" if len(eqs) == 1
+          else f"έχει {len(eqs)} ισορροπίες Nash σε καθαρές στρατηγικές: {'· '.join(eqs)}")
+    return (f"Ανταγωνισμός στον κλάδο {sec} ({sector_name(sec)}). Το σταθερό παίγνιο του KAIROS (EXPAND, HOLD, EXIT, με αποδοχές που ορίζει το ίδιο το σύστημα) "
+            f"{eq}. Δεν αναζητήθηκαν ισορροπίες σε μικτές στρατηγικές. Επίπεδο κρίσης που χρησιμοποιήθηκε: {num(gt['crisis_level'])}. Χωριστά, η πολιτική ενισχυτικής μάθησης προτείνει: "
             f"{rl['recommended_competitive_stance']} (εκπαιδευμένη: {'ναι' if rl['trained'] else 'όχι'}). Και τα δύο αφορούν προσομοίωση, όχι πραγματικές εταιρείες.")
 
 

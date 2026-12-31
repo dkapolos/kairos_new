@@ -6,6 +6,7 @@ import KairosApp from "@/components/kairos/App.jsx";
 import { GamePanel, type UserGame } from "@/components/kairos/GamePanel";
 // the engine's own answer to the documented question (engine/tests/test_user_game_outputs.py keeps it in step)
 import answer from "./fixtures/user-game-answer.json";
+import mixed from "./fixtures/user-game-mixed.json";
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => () => {},
@@ -59,6 +60,32 @@ describe("the panel of a user's own game", () => {
     expect(sum).toHaveTextContent("Δεν περιλαμβάνει πλεόνασμα καταναλωτών");
     expect(box.textContent?.replace(/doi \S+/g, "")).not.toMatch(FRACTION);
     expect(box).not.toHaveTextContent(WELFARE);
+  });
+
+  it("names the dominant strategy of each player and says that there is no other equilibrium", () => {
+    render(<GamePanel game={game} lang="el" />);
+    const box = screen.getByTestId("game");
+    expect(row(box, "Κυρίαρχες στρατηγικές")).toHaveTextContent(
+      "American Airlines: Μεγάλη (αυστηρά κυρίαρχη)United Airlines: Μεγάλη (αυστηρά κυρίαρχη)",
+    );
+    const rest = row(box, "Μικτές στρατηγικές και πλήθος ισορροπιών");
+    expect(rest).toHaveTextContent("ακριβώς μία ισορροπία Nash, το (Μεγάλη,Μεγάλη)");
+    expect(rest).toHaveTextContent("Δεν υπάρχει πλήρως μικτή (εσωτερική) ισορροπία");
+  });
+
+  it("shows every equilibrium of a game that also has a mixed one, in decimals", () => {
+    render(<GamePanel game={mixed.user_game as unknown as UserGame} lang="el" />);
+    const box = screen.getByTestId("game");
+    expect(row(box, "Ισορροπίες Nash σε καθαρές στρατηγικές")).toHaveTextContent("(Α, Α), (Β, Β)");
+    const rest = row(box, "Μικτές στρατηγικές και πλήθος ισορροπιών");
+    expect(rest).toHaveTextContent("με πιθανότητα ≈0,7143");
+    expect(rest).toHaveTextContent("Αναμενόμενες αποδοχές: ≈0,7143 και ≈0,7143");
+    expect(rest).toHaveTextContent("συνολικά 3 ισορροπίες Nash");
+    expect(row(box, "Κυρίαρχες στρατηγικές")).toHaveTextContent("γραμμή: καμίαστήλη: καμία");
+    expect(row(box, "Μέγιστο άθροισμα αποδοχών των δύο παικτών")).toHaveTextContent(
+      "3,5: (Α, Α), (Β, Β).",
+    );
+    expect(box.textContent).not.toMatch(FRACTION);
   });
 
   it("uses the English statement in an English answer", () => {
@@ -145,6 +172,56 @@ describe("coverage of a game", () => {
     expect(row(box, "Δεν εκτελέστηκαν")).toHaveTextContent(
       `${label} (σφάλμα εκτέλεσης, EXECUTION_ERROR): λείπει από το αποτέλεσμα`,
     );
+  });
+});
+
+describe("a game that was not solved", () => {
+  const unmet = (code: string, supported: boolean) => ({
+    language: "el" as const,
+    not_executed: [
+      {
+        workflow: "user_game",
+        label: "παίγνιο με περισσότερους από δύο παίκτες ή δύο στρατηγικές",
+        reason: "υποστηρίζονται μόνο παίγνια 2×2",
+        reason_code: code,
+        supported,
+        kind: "unsupported",
+      },
+    ],
+  });
+
+  it("is an unsupported request when the game is larger, and shows no panel", () => {
+    render(
+      <>
+        <GamePanel game={{ status: "unreadable" }} lang="el" />
+        <CoveragePanel
+          coverage={
+            {
+              coverage_status: "unsupported_request",
+              ...unmet("UNSUPPORTED_METHOD", false),
+            } as unknown as Coverage
+          }
+        />
+      </>,
+    );
+    expect(screen.queryByTestId("game")).toBeNull();
+    expect(screen.getByTestId("coverage")).toHaveTextContent("UNSUPPORTED_METHOD");
+    expect(screen.getByTestId("coverage")).not.toHaveTextContent("Κάλυψη: πλήρης");
+  });
+
+  it("asks for a correction in the text alone, without a coverage panel", () => {
+    render(
+      <CoveragePanel
+        coverage={
+          {
+            coverage_status: "clarification_required",
+            awaiting_clarification: true,
+            ...unmet("CLARIFICATION_REQUIRED", true),
+          } as unknown as Coverage
+        }
+      />,
+    );
+    expect(screen.queryByTestId("coverage")).toBeNull();
   });
 });
 

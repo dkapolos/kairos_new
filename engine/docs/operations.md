@@ -311,6 +311,7 @@ Added after four questions put to the live application exposed nine issues; the 
 | `core/coverage.py` | Compares what was asked with what the structured result contains, gives each unmet item one reason code, and derives the status and the automatic review from those items. See "Coverage status" below. |
 | `core/country_request.py` | Reads the country of the question (names and adjectives, not languages) and copies its values from each structured result. A workflow without a figure for it is listed as a disclosed limitation. |
 | `core/user_game.py` | Solves a 2x2 game given by the user, in exact arithmetic, without a model: best responses, dominance, every equilibrium, Pareto-efficient outcomes and the largest sum of payoffs, with a short interpretation. The fixed `competition` game is a different workflow and is unchanged. |
+| `core/game_table.py` | Decides whether a question is about a game of its own and reads its payoff table, cell by cell. A table that cannot be read exactly is refused with the reason. |
 | `core/game_context.py` | Reads by rule what the question declares about that game (players, route, period, unit, origin of the payoffs) and which results it asks for. See "A user's own game" below. |
 | `core/provenance.py` | Job and request ID, `K_REVISION`, the image's commit, the reference quarter, and the inputs of each forecast with their dates and hashes. |
 | `core/greek_text.py`, `core/narrative_guards.py` | Greek templates for the deterministic answers, and the claims a narrative may not make. |
@@ -364,13 +365,22 @@ works a broken record out again from its items.
   the outcomes that dominate it. The comparison is over the four outcomes of the table, not over mixed strategies.
 - *Largest sum of payoffs.* `max_joint_payoff` (called `social_optimum` until this version) carries what the sum includes and
   excludes. It is never called a social optimum: that would need a welfare model with data on people outside the game.
+- *Reading the table.* Each cell is two finite numbers or an error that names the cell. Nothing is completed or guessed, and a
+  question about a game of its own never falls back to the fixed competition game. `status: "unreadable"` comes with `problem`,
+  `reason_code` and the message in both languages: a table to correct is `CLARIFICATION_REQUIRED`, a game of another size
+  `UNSUPPORTED_METHOD`.
+- *Equilibria.* `equilibrium_summary` says whether the equilibrium is unique, how many there are and whether one is completely
+  mixed (both players use both strategies). "No completely mixed equilibrium" is never written as "no mixed equilibrium" or
+  "no equilibrium". A continuum carries the expected payoffs at its end points.
 - *Names, units and numbers* are copied from the question. A game given in decimals is reported in decimals. A probability
   whose decimal form does not end is shown rounded with "≈", and the record keeps the exact fraction. A game given in whole
   numbers or fractions keeps exact fractions.
 - *Coverage.* `coverage.outputs` lists the results the question asks for and those the solution contains, read from the record.
   A supported result that was asked for and is missing is an `EXECUTION_ERROR` and leaves the execution incomplete. A method
-  the solver does not have (correlated equilibrium, sequential or repeated games, refinements, bargaining, welfare analysis)
-  is an `UNSUPPORTED_METHOD`.
+  the solver does not have (correlated equilibrium, sequential or repeated games, incomplete information, maximin, iterated
+  elimination, refinements, bargaining, welfare analysis) is an `UNSUPPORTED_METHOD`. So is a result asked of the fixed game
+  that it does not compute, such as its mixed equilibria.
+- *Validation.* `docs/game_validation.md` has the inventory of the game workflows, the defects found and how they are checked.
 
 **Live sources of the crisis index.** The index depends on which sources are in its panel. A source that does not answer
 keeps its last download for up to a day (`nowcasting.REUSE_S`), in the memory of the instance only, and the answer names

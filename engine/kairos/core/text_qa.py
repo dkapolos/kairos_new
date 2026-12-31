@@ -20,7 +20,11 @@ import pandas as pd
 
 
 def question_language(question: str) -> str:
-    return "el" if re.search(r"[Α-Ωα-ωΆ-ώ]", question or "") else "en"
+    """"el" for a question with Greek in it. Single Greek letters among English words are symbols (β, a strategy α), not Greek."""
+    q = question or ""
+    if not re.search(r"[Α-Ωα-ωΆ-ώ]", q):
+        return "en"
+    return "en" if not re.search(r"[Α-Ωα-ωΆ-ώϊϋΐΰ]{2,}", q) and len(re.findall(r"\b[A-Za-z]{3,}\b", q)) >= 2 else "el"
 
 
 def text_language(text: str) -> str:
