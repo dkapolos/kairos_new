@@ -210,7 +210,7 @@ def build(question: str, parts: list[dict[str, Any]], c: dict[str, Any], section
     listed = {r["requested_output"] for r in rows}
     for k, m in missing.items():
         if k not in listed:
-            unmet(m)
+            unmet(m, _HELD_BY.get(k) if m["supported"] else None)
     for s in c["applied_scenario_inputs"]:
         rows.append(_row(f"scenario:{s['parameter']}", s["label"], "scenario_input", "a workflow that takes this parameter", s["workflows"][0], True, None, s["label"], {"value": s["value"], "unit": s["unit"]}))
     for s in c["unapplied_scenario_inputs"]:
@@ -220,6 +220,8 @@ def build(question: str, parts: list[dict[str, Any]], c: dict[str, Any], section
     return rows
 
 
+# a quantity that is no workflow of its own: the workflow that has it
+_HELD_BY = {"investment_flows": "variable_analysis"}
 # a workflow inside another one's own answer: the words that show its figure there
 _INSIDE = {"forecast_growth": r"ανάπτυξη|growth", "crisis_nowcast": r"κρίσης|crisis", "supply_chain_risk": r"εφοδι|προμηθευτ|suppl", "valuation_npv": r"NPV",
            "competition": r"ανταγωνισμ|παίγνι|compet|game", "institutions": r"μετάδοσ|transmission|institution"}

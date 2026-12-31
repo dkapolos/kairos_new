@@ -180,8 +180,12 @@ def _custom_game(body: dict[str, Any], add: Callable[..., None]) -> None:
 
 
 def _four_sectors(body: dict[str, Any], add: Callable[..., None]) -> None:
+    """Annual real investment is analysed for one sector at a time (variable_analysis). Its comparison across the four is supported
+    in parts and does not run in one answer, so this execution is incomplete by definition, and says so."""
     c = body["coverage"]
-    _contract(body, add, "complete_with_disclosed_limitations")
+    _contract(body, add, "incomplete_execution")
+    blocking = {r["item"]: r["reason_code"] for r in c.get("unmet_requests") or [] if r["blocks_completion"]}
+    add("only the comparison of annual real investment keeps it incomplete, as a limit", blocking == {"investment_flows": "WORKFLOW_LIMIT"}, blocking)
     add("resilience_all and capital_labour ran", c["executed_workflows"] == ["resilience_all", "capital_labour"], c["executed_workflows"])
     add("exactly the four sectors, in order", c["analyzed_sectors"] == list(VALIDATED), c["analyzed_sectors"])
     unsupported = {m["workflow"] for m in c["not_executed"] if m["reason_code"] == "UNSUPPORTED_METHOD"}

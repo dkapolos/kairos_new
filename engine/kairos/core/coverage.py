@@ -180,6 +180,21 @@ def _missing(workflow: str, el: bool, reason: str | None = None, code: str | Non
             "supported": supported, "explicit": explicit, "kind": kind}
 
 
+def _investment_across_sectors(n: int, substitute_ran: bool, el: bool) -> str:
+    """Why annual real investment is missing from a comparison of ``n`` sectors: ``variable_analysis`` relates it to employment or
+    hours for one sector at a time. That is a limit of this request, not a method the application does not have."""
+    parts = [(f"η ανάλυση ετήσιων πραγματικών επενδύσεων υποστηρίζεται για έναν κλάδο κάθε φορά· η σύγκριση των {n} κλάδων που ζητήθηκε "
+              "δεν ολοκληρώθηκε στην ίδια υποβολή",
+              f"the analysis of annual real investment is supported for one sector at a time; the comparison of the {n} sectors asked for "
+              "was not completed in the same request"),
+             ("η οικονομετρική ανάλυση μεταβλητών δεν εκτελέστηκε ως υποκατάστατο", "the econometric variable analysis was not run as a substitute"),
+             ("οι κοινές κινήσεις της απάντησης χρησιμοποιούν το πραγματικό απόθεμα κεφαλαίου, όχι τις επενδύσεις κάθε έτους",
+              "the co-movement in this answer uses the real capital stock, not the investment of each year")]
+    if substitute_ran:
+        del parts[1]
+    return ("· " if el else "; ").join(p[0 if el else 1] for p in parts)
+
+
 # a module that says so itself: the data are not there, as opposed to a computation that broke
 _NO_DATA = re.compile(r"unavailable|not available|too (?:few|short|small)|insufficient|not enough|returned no rows|need(?:s)? (?:>=|at least)"
                       r"|only \d+ overlapping|not found for sector|\bno (?:usable|countries|earlier|data|requested sector)", re.I)
@@ -372,8 +387,12 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     from .game_context import without_labels
     game = result if result.get("user_game") else next((p for p in parts if p.get("user_game")), {})
     own = without_labels(question, (game.get("user_game") or {}).get("labels") or {})      # a strategy's description asks for nothing
+    compared = list(requested_sectors or cons["requested_sectors"]) or analyzed
     for wf in WP.unsupported_requests(own, executed):
-        miss(wf)
+        if wf == "investment_flows" and len(compared) > 1:
+            miss(wf, _investment_across_sectors(len(compared), "variable_analysis" in covered, el), "WORKFLOW_LIMIT", True, supported=True)
+        else:
+            miss(wf)
     if cons["unsupported_components"] and not clarify:
         miss("subsector_comparison")
 

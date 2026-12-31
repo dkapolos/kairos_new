@@ -301,8 +301,8 @@ def test_issue_7_question_4_runs_both_workflows_and_declares_the_missing_checks(
     assert [s for w, s in world.ran if w == "capital_labour"] == FOUR
     missing = {n["workflow"]: n["reason_code"] for n in b["coverage"]["not_executed"]}
     assert {"hc3_standard_errors": "UNSUPPORTED_METHOD", "leave_one_out": "UNSUPPORTED_METHOD",
-            "bootstrap_checks": "UNSUPPORTED_METHOD"}.items() <= missing.items()
-    assert b["coverage"]["coverage_status"] == "complete_with_disclosed_limitations"
+            "bootstrap_checks": "UNSUPPORTED_METHOD", "investment_flows": "WORKFLOW_LIMIT"} == missing
+    assert b["coverage"]["coverage_status"] == "incomplete_execution"      # annual real investment exists, for one sector at a time
 
 
 # 8 ------------------------------------------------------------------ a forecast says what it rests on

@@ -86,6 +86,12 @@ after a conversion to euro, or estimating the threshold on a common unit, would 
   exist in the application and are `UNSUPPORTED_METHOD`.
 - The comparison of a line with the text is exact. Where the text had to be translated, a line counts as shown when all its numbers are
   in its section.
+- Annual real investment is analysed by `variable_analysis`, for one sector at a time. Next to `capital_labour` on several sectors,
+  `investment_flows` is therefore a `WORKFLOW_LIMIT` with `supported: true`, no longer an `UNSUPPORTED_METHOD`. By the rule that already
+  held for a one-sector workflow asked for several sectors, the execution is then `incomplete_execution` (it was
+  `complete_with_disclosed_limitations`). This is the case of question 4. No rule of the status changed.
+  A question about a single sector still gets `UNSUPPORTED_METHOD` when `capital_labour` answers it. That is not accurate either, because
+  `variable_analysis` covers one sector. It is a matter of routing and was left as it is.
 - "Complete" is about coverage. It is not a scientific validation.
 
 ## Tests

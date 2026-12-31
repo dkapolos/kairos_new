@@ -59,6 +59,8 @@ def test_the_answers_of_this_version_pass(answers):
     ("3_custom_game", lambda b: b["coverage"].update(analyzed_sectors=["N"]), "no analysis of sector N or any other"),
     ("3_custom_game", lambda b: b["user_game"].update(pure_nash_equilibria=[["N", "N"]]), "pure equilibria (I,I) and (N,N)"),
     ("3_custom_game", lambda b: b.update(text=b["text"] + " DEFENSIVE EXIT"), "the fixed game and its policy do not appear"),
+    ("4_four_sectors", lambda b: next(r for r in b["coverage"]["unmet_requests"] if r["item"] == "investment_flows").update(reason_code="UNSUPPORTED_METHOD", supported=False, blocks_completion=False),
+     "only the comparison of annual real investment keeps it incomplete, as a limit"),
     ("4_four_sectors", lambda b: b["coverage"].update(not_executed=[]), "HC3, leave-one-out and bootstrap are declared as unavailable"),
     ("4_four_sectors", lambda b: b.update(note="https://x-abc.a.run.app"), "no internal address, account or key in the answer"),
 ])
