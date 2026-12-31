@@ -694,7 +694,7 @@ def route(question: str, exclude: frozenset[str] = frozenset()) -> dict:
                 "source": "rule", "locked": True}
     from . import investment
     if "variable_analysis" not in exclude and investment.alone(question):
-        return {"skill_id": "variable_analysis", "rationale": "Annual real investment of a sector -> variable analysis of the investment volume.",
+        return {"skill_id": "variable_analysis", "rationale": "Annual real investment by sector -> variable analysis of the investment volume.",
                 "source": "rule", "locked": True}
     # Hard precedence: if the question names actual workbook variable codes
     # (VA_Q, COMP, I_RD...), it's an econometrics request — route there directly,
@@ -868,9 +868,9 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
     from .workflow_plan import main_request_unsupported, make_plan
     el = question_language(question) == "el"
     free = skill_id in (None, PLAN) and not _is_discussion(question)       # no single workflow was fixed by the caller
-    plan = make_plan(question) if free else None
+    plan = make_plan(question) if free else _with_investment(question, skill_id) if multi_sector is not None else None
     if plan is not None:
-        result = _run_plan(plan, question, sector, quarter, on_progress, home_country)
+        result = _run_plan(plan, question, sector, quarter, on_progress, home_country, multi_sector)
     elif free and main_request_unsupported(question) is not None:
         # nothing the application has answers this: it says what is missing, and no other workflow runs in its place
         result = {"question": question, "skill_id": COV.UNSUPPORTED, "skill_title": "Unsupported request",
@@ -887,6 +887,8 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
         asked = resolve_requested(None, multi_sector.get("scope", "sections"))[0]
     if asked is None and sector_locked and sector:       # the sector came from the user's own answer to a question
         asked = [sector]
+    if asked is None:                                    # sectors given in words, or ruled out in words: the coverage of the codes cannot see them
+        asked = result.get("resolved_sectors")
     result["coverage"] = COV.build(question, result, el, plan=plan, requested_sectors=asked, notes=result.pop("coverage_notes", None))
     result["router_critic"] = COV.review(result["coverage"], result.get("router_critic"), el, bool(result.pop("router_locked", False)))
     return result
@@ -895,6 +897,16 @@ def answer(question: str, sector: str | None = None, quarter: str = current_quar
 def _is_discussion(question: str) -> bool:
     from .resilience_discussion import is_discussion_request
     return is_discussion_request(question)
+
+
+def _with_investment(question: str, skill_id: str) -> dict | None:
+    """The all-sectors mode of the API names one workflow. When its question also asks for annual real investment, that runs beside it."""
+    from .investment import read
+    from .workflow_plan import requested_workflows
+    if read(question) is None:
+        return None
+    named = list(dict.fromkeys([*requested_workflows(question), skill_id, "variable_analysis"]))
+    return {"mode": "combined", "run": [skill_id, "variable_analysis"], "requested": named, "named": named}
 
 
 def _ask_variables(question: str, intended: str, **review) -> dict:
@@ -906,11 +918,12 @@ def _ask_variables(question: str, intended: str, **review) -> dict:
             "intended_skill": intended, "clarification": clarification(question, question_language(question) == "el"), "router_critic": None, "rerouted_from": None, **review}
 
 
-def _run_plan(plan: dict, question: str, sector: str | None, quarter: str, on_progress, home_country: str | None) -> dict:
+def _run_plan(plan: dict, question: str, sector: str | None, quarter: str, on_progress, home_country: str | None, multi_sector: dict | None = None) -> dict:
     """Run the planned workflows one after the other. One that fails is reported and never stops the others, and a
     single-sector workflow never decides a sector silently: it runs on the first sector the user named. In a general
     request without one it runs on the reference sector, which the answer states (or not at all, when the question
-    excludes it); when the user named the workflows one by one, the answer asks for the sector."""
+    excludes it); when the user named the workflows one by one, the answer asks for the sector. ``multi_sector``: the sectors of the
+    API's own field, which come before the question's words."""
     from .cancel import JobCancelled
     from .obs import fields, get_logger
     from .sector_request import clarification_text, expand_all, parse_constraints
@@ -921,10 +934,13 @@ def _run_plan(plan: dict, question: str, sector: str | None, quarter: str, on_pr
     cons = parse_constraints(question)
     flow = INV.read(question) if "variable_analysis" in plan["run"] else None
     # the request's `sector` field names a sector, unless the question itself asks for every one
-    named = cons["requested_sectors"] or ([sector] if sector and not cons["all_sectors"] else [])
-    if not named and not cons["all_sectors"]:                  # "in manufacturing": a sector given as a word
-        named = [s for s in (INV.sectors(question) if flow else extract_sectors(question)) if s not in cons["excluded_sectors"]]
-    if cons["unsupported"]:
+    named = (INV.named(question) if flow else cons["requested_sectors"]) or ([sector] if sector and not cons["all_sectors"] else [])
+    if multi_sector is not None:
+        from .resilience_all import resolve_requested
+        named = resolve_requested(multi_sector.get("sectors"), multi_sector.get("scope", "sections"))[0]
+    elif not named and not cons["all_sectors"] and not flow:   # "in manufacturing": a sector given as a word
+        named = [s for s in extract_sectors(question) if s not in cons["excluded_sectors"]]
+    if cons["unsupported"] and multi_sector is None:
         return {"question": question, "skill_id": "clarify", "skill_title": "Clarification needed",
                 "rationale": "A sector code in the question is not supported.", "needs_clarification": True,
                 "slot": "sector_codes", "intended_skill": plan["run"][0],
@@ -933,23 +949,24 @@ def _run_plan(plan: dict, question: str, sector: str | None, quarter: str, on_pr
     undefined = bool(flow and flow["missing"])       # annual real investment: compared with what, or in which asset?
     if undefined and plan["mode"] == "combined":
         return _ask_variables(question, PLAN)
-    single = [w for w in plan["run"] if w not in MULTI_SECTOR]
+    every = (*MULTI_SECTOR, "variable_analysis") if flow else MULTI_SECTOR       # investment is analysed in each sector of the request
+    single = [w for w in plan["run"] if w not in every or (flow and w == "variable_analysis" and INV.scope(question) == "none")]
     if plan["mode"] == "combined" and not named and any(w != "showcase" and w not in _SECTOR_AGNOSTIC_SKILLS for w in single):
         # several workflows that analyse one sector each, and no sector: ask, never fill in the reference one
         return {"question": question, "skill_id": "clarify", "skill_title": "Clarification needed", "rationale": "No sector named in the question.",
                 "needs_clarification": True, "slot": "sector", "intended_skill": PLAN, "clarification": _clarification_text(question),
                 "router_critic": None, "rerouted_from": None}
-    many = named or expand_all(cons["excluded_sectors"])
+    many = named or (INV.every(question) if flow else expand_all(cons["excluded_sectors"]))
     assumed: list[str] = []
     notes: list[dict] = []
     jobs_ = []
     one = named[0] if named else REFERENCE_SECTOR
     for wf in plan["run"]:
-        if wf in MULTI_SECTOR:
-            jobs_.append((wf, len(many), {"sector": None, "multi_sector": {"sectors": many, "scope": "sections"}}))
-            continue
         if wf == "variable_analysis" and undefined:
             notes.append(_plan_note("investment_flows", el, "CLARIFICATION_REQUIRED", True, *INV.ASKED[flow["missing"]]))
+            continue
+        if wf in every:
+            jobs_.append((wf, len(many), {"sector": None, "multi_sector": {"sectors": many, "scope": "sections"}}))
             continue
         steps = 18 if wf == "showcase" else 1
         if wf in _NO_SECTOR_RESULT:
@@ -996,7 +1013,8 @@ def _run_plan(plan: dict, question: str, sector: str | None, quarter: str, on_pr
     return {"question": question, "skill_id": "multi_workflow", "skill_title": "Several workflows",
             "rationale": f"The question asks for several workflows -> plan: {titles}.", "router_source": "rule", "plan": plan,
             "router_critic": {"verdict": "not_evaluated", "reasoning": "deterministic plan: no model call"}, "rerouted_from": None,
-            "agents_run": [], "state": {}, "components": parts, "sectors_used": used, "assumed_sectors": assumed, "coverage_notes": notes}
+            "agents_run": [], "state": {}, "components": parts, "sectors_used": used, "assumed_sectors": assumed, "coverage_notes": notes,
+            "resolved_sectors": INV.unseen(question, many) if flow and multi_sector is None else None}
 
 
 # The panel's documented default sector. It may stand in for a missing choice only in a plan, only for a workflow that
@@ -1110,6 +1128,9 @@ def _answer_one(question: str, sector: str | None = None, quarter: str = current
     flow = INV.read(question) if skill.id == "variable_analysis" else None      # annual real investment has its own variables
     if flow and flow["missing"]:
         return _ask_variables(question, skill.id, router_critic=router_critic, rerouted_from=rerouted_from)
+    # every sector of the request: those of the plan, the user's own answer to a question, those the question names, or all it means
+    flow_sectors = (((multi_sector or {}).get("sectors") or ([sector] if sector_locked and sector else INV.requested(question)) or ([sector] if sector else []))
+                    if flow else [])
     named_request = None
     if skill.id in ("resilience", "resilience_all") and not sector_locked and forced != "resilience_all":
         from .sector_request import clarification_text, multi_sector_request
@@ -1127,13 +1148,15 @@ def _answer_one(question: str, sector: str | None = None, quarter: str = current
             decision = {**decision, "skill_id": skill.id,
                         "rationale": "Resilience question naming several sectors -> multi-sector workflow "
                                      "over exactly the sectors named."}
-    if sector is None and not extract_sectors(question) and skill.id not in _SECTOR_AGNOSTIC_SKILLS:
+    unsupported_code = flow and cons["unsupported"] and not sector_locked and multi_sector is None
+    if (sector is None and not extract_sectors(question) and not flow_sectors and skill.id not in _SECTOR_AGNOSTIC_SKILLS) or unsupported_code:
         if cons["unsupported"] and not sector_locked:       # a code that is not supported is named, never replaced
             from .sector_request import clarification_text as _codes_text
+            from .text_qa import question_language
             return {"question": question, "skill_id": "clarify", "skill_title": "Clarification needed",
                     "rationale": "A sector code in the question is not supported.",
                     "needs_clarification": True, "slot": "sector_codes", "intended_skill": skill.id,
-                    "clarification": _codes_text({"unsupported": cons["unsupported"], "sectors": []}),
+                    "clarification": _codes_text({"unsupported": cons["unsupported"], "sectors": cons["requested_sectors"] if flow else []}, bool(flow) and question_language(question) == "el"),
                     "router_critic": router_critic, "rerouted_from": rerouted_from}
         # No sector is chosen on the user's behalf, not even for "which sector should I ...?": the workflow
         # analyses one sector and does not rank them, so the answer says that and asks.
@@ -1372,19 +1395,20 @@ def _answer_one(question: str, sector: str | None = None, quarter: str = current
     elif skill.id == "variable_analysis":
         from ..data.variables import extract_variable_codes
         from ..core.var_analysis import analyze_variables
-        secs = [] if sector_locked else INV.sectors(question) if flow else extract_sectors(question)
-        sec = secs[0] if secs else sector
-        if flow and flow["labour"]:               # a pair for each measure of labour
-            extra["var_analysis"] = INV.run(flow, sec)
+        if flow:                                  # one analysis for each sector and each pair
+            extra["var_analysis"] = INV.run(flow["investment"], INV.measures(question, flow), flow_sectors, on_progress)
+            extra["sectors_used"] = list(extra["var_analysis"]["requested_sectors"])
+            extra["resolved_sectors"] = INV.unseen(question, flow_sectors)
+            state = {}
         else:
+            secs = extract_sectors(question)
+            sec = secs[0] if secs else sector
             codes = extract_variable_codes(question)
-            if flow and all(c.startswith(("I_", "Iq_")) for c in codes):
-                codes = [flow["investment"]]      # nothing to compare it with: its own profile
             extra["var_analysis"] = analyze_variables(codes, sector=sec)
-        extra["sectors_used"] = [sec]
-        from .state import new_state
-        from ..agents.analytical import agent_setup
-        state = agent_setup(new_state(sector, quarter))
+            extra["sectors_used"] = [sec]
+            from .state import new_state
+            from ..agents.analytical import agent_setup
+            state = agent_setup(new_state(sector, quarter))
     elif skill.id == "convergence":
         from .live_context import get_live, force_live
         # convergence_test()/fetch_gdp_per_capita() have no offline path at all

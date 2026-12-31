@@ -1,10 +1,12 @@
 """The acceptance checks must accept the specified behaviour and reject the recorded one."""
 import copy
 import json
+import re
 
 import pytest
 
 import accept_answers as ACC
+from test_investment_flow import flow  # noqa: F401  (fixture)
 from test_live_question_regressions import AUTH, world  # noqa: F401  (fixture)
 
 
@@ -15,7 +17,7 @@ GREECE = "every workflow that has figures by country gives them for Greece"
 @pytest.fixture
 def answers(request):
     if not _ANSWERS:                             # asked once for the whole file; every test gets its own copy
-        client = request.getfixturevalue("world").client
+        client = request.getfixturevalue("flow").client
         _ANSWERS.update({n: client.post("/ask", json={"question": q}, headers=AUTH).json() for n, q in ACC.QUESTIONS.items()})
     return copy.deepcopy(_ANSWERS)
 
@@ -26,8 +28,9 @@ def failed(name, body, **kw):
 
 def test_the_answers_of_this_version_pass(answers):
     # the stubbed workbook is not the licensed one, and the stubbed resilience has no row for Greece: checks on their values are exempt here
-    data = {"4_four_sectors": {"mean drawdown and R² equal the validated values", "621 of 621 observed rows in each sector"},
-            "1_general": {GREECE}, "1_general_adapted": {GREECE}, "5_one_sector_investment": {"the estimates equal the validated values"}}
+    data = {"4_four_sectors": {"mean drawdown and R² equal the validated values", "621 of 621 observed rows in each sector", "the estimates equal the validated values"},
+            "1_general": {GREECE}, "1_general_adapted": {GREECE}, "5_one_sector_investment": {"the estimates equal the validated values"},
+            "6_all_sectors_investment": {"the estimates equal the validated values"}}
     for n, b in answers.items():
         assert set(failed(n, b)) <= data.get(n, set()), (n, failed(n, b))
 
@@ -59,12 +62,19 @@ def test_the_answers_of_this_version_pass(answers):
     ("3_custom_game", lambda b: b["coverage"].update(analyzed_sectors=["N"]), "no analysis of sector N or any other"),
     ("3_custom_game", lambda b: b["user_game"].update(pure_nash_equilibria=[["N", "N"]]), "pure equilibria (I,I) and (N,N)"),
     ("3_custom_game", lambda b: b.update(text=b["text"] + " DEFENSIVE EXIT"), "the fixed game and its policy do not appear"),
-    ("4_four_sectors", lambda b: next(r for r in b["coverage"]["unmet_requests"] if r["item"] == "investment_flows").update(reason_code="UNSUPPORTED_METHOD", supported=False, blocks_completion=False),
-     "only the comparison of annual real investment keeps it incomplete, as a limit"),
+    ("4_four_sectors", lambda b: b["coverage"].update(executed_workflows=["resilience_all", "capital_labour"]), "resilience_all, capital_labour and variable_analysis ran"),
+    ("4_four_sectors", lambda b: b["coverage"]["unmet_requests"].append({"item": "investment_flows", "reason_code": "WORKFLOW_LIMIT", "reason": "x", "supported": True, "blocks_completion": True}),
+     "nothing else is missing"),
+    ("4_four_sectors", lambda b: b["coverage"].update(request_plan=[r for r in b["coverage"]["request_plan"] if not re.search(r"investment_.*\[(?!C10)", r["requested_output"])]),
+     "every sector and pair has a result of its own"),
+    ("4_four_sectors", lambda b: b["investment_flows"].update(completed_sectors=["C10-C12"], status="partial"), "the structured result covers the same sectors"),
+    ("4_four_sectors", lambda b: b["sections"][-1].update(text="\n".join(ln for ln in b["sections"][-1]["text"].split("\n") if not ln.startswith("• κλάδος M "))), "the text holds the numbers of the results"),
+    ("6_all_sectors_investment", lambda b: b["coverage"].update(analyzed_sectors=["A"]), "capital_labour and variable_analysis ran, on all sectors"),
+    ("6_all_sectors_investment", lambda b: b.update(table={"columns": ["eu_trend"], "rows": []}), "no common trend and no correlation of levels in national currencies"),
     ("5_one_sector_investment", lambda b: b["coverage"].update(executed_workflows=["capital_labour"]), "capital_labour and variable_analysis ran, on sector F"),
     ("5_one_sector_investment", lambda b: b["coverage"].update(not_executed=[{"workflow": "investment_flows", "reason_code": "UNSUPPORTED_METHOD"}]), "nothing is called unsupported, limited or left out"),
-    ("5_one_sector_investment", lambda b: b["coverage"]["request_plan"][-1].update(result=None), "both pairs have a result"),
-    ("5_one_sector_investment", lambda b: b["sections"][-1].update(text=b["sections"][-1]["text"].replace("0,939", "0,5")), "the text holds the numbers of the results"),
+    ("5_one_sector_investment", lambda b: b["coverage"]["request_plan"][-1].update(result=None), "every sector and pair has a result of its own"),
+    ("5_one_sector_investment", lambda b: b["sections"][-1].update(text=re.sub(r"συσχέτιση -?[\d,]+", "συσχέτιση 0,5", b["sections"][-1]["text"])), "the text holds the numbers of the results"),
     ("4_four_sectors", lambda b: b["coverage"].update(not_executed=[]), "HC3, leave-one-out and bootstrap are declared as unavailable"),
     ("4_four_sectors", lambda b: b.update(note="https://x-abc.a.run.app"), "no internal address, account or key in the answer"),
 ])
@@ -93,6 +103,7 @@ def test_a_run_writes_evidence_once_and_never_the_key(world, monkeypatch, tmp_pa
     assert ACC.main(args) == 0
     m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     run = m["runs"][0]
+    assert m["questions"] == list(ACC.QUESTIONS) != [r["id"] for r in m["runs"]], "release.sh compares the two, so a partial run promotes nothing"
     assert m["all_passed"] and run["job_id"] and run["sha256"]["3_custom_game_answer.json"]
     table = (out / "coverage.md").read_text(encoding="utf-8")
     assert "| 3_custom_game | user_game | user_game | complete | sound |" in table

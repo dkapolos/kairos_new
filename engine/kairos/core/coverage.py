@@ -179,20 +179,6 @@ def _missing(workflow: str, el: bool, reason: str | None = None, code: str | Non
             "supported": supported, "explicit": explicit, "kind": kind}
 
 
-def _investment_across_sectors(n: int, ran: set[str], el: bool) -> str:
-    """Why annual real investment is missing from a comparison of ``n`` sectors: ``variable_analysis`` relates it to employment or
-    hours for one sector at a time. That is a limit of this request, not a method the application does not have."""
-    parts = [(f"η ανάλυση ετήσιων πραγματικών επενδύσεων υποστηρίζεται για έναν κλάδο κάθε φορά· η σύγκριση των {n} κλάδων που ζητήθηκε "
-              "δεν ολοκληρώθηκε στην ίδια υποβολή",
-              f"the analysis of annual real investment is supported for one sector at a time; the comparison of the {n} sectors asked for "
-              "was not completed in the same request"),
-             ("η οικονομετρική ανάλυση μεταβλητών δεν εκτελέστηκε ως υποκατάστατο", "the econometric variable analysis was not run as a substitute"),
-             ("οι κοινές κινήσεις της απάντησης χρησιμοποιούν το πραγματικό απόθεμα κεφαλαίου, όχι τις επενδύσεις κάθε έτους",
-              "the co-movement in this answer uses the real capital stock, not the investment of each year")]
-    said = [parts[0], *(parts[1:2] if "variable_analysis" not in ran else []), *(parts[2:] if "capital_labour" in ran else [])]
-    return ("· " if el else "; ").join(p[0 if el else 1] for p in said)
-
-
 # a module that says so itself: the data are not there, as opposed to a computation that broke
 _NO_DATA = re.compile(r"unavailable|not available|too (?:few|short|small)|insufficient|not enough|returned no rows|need(?:s)? (?:>=|at least)"
                       r"|only \d+ overlapping|not found for sector|\bno (?:usable|countries|earlier|data|requested sector)", re.I)
@@ -244,6 +230,8 @@ def analyzed_sectors(result: dict[str, Any]) -> list[str]:
     sid = result.get("skill_id")
     if sid in ("resilience_all", "capital_labour"):
         return list((result.get(sid) or {}).get("completed_sectors") or [])
+    if INV.result_of(result):
+        return list(INV.result_of(result)["completed_sectors"])
     if _error_of(result) or result.get("needs_clarification"):
         return []
     return [s for s in result.get("sectors_used") or [] if s]
@@ -321,10 +309,9 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
             continue
         executed.append(sid)
         analyzed += [s for s in secs if s not in analyzed]
-        for p in INV.pairs(part) if sid == "variable_analysis" else []:       # one pair without a result beside one that has it
-            if p.get("error"):
-                why = public_message(p["error"])
-                miss(f"{sid} [{p['output']}]", f"δεν έδωσε αποτέλεσμα («{why.rstrip('. ')}»)" if el else f"it gave no result (\"{why.rstrip('. ')}\")", error_code(why), label=INV.name(p, el))
+        for item, what, why in INV.failures(part, el):       # a sector, or a pair, without a result beside others that have it
+            why = public_message(why)
+            miss(f"{sid} [{item}]", f"δεν έδωσε αποτέλεσμα («{why.rstrip('. ')}»)" if el else f"it gave no result (\"{why.rstrip('. ')}\")", error_code(why), label=what)
         if sid == "user_game":
             outputs = _game_outputs(question, part["user_game"], el, miss)
         if sid == "competition":
@@ -389,14 +376,11 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     from .game_context import without_labels
     game = result if result.get("user_game") else next((p for p in parts if p.get("user_game")), {})
     own = without_labels(question, (game.get("user_game") or {}).get("labels") or {})      # a strategy's description asks for nothing
-    compared = list(requested_sectors or cons["requested_sectors"]) or analyzed
-    given_flow = any(INV.analysed(p) for p in parts) or any(m["workflow"] == "variable_analysis" for m in missing)      # it ran, or it is listed with its own reason
+    given_flow = any(INV.result_of(p) for p in parts)           # it ran, or it is listed with its own reason
     for wf in WP.unsupported_requests(own, executed):
         if wf != "investment_flows":
             miss(wf)
-        elif len(compared) > 1:
-            miss(wf, _investment_across_sectors(len(compared), covered, el), "WORKFLOW_LIMIT", True)
-        elif not given_flow:                      # one sector, and the routing left it out
+        elif not given_flow:                      # the routing left it out
             miss(wf, explicit=True)
     if cons["unsupported_components"] and not clarify:
         miss("subsector_comparison")
@@ -771,7 +755,7 @@ def _assumed_line(c: dict[str, Any], el: bool) -> list[str]:
         return []
     s = ", ".join(c["assumed_sectors"])
     w = [x["label"] for x in c["components"] if x["status"] == "completed" and x["workflow"] not in (*WP.MULTI_SECTOR, "leading_diagnostic")
-         and set(x["sectors"]) & set(c["assumed_sectors"])]
+         and x["sectors"] and set(x["sectors"]) <= set(c["assumed_sectors"])]
     if not w:
         return []
     names = ", ".join(w)

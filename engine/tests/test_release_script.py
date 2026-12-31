@@ -45,8 +45,10 @@ ACCEPT = '''import json, os, sys, pathlib
 a = sys.argv; out = pathlib.Path(a[a.index("--out") + 1]); out.mkdir(parents=True)
 assert os.environ["KAIROS_API_KEY"] == "secret-key-value"
 ok = os.environ.get("ACCEPT", "1") == "1"
+asked = ["1_general", "4_four_sectors", "6_all_sectors_investment"]
 (out / "manifest.json").write_text(json.dumps({"all_passed": ok, "expected_revision": a[a.index("--revision") + 1],
-    "expected_commit": a[a.index("--commit") + 1], "runs": [{}] * 5, "url": a[1]}))
+    "expected_commit": a[a.index("--commit") + 1], "questions": asked,
+    "runs": [{"id": q} for q in asked[:len(asked) - int(os.environ.get("SKIPPED", "0"))]], "url": a[1]}))
 sys.exit(0 if ok else 1)
 '''
 
@@ -112,6 +114,13 @@ def test_nothing_is_promoted_without_a_passing_candidate(cloud):
     r = cloud.run("candidate", ACCEPT="0")
     assert r.returncode != 0 and "production is unchanged" in r.stderr
     assert cloud.run("promote", stdin="promote\n").returncode != 0 and cloud.state()["serving"] == "rev-1"
+
+
+def test_a_candidate_that_was_not_asked_every_question_is_not_promoted(cloud):
+    """The number of questions is not written in release.sh: it was once, and a sixth question would have blocked every promotion."""
+    assert cloud.run("candidate", SKIPPED="1").returncode == 0
+    r = cloud.run("promote", stdin="promote\n")
+    assert r.returncode != 0 and "did not pass" in r.stderr and cloud.state()["serving"] == "rev-1"
 
 
 def test_a_failed_build_deploys_nothing(cloud):

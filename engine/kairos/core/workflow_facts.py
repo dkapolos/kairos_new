@@ -219,12 +219,21 @@ def _mc3(a: _Answer) -> tuple[str, str, str, str]:
 def _variables(a: _Answer) -> tuple[str, str, str, str]:
     from . import investment as INV
     r = a.block("variable_analysis")
-    pairs = [p for p in INV.pairs(a.parts.get("variable_analysis")) if not p.get("error")]
-    if pairs:
-        what = _join([INV.name(p, a.el) for p in pairs], a.el)
+    flow = INV.result_of(a.parts.get("variable_analysis"))
+    if flow:
+        done = [x for x in flow["analyses"] if "error" not in x]
+        what = _join(list(dict.fromkeys(INV.name(x, a.el) for x in done)), a.el)
+        sizes = sorted({x.get("n_countries") or x["n_countries_trend"] for x in done})
+        n, secs = f"{sizes[0]}–{sizes[-1]}" if len(sizes) > 1 else str(sizes[0]), flow["completed_sectors"]
+        where = (f"κλάδος {secs[0]}" if a.el else f"sector {secs[0]}") if len(secs) == 1 else f"{len(secs)} κλάδοι" if a.el else f"{len(secs)} sectors"
+        p0, p1 = flow["trend_period"]
         also = ("· στην επίδειξη, VA_Q και I_RD" if a.el else "; in the showcase, VA_Q and I_RD") if r else ""
-        return ((f"EU KLEMS, {what}, {pairs[0]['n_countries']} χώρες{also}", "συσχέτιση ετήσιων ρυθμών μεταβολής, λογαριθμική παλινδρόμηση με σταθερές επιδράσεις χώρας", EXPLORATORY, "κοινή κίνηση, όχι αιτία") if a.el else
-                (f"EU KLEMS, {what}, {pairs[0]['n_countries']} countries{also}", "correlation of annual growth rates, log regression with country fixed effects", EXPLORATORY, "co-movement, not a cause"))
+        paired = any(x["measure"] is not None for x in done)
+        more = (", συσχέτιση ετήσιων ρυθμών μεταβολής, λογαριθμική παλινδρόμηση με σταθερές επιδράσεις χώρας" if a.el else
+                ", correlation of annual growth rates, log regression with country fixed effects") if paired else ""
+        limit = ("κοινή κίνηση, όχι αιτία" if a.el else "co-movement, not a cause") if paired else "περιγραφικός ρυθμός" if a.el else "a descriptive rate"
+        return ((f"EU KLEMS, {what}, {where}, {n} χώρες{also}", f"ρυθμοί τάσης {p0}–{p1}{more}", EXPLORATORY, limit) if a.el else
+                (f"EU KLEMS, {what}, {where}, {n} countries{also}", f"trend growth {p0}–{p1}{more}", EXPLORATORY, limit))
     size = (f", {r['n_obs']} παρατηρήσεις, {r['n_countries']} χώρες" if a.el else f", {r['n_obs']} observations, {r['n_countries']} countries") if r.get("n_obs") and r.get("n_countries") else ""
     return (("EU KLEMS, προστιθέμενη αξία (VA_Q) και επενδύσεις σε έρευνα (I_RD)" + size, "λογαριθμική παλινδρόμηση με σταθερές επιδράσεις χώρας", EXPLORATORY, "κοινή κίνηση, όχι αιτία") if a.el else
             ("EU KLEMS, value added (VA_Q) and R&D investment (I_RD)" + size, "log regression with country fixed effects", EXPLORATORY, "co-movement, not a cause"))
@@ -300,11 +309,17 @@ def facts_section(parts: list[dict[str, Any]], c: dict[str, Any]) -> str:
 def sector_section(question: str, parts: list[dict[str, Any]], c: dict[str, Any]) -> str:
     """One line per sector with the values of the workflows that report by sector, side by side. Values are copied."""
     from . import country_request as CR
+    from . import investment as INV
     el = c["language"] == "el"
     done = {p["skill_id"]: p for p in parts if p["skill_id"] in c["executed_workflows"]}
     rs = {s["sector"]: s for s in ((done.get("resilience_all") or {}).get("resilience_all") or {}).get("sectors") or [] if s.get("status") == "completed"}
     cl = {s["sector"]: s for s in ((done.get("capital_labour") or {}).get("capital_labour") or {}).get("sectors") or [] if s.get("status") == "completed"}
-    secs = [s for s in c["analyzed_sectors"] if s in rs or s in cl]
+    flow = INV.result_of(done.get("variable_analysis"))
+    iv: dict[str, list[dict[str, Any]]] = {}
+    for x in flow.get("analyses") or []:
+        if "error" not in x:
+            iv.setdefault(x["sector"], []).append(x)
+    secs = [s for s in c["analyzed_sectors"] if s in rs or s in cl or (s in iv and INV.several(flow))]
     if not secs:
         return ""
     asked = CR.extract(question)[:1]
@@ -332,6 +347,8 @@ def sector_section(question: str, parts: list[dict[str, Any]], c: dict[str, Any]
         if s in cl:
             v = cl[s]["growth_per_year"]
             bits.append(f"κεφάλαιο {g(v['capital'])}, απασχόληση {g(v['employment'])}" if el else f"capital {g(v['capital'])}, employment {g(v['employment'])}")
+        if iv.get(s) and iv[s][0].get("investment_trend") is not None:
+            bits.append(f"πραγματικές επενδύσεις {g(iv[s][0]['investment_trend'])}" if el else f"real investment {g(iv[s][0]['investment_trend'])}")
         if any(x.get("evidence_class") not in (OBSERVED, None) for x in (rs.get(s), cl.get(s)) if x):
             bits.append("με συνθετικές τιμές" if el else "with synthetic values")
         L.append(f"• {'κλάδος' if el else 'sector'} {s}: " + ", ".join(bits))

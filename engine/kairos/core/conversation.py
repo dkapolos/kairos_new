@@ -191,6 +191,16 @@ def _fill_slot(msg: str, s: Session, notes: list[str]):
     if _YES.match(msg) and s.suggested_sector:
         _apply_sector(s, s.suggested_sector, notes)
         return None
+    from .investment import with_reply
+    several = with_reply(s.original_question or "", msg)      # annual real investment is analysed in every sector of the answer
+    if several:
+        s.original_question, sectors = several
+        s.sector = s.section = s.suggested_sector = s.pending_clarification = s.last_fuzzy = None
+        s.sector_locked = False
+        s.answered_clarifications += 1
+        s.last_assumptions = [a for a in s.last_assumptions if a != "sector"]
+        _log(s, "sector", ", ".join(sectors), "asked", "your answer (several sectors)")
+        return None
     hit = resolve_sector(msg)
     if hit:
         _apply_sector(s, hit, notes)
@@ -385,7 +395,7 @@ def _run(s: Session, quarter: str, on_progress, answer_fn, notes: list[str],
         notes.append(confirm_line(s.last_fuzzy, _home_label(s.home_country, el_), el_))
         s.hint_confirm = False
     # provenance of a sector the question itself supplied (explicit letter/label, or a product word)
-    if r.get("skill_id") not in _MANY_SECTORS and not any(e["slot"] == "sector" for e in s.slot_log):
+    if r.get("skill_id") not in _MANY_SECTORS and len(r.get("sectors_used") or []) < 2 and not any(e["slot"] == "sector" for e in s.slot_log):
         # (an all-sectors answer has no single sector to record: never carry one into the session)
         from .router import extract_sectors
         named = extract_sectors(s.original_question or "")

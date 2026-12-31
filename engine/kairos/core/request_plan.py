@@ -187,16 +187,17 @@ def build(question: str, parts: list[dict[str, Any]], c: dict[str, Any], section
     lines = dict(G.showcase_findings(show, skip_steps(c)) if el else english_findings(show, skip_steps(c))) if show else {}
     for wf in c["requested_workflows"]:
         if wf in done:
-            pairs = {p["output"]: p for p in INV.pairs(done[wf])}      # annual real investment: one output for each pair, found by its own line
-            for output, names, shown in ([(o, (INV.name(p, True), INV.name(p, False)), "") for o, p in pairs.items()] or _SECTION_OUTPUTS.get(wf, ((wf, COV.LABELS[wf], ""),))):
+            flow = INV.result_of(done[wf])                           # annual real investment: one output for each sector and pair, found by its own line
+            for r in flow.get("analyses") or []:                     # those without a result are listed further down
+                if "error" not in r:
+                    rows.append(_row(INV.key(r, flow), INV.label(r, flow, el), "result", wf, wf, True, title(wf), re.escape(INV.line(r, flow, el)), INV.values(r)))
+            for output, names, shown in () if flow else _SECTION_OUTPUTS.get(wf, ((wf, COV.LABELS[wf], ""),)):
                 gone = missing.get(output) or missing.get(f"{wf} [{output}]")
                 if gone:
                     unmet(gone, wf)
-                elif output in pairs:
-                    rows.append(_row(output, names[i], "result", wf, wf, True, title(wf), re.escape(INV.line(pairs[output], el)), INV.values(pairs[output])))
                 else:
                     rows.append(_row(output, names[i], "result", wf, wf, True, title(wf), shown or None))
-            if pairs and lines.get("variable_pair"):                 # the pair of the showcase is another one
+            if flow and lines.get("variable_pair"):                  # the pair of the showcase is another one
                 rows.append(_row("variable_pair", OUTPUT_LABELS["variable_pair"][i], "result", wf, "showcase", True, title("showcase"), lines["variable_pair"], steps["variable_analysis"]["variable_pair"]))
         elif wf in c["also_covered"]:
             inside = [(n, o, names) for n, outs in STEP_OUTPUTS.items() if n in steps for o, w, names in outs if w == wf]

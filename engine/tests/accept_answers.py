@@ -1,4 +1,4 @@
-"""Acceptance run: put the five recorded questions, and one about annual real investment, to a running KAIROS and check each answer's structure.
+"""Acceptance run: put the five recorded questions, and two about annual real investment, to a running KAIROS and check each answer's structure.
 
     export KAIROS_API_KEY=...                       # never printed or stored
     python engine/tests/accept_answers.py https://<tag>---<service-host> --out evidence \
@@ -32,14 +32,22 @@ from typing import Any, Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from live_questions import Q1, Q1_ADAPTED, Q2, Q3, Q4  # noqa: E402
 
-# written for this check, not a recorded question: what question 4 asks of four sectors, for one of them
+# written for this check, not recorded questions: what question 4 asks of four sectors, for one of them and for all
 ONE_SECTOR = "Δείξε τις κοινές κινήσεις ετήσιων πραγματικών επενδύσεων, απασχόλησης και ωρών εργασίας στον κλάδο F."
-QUESTIONS = {"1_general": Q1, "1_general_adapted": Q1_ADAPTED, "2_supply_chain": Q2, "3_custom_game": Q3, "4_four_sectors": Q4, "5_one_sector_investment": ONE_SECTOR}
+ALL_SECTORS = "Δείξε τις κοινές κινήσεις ετήσιων πραγματικών επενδύσεων, απασχόλησης και ωρών εργασίας σε όλους τους κλάδους."
+QUESTIONS = {"1_general": Q1, "1_general_adapted": Q1_ADAPTED, "2_supply_chain": Q2, "3_custom_game": Q3, "4_four_sectors": Q4,
+             "5_one_sector_investment": ONE_SECTOR, "6_all_sectors_investment": ALL_SECTORS}
 SECTIONS = list("ABCDEFGHIJKLMNOPQRS")
 # the independently validated values: mean drawdown in percent and R², one decimal and three decimals
 VALIDATED = {"C10-C12": (5.6, 0.206), "R-S": (9.6, 0.284), "M": (4.1, 0.364), "F": (12.4, 0.707)}
-# sector F, recomputed outside the application: growth correlation, elasticity within countries, R², observations, countries
-VALIDATED_INVESTMENT = {"investment_employment": (0.144, 1.947, 0.452, 752, 28), "investment_hours": (0.166, 1.86, 0.438, 752, 28)}
+# annual real investment, recomputed outside the application: growth correlation, elasticity within countries, R², observations, countries,
+# and the median trend growth of investment and of employment or hours, 2000-2019
+ESTIMATES = ("growth_correlation", "fe_loglog_elasticity", "fe_within_r2", "n_obs", "n_countries", "investment_trend", "measure_trend")
+VALIDATED_INVESTMENT = {
+    ("investment_employment", "C10-C12"): (0.004, -0.337, 0.016, 513, 19, 0.01049, -0.00442), ("investment_hours", "C10-C12"): (0.025, -0.346, 0.021, 498, 19, 0.01049, -0.00573),
+    ("investment_employment", "R-S"): (0.037, 1.136, 0.187, 725, 27, 0.01605, 0.0177), ("investment_hours", "R-S"): (0.063, 1.251, 0.167, 725, 27, 0.01605, 0.01245),
+    ("investment_employment", "M"): (0.044, 1.228, 0.488, 725, 27, 0.0368, 0.02803), ("investment_hours", "M"): (0.073, 1.345, 0.478, 725, 27, 0.0368, 0.02359),
+    ("investment_employment", "F"): (0.144, 1.947, 0.452, 752, 28, 0.02068, 0.00182), ("investment_hours", "F"): (0.166, 1.86, 0.438, 752, 28, 0.02068, -0.00158)}
 _LEAKS = re.compile(r"\.run\.app|gserviceaccount|\bgs://|storage\.googleapis|AIza[\w-]{10}|x-api-key", re.I)
 
 
@@ -184,16 +192,16 @@ def _custom_game(body: dict[str, Any], add: Callable[..., None]) -> None:
 
 
 def _four_sectors(body: dict[str, Any], add: Callable[..., None]) -> None:
-    """Annual real investment is analysed for one sector at a time (variable_analysis). Its comparison across the four is supported
-    in parts and does not run in one answer, so this execution is incomplete by definition, and says so."""
+    """Every sector is analysed by the three workflows, and annual real investment with each of its two pairs. What is left is the three
+    checks that the application does not have."""
     c = body["coverage"]
-    _contract(body, add, "incomplete_execution")
-    blocking = {r["item"]: r["reason_code"] for r in c.get("unmet_requests") or [] if r["blocks_completion"]}
-    add("only the comparison of annual real investment keeps it incomplete, as a limit", blocking == {"investment_flows": "WORKFLOW_LIMIT"}, blocking)
-    add("resilience_all and capital_labour ran", c["executed_workflows"] == ["resilience_all", "capital_labour"], c["executed_workflows"])
+    _contract(body, add, "complete_with_disclosed_limitations")
+    add("resilience_all, capital_labour and variable_analysis ran", c["executed_workflows"] == ["resilience_all", "capital_labour", "variable_analysis"], c["executed_workflows"])
     add("exactly the four sectors, in order", c["analyzed_sectors"] == list(VALIDATED), c["analyzed_sectors"])
     unsupported = {m["workflow"] for m in c["not_executed"] if m["reason_code"] == "UNSUPPORTED_METHOD"}
     add("HC3, leave-one-out and bootstrap are declared as unavailable", {"hc3_standard_errors", "leave_one_out", "bootstrap_checks"} <= unsupported, sorted(unsupported))
+    add("nothing else is missing", len(c.get("unmet_requests") or []) == 3, [r["item"] for r in c.get("unmet_requests") or []])
+    _investment(body, add, list(VALIDATED))
     add("no rank correlation is stated for four sectors", "η συσχέτιση κατάταξης της αύξησης" not in body["text"] and
         body["capital_labour"]["comparison"]["correlation"]["reported_in_text"] is False, "text")
     got, rows = {}, {}
@@ -204,26 +212,50 @@ def _four_sectors(body: dict[str, Any], add: Callable[..., None]) -> None:
     add("621 of 621 observed rows in each sector", set(rows.values()) == {(621, 621, "observed")} and len(rows) == 4, rows)
 
 
+def _investment(body: dict[str, Any], add: Callable[..., None], sectors: list[str]) -> None:
+    """Annual real investment: one result for each sector and each pair, in the request plan, in the structured result and in the text."""
+    c = body["coverage"]
+    many = len(sectors) > 1
+    wanted = {f"{pair} [{s}]" if many else pair: (pair, s) for s in sectors for pair in ("investment_employment", "investment_hours")}
+    results = {r["requested_output"]: r["result"] or {} for r in c.get("request_plan") or [] if r["requested_output"].startswith("investment_")}
+    got = {wanted[k]: tuple(r.get(e) for e in ESTIMATES) for k, r in results.items() if k in wanted}
+    add("every sector and pair has a result of its own", set(results) == set(wanted) and all(v is not None for t in got.values() for v in t[:5])
+        and all(results[k].get("sector") == s for k, (_, s) in wanted.items() if k in results), sorted(set(wanted) ^ set(results)))
+    flow = body.get("investment_flows") or {}
+    add("the structured result covers the same sectors", (flow.get("status"), flow.get("completed_sectors"), len(flow.get("results") or [])) == ("complete", sectors, len(wanted)),
+        [flow.get("status"), flow.get("completed_sectors")])
+    part = next((s for s in body.get("sections") or [] if s["workflow"] == "variable_analysis"), {"text": ""})["text"]
+    lines = [ln for ln in part.split("\n") if ln.startswith("• ")]
+    words = {"investment_employment": " και απασχόληση: ", "investment_hours": " και ώρες εργασίας: "}
+    shown = {k: [ln for ln in lines if words[k[0]] in ln and (not many or ln.startswith(f"• κλάδος {k[1]} ("))] for k in got}
+    add("the text holds the numbers of the results", len(lines) == len(wanted) and all(len(shown[k]) == 1 and all(str(v).replace(".", ",") in shown[k][0] for v in t[:5]) for k, t in got.items()), lines[:8])
+    add("the flow is not confused with the capital stock", "όχι το απόθεμα κεφαλαίου" in part and "εθνικό νόμισμα" in part, part[:160])
+    add("no common trend and no correlation of levels in national currencies", "Δεν δίνονται συσχέτιση επιπέδων, έλεγχος Granger και κοινή ευρωπαϊκή τάση" in part
+        and not re.search(r"level_correlation|granger_p|eu_trend", json.dumps(body, ensure_ascii=False)), part[-300:])
+    known = {k: VALIDATED_INVESTMENT[k] for k in got if k in VALIDATED_INVESTMENT}
+    add("the estimates equal the validated values", bool(known) and {k: got[k] for k in known} == known, {str(k): got[k] for k in known})
+
+
 def _one_sector_investment(body: dict[str, Any], add: Callable[..., None]) -> None:
-    """For one sector annual real investment is analysed. The workflow has to run, on both pairs, next to capital_labour, and the
-    answer has to hold its numbers."""
     c = body["coverage"]
     _contract(body, add, "complete")
     add("capital_labour and variable_analysis ran, on sector F", (c["executed_workflows"], c["analyzed_sectors"]) == (["capital_labour", "variable_analysis"], ["F"]),
         [c["executed_workflows"], c["analyzed_sectors"]])
     add("nothing is called unsupported, limited or left out", not c["not_executed"] and not c.get("unmet_requests"), c["not_executed"])
-    keys = ("growth_correlation", "fe_loglog_elasticity", "fe_within_r2", "n_obs", "n_countries")
-    got = {r["requested_output"]: tuple((r["result"] or {}).get(k) for k in keys) for r in c.get("request_plan") or [] if r["requested_output"] in VALIDATED_INVESTMENT}
-    add("both pairs have a result", set(got) == set(VALIDATED_INVESTMENT) and all(v is not None for t in got.values() for v in t), got)
-    part = next((s for s in body.get("sections") or [] if s["workflow"] == "variable_analysis"), {"text": ""})["text"]
-    lines = [ln for ln in part.split("\n") if ln.startswith("• ")]
-    add("the text holds the numbers of the results", len(lines) == 2 and all(any(all(str(v).replace(".", ",") in ln for v in t) for ln in lines) for t in got.values()), lines)
-    add("the flow is not confused with the capital stock", "όχι το απόθεμα κεφαλαίου" in part and "εθνικό νόμισμα" in part, part[:160])
-    add("the estimates equal the validated values", got == VALIDATED_INVESTMENT, got)
+    _investment(body, add, ["F"])
+
+
+def _all_sectors_investment(body: dict[str, Any], add: Callable[..., None]) -> None:
+    c = body["coverage"]
+    _contract(body, add, "complete")
+    add("capital_labour and variable_analysis ran, on all sectors", (c["executed_workflows"], c["analyzed_sectors"]) == (["capital_labour", "variable_analysis"], SECTIONS),
+        [c["executed_workflows"], c["analyzed_sectors"]])
+    add("nothing is called unsupported, limited or left out", not c["not_executed"] and not c.get("unmet_requests"), c["not_executed"])
+    _investment(body, add, SECTIONS)
 
 
 CHECKS = {"1_general": _general, "1_general_adapted": _general_adapted, "2_supply_chain": _supply_chain, "3_custom_game": _custom_game, "4_four_sectors": _four_sectors,
-          "5_one_sector_investment": _one_sector_investment}
+          "5_one_sector_investment": _one_sector_investment, "6_all_sectors_investment": _all_sectors_investment}
 
 
 def check(name: str, body: dict[str, Any], job_id: str | None = None, revision: str | None = None, commit: str | None = None) -> list[dict[str, Any]]:
@@ -316,7 +348,7 @@ def main(argv: list[str] | None = None) -> int:
     if o.out.exists() and any(o.out.iterdir()):
         a.error(f"{o.out} is not empty; evidence is never overwritten")
     o.out.mkdir(parents=True, exist_ok=True)
-    manifest: dict[str, Any] = {"questions_file": "engine/tests/live_questions.py", "quarter": o.quarter, "live": True,
+    manifest: dict[str, Any] = {"questions_file": "engine/tests/live_questions.py", "questions": list(QUESTIONS), "quarter": o.quarter, "live": True,
                                 "expected_revision": o.revision, "expected_commit": o.commit, "started_at": now(), "runs": []}
     ok, answered = True, []
     for name in o.only or QUESTIONS:

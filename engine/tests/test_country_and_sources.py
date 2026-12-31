@@ -207,8 +207,3 @@ def test_a_synthetic_crisis_signal_is_declared_in_the_nowcast_answer():
     assert "συνθετική σειρά" in t and "2023-12-31" not in t
     t = G.crisis_nowcast({"nowcast": {**nc, "sources": ["GDELT"], "unavailable_sources": ["YieldCurve"], "data_through": "2026-11-30"}, "sector": "M"}, {}, [])
     assert "Δεδομένα έως 2026-11-30. Πηγές: GDELT." in t and "YieldCurve" in t
-
-
-def test_the_reason_for_missing_investment_flows_does_not_use_one_word_for_two_things():
-    reason = COV._investment_across_sectors(4, {"capital_labour"}, True)
-    assert "ροή" not in reason and "απόθεμα κεφαλαίου" in reason

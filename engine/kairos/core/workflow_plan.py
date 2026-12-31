@@ -200,26 +200,22 @@ def names_real_investment(question: str) -> bool:
     return bool(_INVESTMENT.search(asks(question)))
 
 
-def _adds_investment(question: str, run: list[str], general: bool) -> bool:
-    """Whether ``variable_analysis`` has to run next to the workflows the question names: annual real investment is asked for, for one
-    sector. Next to ``capital_labour`` it is planned without a sector too, and then the answer asks for one; a general request without a
-    sector covers them all."""
+def _adds_investment(question: str, run: list[str]) -> bool:
+    """Whether ``variable_analysis`` has to run next to the workflows the question names: annual real investment is asked for, whatever
+    the number of sectors. Without a sector the answer asks for one, and a general request covers them all."""
     from . import investment as INV
-    if not run or INV.read(question) is None:
-        return False
-    beside = "capital_labour" in run
-    return INV.scope(question) in (("one", "none") if beside and not general else ("one",)) and (beside or not is_advice(question))
+    return bool(run) and INV.read(question) is not None and ("capital_labour" in run or not is_advice(question))
 
 
 def unsupported_requests(question: str, workflows: tuple[str, ...] | list[str] = ()) -> list[str]:
-    """Checks and quantities the question names that the application does not have. ``investment_flows`` it has, for one sector at a
-    time: coverage.py says what became of it."""
+    """Checks and quantities the question names that the application does not have. ``investment_flows`` it has: coverage.py lists it only
+    when nothing ran for it."""
     q = asks(question)
     out = [k for k, rx in _UNSUPPORTED if rx.search(q)]
     # next to HC3 or leave-one-out, "bootstrap" is a check of the institutional model, which the intervals of MC-3 are not
     if _BOOTSTRAP.search(q) and not _MC3.search(q) and ("bootstrap_mcs" not in workflows or {"hc3_standard_errors", "leave_one_out"} & set(out)):
         out.insert(sum(k in ("hc3_standard_errors", "leave_one_out") for k in out), "bootstrap_checks")
-    if {"capital_labour", "resilience_all"} & set(workflows) and _INVESTMENT.search(q):      # the two that answer for several sectors
+    if {"capital_labour", "resilience_all"} & set(workflows) and _INVESTMENT.search(q):
         out.append("investment_flows")
     return out
 
@@ -330,17 +326,17 @@ def make_plan(question: str) -> dict[str, Any] | None:
         return None
     plan = {"requested": requested_workflows(question), "named": named}
 
-    def with_investment(run: list[str], general: bool) -> list[str]:
-        if not _adds_investment(question, run, general):
+    def with_investment(run: list[str]) -> list[str]:
+        if not _adds_investment(question, run):
             return run
         for k in ("requested", "named"):           # the question names the quantity, so its workflow is asked for by name
             plan[k] = list(dict.fromkeys([*plan[k], "variable_analysis"]))
         return list(dict.fromkeys([*run, "variable_analysis"]))
     if wants_all_workflows(question):
-        run = with_investment([*COMBINABLE, *GENERAL, *own, *_runnable(question, ["stress_test"])], True)
+        run = with_investment([*COMBINABLE, *GENERAL, *own, *_runnable(question, ["stress_test"])])
         return {"mode": "all", "run": run, **plan}
     # in advice for a business a named figure is an input of the answer, not a second question
     allowed = [w for w in named if w in COMBINABLE] if _ADVICE.search(asks(question)) else named
-    run = with_investment(cover([w for w in _runnable(question, allowed) if w not in (*SIDE_EFFECTS, *HEAVY, *NEEDS_INPUT)]), False)
+    run = with_investment(cover([w for w in _runnable(question, allowed) if w not in (*SIDE_EFFECTS, *HEAVY, *NEEDS_INPUT)]))
     order = [*COMBINABLE, *run]
     return {"mode": "combined", "run": sorted(run, key=order.index), **plan} if len(run) >= 2 else None

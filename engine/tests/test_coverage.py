@@ -106,7 +106,7 @@ def test_one_planned_workflow_that_crashes_does_not_stop_the_others(world, monke
     monkeypatch.setattr(CL, "run_capital_labour", boom)
     b = world.ask(Q4)
     c = b["coverage"]
-    assert c["executed_workflows"] == ["resilience_all"] and c["coverage_status"] == "incomplete_execution"
+    assert c["executed_workflows"] == ["resilience_all", "variable_analysis"] and c["coverage_status"] == "incomplete_execution"
     failed = next(m for m in c["not_executed"] if m["workflow"] == "capital_labour")
     assert failed["reason_code"] == "EXECUTION_ERROR" and "RuntimeError" in failed["reason"] and b["router_critic"]["verdict"] == "incomplete"
     assert b["text"].startswith(COV.OPEN_EL) and "hunter2" not in str(b) and "/srv/" not in str(b)
@@ -127,7 +127,7 @@ def test_question_4_reports_both_measures_side_by_side_per_sector(world):  # noq
     assert b["skill_id"] == "multi_workflow" and b["sectors"] == FOUR and b["sector"] is None
     cols, rows = b["table"]["columns"], b["table"]["rows"]
     assert [r[cols.index("sector")] for r in rows] == FOUR and {"mean_drawdown", "r2", "capital_growth", "employment_growth", "hours_growth"} <= set(cols)
-    assert [s["workflow"] for s in b["sections"]] == ["resilience_all", "capital_labour"]
+    assert [s["workflow"] for s in b["sections"]] == ["resilience_all", "capital_labour", "variable_analysis"]
     assert "Επίπεδο ανθεκτικότητας" in b["text"] and "Ερμηνευτική ικανότητα" in b["text"]
     assert b["cross_sector"]["requested_sectors"] == FOUR and b["capital_labour"]["requested_sectors"] == FOUR
     assert b["qa"]["passed"] is True and {q["workflow"] for q in b["qa"]["components"]} == {"resilience_all", "capital_labour"}
@@ -159,8 +159,8 @@ def test_an_unsupported_code_in_a_plan_asks_and_runs_nothing(world):  # noqa: F8
 def test_progress_of_a_plan_is_one_sequence(world):  # noqa: F811
     seen = []
     router.answer(Q4, quarter="2026Q4", on_progress=lambda i, n, name: seen.append((i, n, name)))
-    assert {n for _, n, _ in seen} == {8} and [i for i, _, _ in seen] == sorted(i for i, _, _ in seen)
-    assert seen[0][2].startswith("resilience_all: ") and seen[-1][2].startswith("capital_labour: ")
+    assert {n for _, n, _ in seen} == {12} and [i for i, _, _ in seen] == sorted(i for i, _, _ in seen)
+    assert seen[0][2].startswith("resilience_all: ") and seen[-1][2].startswith("variable_analysis: ")
 
 
 def test_a_plans_resilience_results_can_be_discussed_afterwards(world):  # noqa: F811

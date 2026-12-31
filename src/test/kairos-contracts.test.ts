@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { enginePathSchema, snapshotSchema, sectorSchema, quarterSchema } from "@/lib/kairos/contracts";
 import { currentQuarter } from "@/components/kairos/config";
+import { chartCaption, columnLabel } from "@/components/kairos/labels";
 
 describe("Preserved Kairos contracts", () => {
   it("keeps all 19 original NACE sectors", () => {
@@ -26,5 +27,17 @@ describe("Preserved Kairos contracts", () => {
     const snapshot = { sector: "M", quarter: "2026Q4", snapshot_id: "original-hash", vintage: "2026-12-11T11:18:00+00:00" };
     expect(snapshotSchema.safeParse(snapshot).success).toBe(true);
     expect(snapshotSchema.safeParse({ ...snapshot, snapshot_id: "" }).success).toBe(false);
+  });
+  it("names the columns of real investment in Greek and not in English", () => {
+    const pair = "sector name pair growth_correlation fe_loglog_elasticity fe_within_r2 n_obs n_loglog";
+    const trend = "n_countries years investment_trend measure_trend n_countries_trend";
+    const alone = "country lowest lowest_trend highest highest_trend";
+    for (const c of `${pair} ${trend} ${alone}`.split(" ")) {
+      expect(columnLabel(c, "el")).not.toBe(c);
+      expect(columnLabel(c, "en")).toBe(c);
+    }
+    const caption = chartCaption("investment_trend", "country", "el");
+    expect(caption.name).toBe("Ρυθμός πραγματικών επενδύσεων");
+    expect(caption.by).toBe("ανά χώρα");
   });
 });

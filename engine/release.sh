@@ -42,9 +42,9 @@ accept() { # URL, folder, revision
   KAIROS_API_KEY=$(gcloud secrets versions access latest --secret=kairos-api-key --project "$PROJECT") \
     python3 "$ENGINE/tests/accept_answers.py" "$1" --out "$2" --revision "$3" --commit "$COMMIT"
 }
-passed() { # folder, revision
+passed() { # folder, revision. Every question of accept_answers.py was asked, and every check passed
   [ -f "$1/manifest.json" ] && jq -e --arg r "$2" --arg c "$COMMIT" \
-    '.all_passed and .expected_revision==$r and .expected_commit==$c and (.runs|length)==5' "$1/manifest.json" >/dev/null
+    '.all_passed and .expected_revision==$r and .expected_commit==$c and (.questions|length)>0 and [.runs[].id]==.questions' "$1/manifest.json" >/dev/null
 }
 fresh() { local d="$1" n=1; while [ -e "$d-$n" ]; do n=$((n + 1)); done; echo "$d-$n"; }
 

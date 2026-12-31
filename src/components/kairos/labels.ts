@@ -146,6 +146,19 @@ const COLUMNS_EL: Record<string, string> = {
   base_NPV: "NPV βάσης",
   stressed_NPV: "NPV υπό πίεση",
   delta_pct: "Μεταβολή (%)",
+  investment_trend: "Ρυθμός πραγματικών επενδύσεων",
+  measure_trend: "Ρυθμός του άλλου μεγέθους",
+  n_countries_trend: "Χώρες (ρυθμοί)",
+  growth_correlation: "Συσχέτιση ρυθμών",
+  fe_loglog_elasticity: "Ελαστικότητα",
+  fe_within_r2: "R² εντός χωρών",
+  n_obs: "Παρατηρήσεις",
+  n_loglog: "Παρατηρήσεις ελαστικότητας",
+  years: "Έτη",
+  lowest: "Χαμηλότερη χώρα",
+  lowest_trend: "Χαμηλότερος ρυθμός",
+  highest: "Υψηλότερη χώρα",
+  highest_trend: "Υψηλότερος ρυθμός",
 };
 
 // the same names after "ανά", where Greek needs another case
