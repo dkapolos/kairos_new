@@ -314,7 +314,9 @@ def test_growth_by_country_is_given_and_is_no_unmet_request(flow):
     ("Σε ποιους κλάδους αυξήθηκαν οι πραγματικές επενδύσεις ενώ μειώθηκε η απασχόληση;", "sector_growth_of_investment"), ("In which sectors did real investment rise while employment fell?", "sector_growth_of_investment"),
     ("Κάνε έλεγχο Granger για τις πραγματικές επενδύσεις και την απασχόληση στους κλάδους F και M.", "granger_test_of_investment"),
     ("Δώσε τη συσχέτιση επιπέδων πραγματικών επενδύσεων και απασχόλησης στους κλάδους F και M.", "level_correlation_of_investment"),
-    ("Compute the EU trend for Iq_GFCF in sector F", "sector_growth_of_investment")], ids=("rise-el", "rise-en", "granger", "levels", "trend-by-code"))
+    ("Compute the EU trend for Iq_GFCF in sector F", "sector_growth_of_investment"),
+    ("Show the increase in real investment by country in sector F. Compute the EU trend for real investment in sector F.", "sector_growth_of_investment")],
+    ids=("rise-el", "rise-en", "granger", "levels", "trend-by-code", "trend-beside-growth-by-country"))
 def test_what_is_asked_by_name_and_left_out_is_an_unmet_request_and_not_a_complete_answer(flow, q, item):
     b = flow.ask(q)
     assert codes(b) == {item: "UNSUPPORTED_METHOD"} and outcome(b) == ("complete_with_disclosed_limitations", "sound_with_disclosed_limits") and consistent(b)
@@ -436,6 +438,7 @@ def test_a_code_that_is_not_valid_is_asked_about_and_not_left_out(flow, q):
 @pytest.mark.parametrize("q,unknown,known", [
     ("Analyze annual real investment in sectors Atlantis.", "“Atlantis”", ""), ("Real investment and employment in the sectors construction and gardening", "“gardening”", "I did recognise: F."),
     ("Πραγματικές επενδύσεις στους κλάδους κηπουρικής και φωτογραφίας", "«κηπουρικής», «φωτογραφίας»", ""), ("Real investment in all sectors except construction and gardening", "“gardening”", "I did recognise: F."),
+    ("Real investment in sectors F and garden maintenance services", "“garden maintenance services”", "I did recognise: F."),
     ("Ανθεκτικότητα και πραγματικές επενδύσεις με απασχόληση στους κλάδους F, M και Ατλαντίδας", "«Ατλαντίδας»", "Αναγνώρισα: F, M.")])
 def test_a_listed_name_that_is_no_sector_is_asked_about_and_does_not_become_all(flow, q, unknown, known):
     b = flow.ask(q)
@@ -445,7 +448,8 @@ def test_a_listed_name_that_is_no_sector_is_asked_about_and_does_not_become_all(
 
 @pytest.mark.parametrize("q", [Q4, "Σε ποιους κλάδους αυξήθηκαν οι πραγματικές επενδύσεις;", "Do sectors differ in real investment?", "Real investment in sectors overall", "Πραγματικές επενδύσεις σε όλους τους κλάδους και χώρες",
                                "Πραγματικές επενδύσεις στους κλάδους F, M και σύγκρινέ τους.", "Πραγματικές επενδύσεις σε όλους τους κλάδους εκτός αν λείπουν δεδομένα", "Real investment in sectors F and M in Germany and France",
-                               "Real investment in sectors (F, M)", "Πραγματικές επενδύσεις στους κλάδους F, M και απασχόληση", *(q for q, _ in SETS)])
+                               "Στους κλάδους F και M, πόσο άλλαξαν οι πραγματικές επενδύσεις και η απασχόληση;", "Real investment in sectors F and M and the differences between them",
+                               "Πραγματικές επενδύσεις στους κλάδους F, M και τι σημαίνει αυτό;", "Real investment in sectors (F, M)", "Πραγματικές επενδύσεις στους κλάδους F, M και απασχόληση", *(q for q, _ in SETS)])
 def test_words_that_follow_the_sectors_and_name_none_are_no_reason_to_ask(q):
     assert INV.unread(q) == [] and INV.scope(q) == "many"
 

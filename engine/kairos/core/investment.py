@@ -72,6 +72,7 @@ _NOT_GIVEN = (
 
 
 _BY_COUNTRY = re.compile(r"(?:ανά|κατά|κάθε)\s+χώρα|(?:ποιες|ποιων|των)\s+χ[ωώ]ρ(?:ες|ών)|(?:by|per|each|every|which|what)\s+countr(?:y|ies)", re.I)
+_COMMON_TREND = re.compile(r"\b(?:EU|ΕΕ|European|common|overall|aggregate|κοιν\w+|ευρωπαϊκ\w+|συνολικ\w+)\s+(?:\w+\s+)?(?:trend|τάσ)", re.I)
 
 
 # ------------------------------------------------------------------ the request
@@ -129,14 +130,20 @@ def variables(question: str, request: dict[str, Any]) -> list[list[str]]:
 
 def _growth_by_country(question: str) -> bool:
     from .workflow_plan import asks
-    return any(_BY_COUNTRY.search(s) and _NOT_GIVEN[0][1].search(s) for s in re.split(r"[.;!?\n]", asks(question)))
+    return any(_BY_COUNTRY.search(s) for s in _growth_sentences(asks(question)))
+
+
+def _growth_sentences(text: str) -> list[str]:
+    """The sentences that ask whether investment rises or falls."""
+    return [s for s in re.split(r"[.;!?\n]", text) if _NOT_GIVEN[0][1].search(s)]
 
 
 def not_given(question: str, el: bool) -> list[tuple[str, str, str]]:
     """(item, label, reason) for what the question asks of real investment by name and the answer leaves out because of the currencies."""
     from .workflow_plan import asks
     q, k = asks(question), 0 if el else 1
-    return [(item, label_[k], why[k]) for item, rx, label_, why in _NOT_GIVEN if rx.search(q) and not (rx is _NOT_GIVEN[0][1] and _growth_by_country(question))]
+    growth = any(not _BY_COUNTRY.search(s) or _COMMON_TREND.search(s) for s in _growth_sentences(q))      # by country it is given
+    return [(item, label_[k], why[k]) for item, rx, label_, why in _NOT_GIVEN if (growth if rx is _NOT_GIVEN[0][1] else rx.search(q))]
 
 
 def sectors(question: str) -> list[str]:
@@ -331,8 +338,11 @@ _LEAD = re.compile(rf"^(?:(?:{_PLACE}|of|for|για|the|an?|τ\w{{1,3}}|η|οι|
 _ALL_BUT = re.compile(r"\b(?:all|every|each|όλ(?:οι|ους|α|ων)|κάθε)\b[^.;!?\n]{0,25}?\b(?:except(?:\s+for)?|but|excluding|other\s+than|εκτός(?:\s+από)?|πλην)(?!\w)", re.I)
 # "in the sectors X and Y", and what may follow these words without being the name of one
 _LIST_OF = re.compile(r"(?P<of>\b(?:in|for|of|across|between|compare|σε|στους|τους|των|για)\s+(?:all\s+)?(?:όλους\s+τους\s+)?(?:the\s+)?)?\b(?:κλάδ(?:οι|ους|ων)|τομείς|sectors)\b\s*:?", re.I)
-_GOES_ON = re.compile(r"^(?:που|όπου|ως|κατά|μετά|πριν|ώστε|ε?άν|αν|όταν|ενώ|με|ανά|μεταξύ|χωρίς|μαζί|επίσης|ξεχωριστά|χωριστά|συνολικά|αναλυτικά|γενικά|είναι|ήταν|έχ\w+|υπάρχ\w+|μην?|δεν|"
+_GOES_ON = re.compile(r"^(?:που|όπου|ως|κατά|μετά|πριν|ώστε|ε?άν|αν|όταν|ενώ|αλλά|επειδή|δηλαδή|τι|πώς|πόσ\w+|ποι\w+|γιατί|πού|βάσει|σύμφωνα|έπειτα|ύστερα|με|ανά|μεταξύ|χωρίς|μαζί|επίσης|ξεχωριστά|χωριστά|συνολικά|αναλυτικά|γενικά|είναι|ήταν|έχ\w+|υπάρχ\w+|μην?|δεν|"
                       r"where|that|which|with|after|before|during|since|while|if|when|on|by|from|between|as|is|are|were|was|did|do|have|has|had|without|separately|individually|overall|together|also|only|not|to|"
+                      r"those|ones|their|its|differ\w+|similar\w+|relation\w*|όσ\w+|αυτ\w+|διαφορ\w+|ομοιότητ\w+|σχέσ\w+|how|what|why|who|whether|then|because|so|using|including|based|according|namely|χρησιμοποι\w+|συμπεριλαμβ\w+|"
+                      r"real|annual|average|growth|rates?|data|periods?|tables?|charts?|results?|summar\w+|interpret\w*|πραγματικ\w+|ετήσι\w+|μέσ\w+|ρυθμ\w+|ανάπτυξ\w+|στοιχεί\w+|δείκτ\w+|"
+                      r"περίοδ\w+|διάστημ\w+|πίνακ\w+|γραφήμ\w+|γράφημ\w*|διάγραμμ\w*|διαγράμμ\w+|αποτελέσμ\w+|σύνοψ\w+|ερμηνε\w+|"
                       r"especially|particularly|mainly|above|ιδίως|ιδιαίτερα|ειδικά|κυρίως|"
                       r"(?:ανάλυσ|σύγκριν|συγκρίν|δείξ|δώσ|υπολόγισ|εξήγησ|πες|γράψ|εκτίμησ|τρέξ|κατάταξ|παρουσίασ|σχολίασ|ανάφερ|compar|show|analy[sz]|comput|calculat|giv|explain|run|tell|report|describ|list|rank)\w*)(?!\w)", re.I)
 
@@ -341,7 +351,8 @@ def _names_no_sector(name: str) -> bool:
     """Whether an item of a list is something else than the name of a sector: a country, a year, a measure, a variable, a movement."""
     from ..data.variables import extract_variable_codes
     from .session import resolve_country
-    return bool(_ASIDE.match(name) or resolve_country(name) or extract_variable_codes(name) or _ANY_LABOUR.search(name) or re.search(rf"\b(?:{_MOVED}|επενδύσ\w+|invest\w*)\b", name, re.I)
+    from .workflow_plan import named_workflows
+    return bool(_ASIDE.match(name) or named_workflows(name) or resolve_country(name) or extract_variable_codes(name) or _ANY_LABOUR.search(name) or re.search(rf"\b(?:{_MOVED}|επενδύσ\w+|invest\w*)\b", name, re.I)
                 or any(rx.search(name) for _, rx in _LABOUR))
 
 
@@ -361,10 +372,13 @@ def unread(question: str) -> list[str]:
     from .nace import SECTIONS
     text, out = _without_sectors(question), []
     for cue in (*_LIST_OF.finditer(text), *_ALL_BUT.finditer(text)):
-        for part in _AND.split(re.split(r"[.;!?\n]", text[cue.end():])[0]):
-            part = part.strip(" «»\"'“”()")
+        clause, start = re.split(r"[.;!?\n]", text[cue.end():])[0], 0
+        for m in (*_AND.finditer(clause), None):
+            part, after_comma = clause[start:m.start() if m else None].strip(" «»\"'“”()"), start and clause[start - 1] == ","
+            start = m.end() if m else start
             name = _LEAD.sub("", part).strip(" «»\"'“”()")
-            if _GOES_ON.match(part) or len(name.split()) > 2 or (name and "§" not in part and _names_no_sector(name)):
+            # a comma may also end the list, so a longer item counts as a name only after "and"
+            if _GOES_ON.match(part) or _GOES_ON.match(name) or len(name.split()) > (2 if after_comma else 4) or (name and "§" not in part and _names_no_sector(name)):
                 break
             if name and "§" not in part and name not in SECTIONS:
                 if name[0].islower() and not cue.groupdict().get("of", "all but"):
