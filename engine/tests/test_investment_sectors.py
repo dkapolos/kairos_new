@@ -429,6 +429,109 @@ def test_another_order_or_another_variable_keeps_the_regression_that_was_asked_f
 
 
 # ------------------------------------------------------------------ the sectors of the API's own fields, and of a reply
+# ------------------------------------------------------------------ which elasticity, and the variables beside labour
+IQ, EMP, HOURS, VALUE = "Iq_GFCF", "EMP", "H_EMP", "VA_Q"
+ON_IQ, IQ_ON = [[EMP, IQ]], [[IQ, EMP]]
+DIRECTIONS = [
+    ("Elasticity of employment with respect to real investment in sector F", ON_IQ), ("Elasticity of real investment with respect to employment in sector F", IQ_ON),
+    ("Regress employment on real investment in sectors F and M", ON_IQ), ("Regress real investment on employment in sectors F and M", IQ_ON), ("Regression of employment on Iq_GFCF in sector F", ON_IQ),
+    ("Regression of Iq_GFCF on employment in sector F", IQ_ON), ("Effect of real investment on employment and on hours worked in sector F", [[EMP, IQ], [HOURS, IQ]]), ("Effect of Iq_GFCF on EMP in sector F", ON_IQ),
+    ("How does real investment affect employment in all sectors?", ON_IQ), ("Is employment affected by real investment in sector F?", ON_IQ), ("Does real investment depend on employment in sector F?", IQ_ON),
+    ("How do hours worked respond to real investment in sector F?", [[HOURS, IQ]]), ("The employment elasticity of real investment in sector F", IQ_ON), ("Real investment in sector F and its effect on employment", ON_IQ),
+    ("Regression in sector F with employment as the dependent variable and real investment as the independent variable", ON_IQ), ("Regression of real investment and employment in sector F; dependent variable: employment", ON_IQ),
+    ("Elasticity of real investment with respect to employment and of hours worked with respect to real investment in sector F", [[IQ, EMP], [HOURS, IQ]]),
+    ("Resilience in sector F, and the elasticity of employment with respect to real investment", ON_IQ),
+    ("How elastic is employment with respect to real investment in construction?", ON_IQ), ("If real investment rises by 1%, by how much does employment change in sector F?", ON_IQ), ("Does higher real investment lead to higher employment in sector F?", ON_IQ),
+    ("Κατά πόσο αλλάζουν οι πραγματικές επενδύσεις για κάθε 1% αύξηση της απασχόλησης στον κλάδο F;", IQ_ON), ("Οδηγούν οι πραγματικές επενδύσεις σε αύξηση της απασχόλησης στον κλάδο F;", ON_IQ), ("Με ερμηνευτική μεταβλητή τις πραγματικές επενδύσεις, παλινδρόμηση της απασχόλησης στον κλάδο F", ON_IQ),
+    ("Regress employment on real investment and hours worked on real investment in sector F", [[EMP, IQ], [HOURS, IQ]]), ("Regress log employment on log real investment in sector F", ON_IQ),
+    ("Ελαστικότητα της απασχόλησης ως προς τις πραγματικές επενδύσεις στον κλάδο F", ON_IQ), ("Ελαστικότητα των πραγματικών επενδύσεων ως προς την απασχόληση στον κλάδο F", IQ_ON),
+    ("Ελαστικότητα της απασχόλησης, των ωρών εργασίας και της προστιθέμενης αξίας ως προς τις πραγματικές επενδύσεις στους κλάδους F και M", [[EMP, IQ], [HOURS, IQ], [VALUE, IQ]]),
+    ("Παλινδρόμηση της απασχόλησης στις πραγματικές επενδύσεις στον κλάδο F", ON_IQ), ("Επίδραση των πραγματικών επενδύσεων στην απασχόληση στον κλάδο F", ON_IQ), ("Επίδραση της απασχόλησης στις πραγματικές επενδύσεις στον κλάδο F", IQ_ON),
+    ("Πώς επηρεάζουν οι πραγματικές επενδύσεις την απασχόληση στον κλάδο F;", ON_IQ), ("Πώς επηρεάζεται η απασχόληση από τις πραγματικές επενδύσεις στον κλάδο F;", ON_IQ), ("Πώς επηρεάζει η απασχόληση τις πραγματικές επενδύσεις στον κλάδο F;", IQ_ON),
+    ("Παλινδρόμηση με εξαρτημένη μεταβλητή την απασχόληση και ανεξάρτητη τις πραγματικές επενδύσεις στον κλάδο F", ON_IQ),
+    ("Elasticity of employment with respect to real investment in sector F, and vice versa", [[IQ, EMP], [EMP, IQ]]), ("Ελαστικότητα της απασχόλησης ως προς τις πραγματικές επενδύσεις και αντίστροφα, κλάδος F", [[IQ, EMP], [EMP, IQ]])]
+# no direction between the two is asked: investment first, as before
+NO_DIRECTION = ["Correlation of real investment and employment in sector F", "Employment and real investment in sector F: correlation and elasticity", "Σύγκρινε τους κλάδους F και M ως προς τις πραγματικές επενδύσεις και την απασχόληση",
+                "Effect of the crisis on real investment and on employment in sector F", "What affects real investment and employment in sector F?", "Πώς επηρεάζονται οι πραγματικές επενδύσεις και η απασχόληση από την κρίση στον κλάδο F;",
+                "Επίδραση της κρίσης στις πραγματικές επενδύσεις και στην απασχόληση στον κλάδο F", "Υπάρχει αντίστροφη σχέση ανάμεσα σε πραγματικές επενδύσεις και απασχόληση στον κλάδο F; Δώσε ελαστικότητα."]
+
+
+def asked(q):
+    return INV.variables(q, INV.read(q))
+
+
+@pytest.mark.parametrize("q,pairs", [*DIRECTIONS, *((q, IQ_ON) for q in NO_DIRECTION), (Q4, [[IQ, EMP], [IQ, HOURS]])])
+def test_the_elasticity_is_the_one_the_question_asks_for(flow, q, pairs):
+    assert asked(q) == pairs
+
+
+@pytest.mark.parametrize("y", ["employment", "hours worked", "employment and hours worked", "real value added", "hours worked, employment and real value added"])
+@pytest.mark.parametrize("form", ["Elasticity of {y} with respect to {x} {s}", "Estimate the elasticity of {y} {s} with respect to {x}", "{s}, regress {y} on {x}", "What is the impact of {x} on {y} {s}?", "The sensitivity of {y} {s} to {x}",
+                                  "Resilience {s}, and the elasticity of {y} with respect to {x}"])
+def test_swapping_the_two_sides_of_the_question_swaps_every_elasticity(flow, form, y):
+    for x, s in itertools.product(("real investment", "Iq_GFCF"), ("in sector F", "in sectors F and M", "in construction", "in all sectors")):
+        there, back = asked(form.format(y=y, x=x, s=s)), asked(form.format(y=x, x=y, s=s))
+        assert all(b == IQ for _, b in there) and sorted(there) == sorted([c, i] for i, c in back), (x, s)
+
+
+def test_the_reply_about_the_sectors_keeps_the_elasticity_and_the_variables(flow):
+    first = flow.ask("Regress employment on real investment, and real value added on real investment.")
+    assert first["needs_clarification"] and first["slot"] == "sector" and flow.calls == []
+    b = flow.ask("F και M", session=first["session"])
+    assert flow.calls == [((m, IQ), s) for s in ("F", "M") for m in (EMP, VALUE)] and b["coverage"]["coverage_status"] == "complete" and consistent(b)
+
+
+@pytest.mark.parametrize("q,el", [("Regress employment and hours worked on real investment in sectors F and M", False), ("Ελαστικότητα της απασχόλησης και των ωρών εργασίας ως προς τις πραγματικές επενδύσεις στους κλάδους F και M", True)])
+def test_the_other_direction_has_the_figures_of_its_own_regression(flow, q, el):
+    b = flow.ask(q)
+    assert b["coverage"]["coverage_status"] == "complete" and consistent(b)
+    assert flow.calls == [((m, IQ), s) for s in ("F", "M") for m in MEASURES]
+    assert shown(b) == {f"{MEASURES[m][1]} [{s}]": expected(IQ, s, investment=m) for s in ("F", "M") for m in MEASURES}
+    for (s, m), r in cells(b).items():
+        same = expected(m, s)                     # the correlation and R² have no direction, the elasticity has one
+        assert (r["growth_correlation"], r["fe_within_r2"]) == (same["growth_correlation"], same["fe_within_r2"]) and r["fe_loglog_elasticity"] != same["fe_loglog_elasticity"]
+    of = {"EMP": ("employment", "της απασχόλησης"), "H_EMP": ("hours worked", "των ωρών εργασίας")}
+    for m, names in of.items():
+        assert flow_text(b).count(f"ελαστικότητα {names[1]} ως προς τις επενδύσεις" if el else f"elasticity of {names[0]} with respect to real investment") == 2
+
+
+def test_both_directions_are_two_outputs(flow):
+    b = flow.ask("Elasticity of employment with respect to real investment in sectors F and M, and vice versa")
+    assert b["coverage"]["coverage_status"] == "complete" and consistent(b)
+    assert shown(b) == {k: v for s in ("F", "M") for k, v in ((f"investment_employment [{s}]", expected(EMP, s)), (f"investment_employment_reverse [{s}]", expected(IQ, s, investment=EMP)))}
+    assert all(r["narrative_disclosed"] for r in rows(b).values()) and len(bullets(b)) == 4
+
+
+@pytest.mark.parametrize("q,measures", [
+    ("Real investment, employment and real value added in sectors F and M", [EMP, VALUE]), ("Πραγματικές επενδύσεις, απασχόληση και προστιθέμενη αξία στους κλάδους F και M", [EMP, VALUE]),
+    ("Real investment, employment and VA_Q in sectors F and M", [EMP, VALUE]), ("Real investment and employment in sectors F and M. Also value added.", [EMP, VALUE]), ("Correlate real investment with employment, hours worked and gross output in sectors F and M", [EMP, HOURS, "GO_Q"]),
+    ("Resilience of real value added, and real investment with employment and real value added in sectors F and M", [EMP, VALUE]), ("Πραγματικές επενδύσεις με απασχόληση και αμοιβές εργασίας στους κλάδους F και M", [EMP, "COMP"]),
+    ("Real investment, employment, intermediate inputs and the capital stock in sectors F and M", [EMP, "II_Q", "K_GFCF"]), ("Real investment, hours worked and output in sectors F and M", [HOURS, "GO_Q"]),
+    ("Real investment, employment and the real capital stock in sectors F and M", [EMP, "Kq_GFCF"])])
+def test_every_variable_beside_labour_is_a_cell_of_its_own(flow, q, measures):
+    b = flow.ask(q)
+    assert b["coverage"]["coverage_status"] == "complete" and consistent(b)
+    assert {k: {n: r[n] for n in (*NUMBERS, "n_obs", "n_countries", "years")} for k, r in cells(b).items()} == {(s, m): expected(m, s) for s in ("F", "M") for m in measures}
+    assert len(shown(b)) == 2 * len(measures) == len(bullets(b)) and all(r["narrative_disclosed"] for r in rows(b).values())
+
+
+@pytest.mark.parametrize("q", [
+    "Resilience (fall of real value added) and real investment with employment in sector F", "Resilience in terms of real value added, and real investment with employment, in sector F", "Real investment and employment in sector F, not value added",
+    "Real investment and employment in sector F, without value added or wages", "Real investment and employment in sector F. Give the output as a table.", "Πραγματικές επενδύσεις και απασχόληση στην παραγωγή ηλεκτρικής ενέργειας",
+    "Real investment with employment in sector F, and a stress test with a fall of value added of 10%", "Capital–labour co-movement and real investment with employment in sector F, with value added as the scale"])
+def test_a_variable_of_another_analysis_or_one_left_out_gets_no_cell(flow, q):
+    assert asked(q) == IQ_ON
+
+
+@pytest.mark.parametrize("q,items", [("Real investment, employment and productivity in sector F", ["productivity"]), ("Πραγματικές επενδύσεις, απασχόληση, εξαγωγές και πληθωρισμός στους κλάδους F και M", ["exports", "inflation"]),
+                                     ("Real investment and labour productivity in sector F", ["productivity"])])
+def test_what_the_workbooks_do_not_have_is_listed_and_not_left_out(flow, q, items):
+    b = flow.ask(q)
+    assert b["coverage"]["coverage_status"] == "complete_with_disclosed_limitations" and consistent(b)
+    assert {k: v for k, v in codes(b).items() if k.startswith("relation_with_")} == {f"relation_with_{i}": "MISSING_DATA" for i in items}
+    assert all(r["narrative_disclosed"] for r in rows(b).values())
+
+
 @pytest.mark.parametrize("fields,sectors", [({"sectors": ["M", "F", "C10-C12"]}, ["M", "F", "C10-C12"]), ({"all_sectors": True}, ALL)])
 def test_the_all_sectors_mode_runs_the_investment_beside_the_workflow_it_names(flow, fields, sectors):
     b = flow.ask("Κοινές κινήσεις πραγματικών επενδύσεων, απασχόλησης και ωρών εργασίας", **fields)

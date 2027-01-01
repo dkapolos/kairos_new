@@ -18,6 +18,7 @@ Granger test and the trend of the EU mean, which would mostly compare the size o
 """
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Callable
 from typing import Any
@@ -25,6 +26,48 @@ from typing import Any
 _LABOUR = (("EMP", re.compile(r"απασχόλησ\w*|απασχολο[ύυ]μ[έε]ν\w*|εργαζόμεν\w*|εργατικ\w+\s+δυναμικ\w+|θέσ\w+\s+εργασίας|\bemployment\b|\bpersons\s+employed\b|\bwork\s*force\b|\bworkers\b|\bjobs\b", re.I)),
            ("H_EMP", re.compile(r"\bώρες\b|\bωρών\b|\bεργατο[ώω]ρ\w+|\bhours\b", re.I)))
 _ANY_LABOUR = re.compile(r"\bεργασί\w+|\blabou?r\b|\bemployees?\b", re.I)
+# the other variables that words can name, as data/variables.py reads them
+_OTHERS = (("VA_Q", re.compile(r"προστιθ[έε]μεν\w+\s+αξ\w+|\bvalue\s+added\b", re.I)), ("GO_Q", re.compile(r"ακαθάριστ\w+\s+(?:αξ\w+\s+)?παραγωγ\w+|αξ[ίι]\w*\s+(?:της\s+)?παραγωγής|\bgross\s+output\b", re.I)),
+           ("II_Q", re.compile(r"ενδι[άα]μεσ\w+\s+εισρο\w+|\bintermediate\s+inputs?\b", re.I)), ("Kq_GFCF", re.compile(r"πραγματικ\w+\s+απ[όο]θεμα\w*\s+κεφαλα[ίι]ου|\breal\s+capital\s+stock\b", re.I)),
+           ("K_GFCF", re.compile(r"απ[όο]θεμα\w*\s+κεφαλα[ίι]ου|\bcapital\s+stock\b", re.I)),
+           ("COMP", re.compile(r"(?:\bαμοιβ\w+|\bμισθ(?:ός|ού|ό|οί|ών|ούς)\b)(?:\s+(?:της\s+)?εργασίας)?|\b(?:labou?r\s+)?compensation(?:\s+of\s+employees)?\b|\bwages?\b", re.I)))
+# "output" is a variable in "investment, employment and output" and not in "the output as a table" or "η παραγωγή τροφίμων"
+_OUTPUT = re.compile(r"(?<!στην )\b(?:παραγωγή|output)\b(?=\s*(?:$|[^\w\s-]|(?:and|or|in|for|by|per|with|on|και|ή|στ\w{1,3}|σε|για|ανά|με|ως)\b))", re.I)
+# what is often asked for and is no series of the workbooks: (id, words, Greek, English)
+_NO_SERIES = (("productivity", re.compile(r"παραγωγικότητ\w+(?:\s+(?:της\s+)?εργασίας)?|\b(?:labou?r\s+)?productivity\b", re.I), "παραγωγικότητα", "productivity"),
+              ("exports", re.compile(r"\bεξαγωγ[έώ]\w+|\bexports\b", re.I), "εξαγωγές", "exports"), ("imports", re.compile(r"\bεισαγωγ[έώ]\w+|\bimports\b", re.I), "εισαγωγές", "imports"),
+              ("gdp", re.compile(r"\bΑΕΠ\b|\bGDP\b", re.I), "ΑΕΠ", "GDP"), ("unemployment", re.compile(r"\bανεργί\w+|\bunemployment\b", re.I), "ανεργία", "unemployment"),
+              ("profits", re.compile(r"\bκ[έε]ρδ\w+|\bκερδοφορί\w+|\bprofits\b|\bprofitability\b", re.I), "κέρδη", "profits"), ("turnover", re.compile(r"κ[ύυ]κλο\w*\s+εργασιών|\bπωλήσ\w+|\bturnover\b|\bsales\b", re.I), "κύκλος εργασιών", "turnover"),
+              ("inflation", re.compile(r"\bπληθωρισμ\w+|\binflation\b", re.I), "πληθωρισμός", "inflation"), ("interest_rates", re.compile(r"\bεπιτ[όο]κι\w+|\binterest\s+rates?\b", re.I), "επιτόκια", "interest rates"),
+              ("fdi", re.compile(r"\bΑΞΕ\b|\bFDI\b|άμεσ\w+\s+ξέν\w+\s+επενδύσ\w+|\bforeign\s+direct\s+investment\b", re.I), "άμεσες ξένες επενδύσεις", "foreign direct investment"))
+_THE_FLOW = re.compile(r"(?:πραγματικ\w+\s+)?επενδύσ\w+(?:\s+σε\s+(?:\w+\s+)?(?:έρευνα|λογισμικ\w+|μηχαν\w+|πληροφορικ\w+|εξοπλισμ\w+))?|"
+                       r"\b(?:real\s+)?investments?(?:\s+in\s+(?:\w+\s+)?(?:research|r\s*&\s*d|software|machinery|equipment))?\b", re.I)
+_PLACES = tuple((code, re.compile(rf"(?:{rx.pattern})(?:\s+(?:worked|εργασίας)\b)?", re.I)) for code, rx in (("I", _THE_FLOW), *_OTHERS, *_LABOUR))
+# one list or one relation: "investment, employment and value added", "investment with respect to hours"
+_BESIDE = re.compile(r"^[^\w.;!?\n·]*(?:(?:and|or|with|to|on|of|versus|vs|against|plus|also|both|as\s+well\s+as|together|respect|the|its|annual|real|total|και|ή|με|ως|προς|καθώς|επίσης|αλλά|όπως|μαζί|σχέση|σε|στ\w{1,3}|τ\w{1,3}|η|οι|ο|"
+                     r"πραγματικ\w+|ετήσι\w+|συνολικ\w+|in|logs?|ln|growth|rates?|changes?|increases?|λογ[άα]ριθμ\w+|ρυθμ\w+|μεταβολ\w+|αύξησ\w+|higher|lower|υψηλότερ\w+|μεγαλύτερ\w+)(?!\w)[^\w.;!?\n·]*)*$", re.I)
+_LEFT_OUT = re.compile(r"\b(?:not|without|excluding|ignor(?:e|ing)|αγνόησε|except(?:\s+for)?|όχι|χωρίς|εκτός(?:\s+από)?|πλην)\s+(?:the\s+|τ\w{1,3}\s+)?(?:real\s+|πραγματικ\w+\s+)?$", re.I)
+# How a question says which variable is explained by which: (the words that ask, what stands between the two, whether the explained one
+# comes first). "The elasticity of Y with respect to X", "regress Y on X", "Y depends on X", "the effect of X on Y", "X affects Y".
+_ON, _REACTS = r"\b(?:πάνω\s+)?σ(?:ε|τ\w{1,3})\b", r"elastic|respon[ds]|\breact|sensitiv|ελαστικ|ευα[ιί]σθη|απ[όο]κρ[ιί]|αντιδρ[άο]"
+_DIRECTION = tuple((re.compile(asks_, re.I), re.compile(between, re.I), first) for asks_, between, first in (
+    (rf"{_REACTS}|regress|παλινδρ[όο]μ", r"\bwith\s+respect\s+to\b|\brelative\s+to\b|\b(?:ως\s+)?προς\b", True),
+    (r"regress|παλινδρ[όο]μ", rf"\b(?:up)?on\b|\bagainst\b|\bεπί\b|{_ON}", True),
+    (_REACTS, rf"\bto\b|{_ON}", True),
+    (r"", r"\bdepends?\s+on\b|\b(?:affected|influenced|driven|determined|explained)\s+by\b|\bas\s+a\s+function\s+of\b|\bως\s+συνάρτηση\b", True),
+    (r"^(?=.*(?:εξαρτ|επηρεάζ|καθορίζ|ερμηνεύ|εξηγ)\w*ται)", r"\bαπό\b", True),
+    (r"\brole\s+of\b", r"\bin\b", False),
+    (r"\b(?:effect|impact|influence)s?\b|επ[ίι]δρασ|επιρρο|επ[ίι]πτ[ωώ]σ|\bρ[όο]λο", rf"\b(?:up)?on\b|{_ON}", False),
+    (r"", r"\b(?:affect|influence|drive|determine|explain)s?\b|\b(?:lead|contribute)s?\s+to\b|\b(?:επηρεάζ|καθορίζ|ερμηνεύ|συμβάλλ)(?:ει|ουν)\b|\b(?:εξηγ|οδηγ)(?:εί|ούν)\b", False),
+    (r"", r"(?<=\w)[\s-]+elasticit(?:y|ies)\s+of\b", False)))
+_ITS = re.compile(r"\b(?:its|their)\s+(?:effect|impact|influence)|(?:επ[ίι]δρασ|επιρρο|επ[ίι]πτ[ωώ]σ)\w*\s+(?:τους|της)\s+(?=σ|πάνω)", re.I)      # "real investment and its effect on employment"
+# "with employment as the dependent variable", "ερμηνευτική μεταβλητή: η απασχόληση"
+_ROLE = re.compile(r"\b(?:(independent|explanatory|ανεξ[άα]ρτητ\w+|ερμηνευτικ\w+)|dependent|explained|εξ[άα]ρτ(?:ημέν|ητ)\w+)\s+(?:variable|μεταβλητή)\b", re.I)
+# "when real investment rises by 1%", "για κάθε 1% αύξηση των πραγματικών επενδύσεων": what moves first
+_GIVEN = re.compile(r"\b(?:if|when|for\s+(?:an?|each|every)|όταν|αν|εάν|για\s+(?:κάθε|μία|μια))\b(?=[^,]*(?:%|percent|τοις\s+εκατό))[^,]*", re.I)
+_IS = r"\s+(?:(?:is|are|will|does|είναι)\s+)?(?:\w+ly\s+)?"      # "employment is sensitive to real investment", "employment responds to"
+_BOTH_WAYS = re.compile(r"\bvice\s+versa\b|\b(?:both|either)\s+(?:directions?|ways?)\b|\band\s+(?:the\s+)?(?:reverse|opposite|other\s+way\s+(?:a)?round)\b|\bκαι\s+(?:το\s+)?αντ[ίι]στροφ(?:α|ο|ως)\b|\bαντιστρόφως\b|(?:δύο|δυο)\s+κατευθύνσεις", re.I)
+_LABOUR_PRICE = re.compile(r"(?:αμοιβ\w+|μισθ\w+|παραγωγικότητ\w+)\s+(?:της\s+)?εργασίας|\blabou?r\s+(?:compensation|productivity)|\bcompensation\s+of\s+employees", re.I)
 # a relation is asked, so there has to be a second variable
 _RELATION = re.compile(r"(?<!\bno )(?<!\bwithout )(?<!χωρίς )(?<!όχι )\b(?:correlat\w+|regress\w*|elasticit\w+|relation\w*|συσχ[έε]τ[ιί]σ\w+|παλινδρ[όο]μ\w+|ελαστικότητ\w+|σχέσ\w+)\b", re.I)
 # an asset named right after the investment: "επενδύσεις σε λογισμικό", "investment in machinery"
@@ -51,6 +94,7 @@ _NAMES = {"EMP": ("απασχόληση", "employment", "της απασχόλη
           "GO_Q": ("πραγματική παραγωγή", "real gross output", "της πραγματικής παραγωγής", "την πραγματική παραγωγή"),
           "II_Q": ("πραγματικές ενδιάμεσες εισροές", "real intermediate inputs", "των πραγματικών ενδιάμεσων εισροών", "τις πραγματικές ενδιάμεσες εισροές"),
           "COMP": ("αμοιβές εργασίας σε τρέχουσες τιμές", "labour compensation in current prices", "των αμοιβών εργασίας", "τις αμοιβές εργασίας"),
+          "Kq_GFCF": ("πραγματικό απόθεμα κεφαλαίου", "real capital stock", "του πραγματικού αποθέματος κεφαλαίου", "το πραγματικό απόθεμα κεφαλαίου"),
           "K_GFCF": ("απόθεμα κεφαλαίου σε τρέχουσες τιμές", "capital stock in current prices", "του αποθέματος κεφαλαίου", "το απόθεμα κεφαλαίου")}
 # what each figure is, and how ``analyze_variables`` computes it
 PAIR = ("growth_correlation", "fe_loglog_elasticity", "fe_within_r2")
@@ -99,7 +143,7 @@ def read(question: str) -> dict[str, Any] | None:
     labour = [v for v, rx in _LABOUR if rx.search(q)]
     asset = code or next((c for c, (rx, _) in _ASSETS.items() if rx.search(q)), None)
     by_code = [c for c in _literal(q) if c in OUTPUTS]
-    missing = "asset" if two or (not asset and _OTHER_ASSET.search(q)) else "labour" if not (labour or by_code) and _ANY_LABOUR.search(q) else None
+    missing = "asset" if two or (not asset and _OTHER_ASSET.search(q)) else "labour" if not (labour or by_code) and _ANY_LABOUR.search(_LABOUR_PRICE.sub(" ", q)) else None
     request = {"investment": asset or "Iq_GFCF", "labour": labour, "missing": missing}
     if not missing and _RELATION.search(q) and alone(question, request) and variables(question, request) == [[request["investment"]]]:
         request["missing"] = "labour"             # "the correlation of real investment with the exports": with something that is no variable here
@@ -126,21 +170,136 @@ def alone(question: str, request: dict[str, Any] | None = None) -> bool:
 
 
 def variables(question: str, request: dict[str, Any]) -> list[list[str]]:
-    """What ``analyze_variables`` is asked in each sector: investment with each measure of labour and with each variable named by its
-    code, else with the other variables of a question about investment only, else alone. The elasticity is that of the first variable
-    with respect to the second, so the order is the one the application already had for the same words or codes. In a larger request a
-    variable named in words may belong to another workflow, and so may a code when the investment is not named by its own."""
+    """What ``analyze_variables`` is asked in each sector: investment with each measure of labour and with every other variable that the
+    question puts beside it, by word or by code, else alone. The elasticity is that of the first variable with respect to the second. The
+    order is the one the question asks for ("the elasticity of employment with respect to real investment"). Without one it is that of the
+    codes, and investment comes first when labour is named in words."""
     from ..data.variables import extract_variable_codes
     from .workflow_plan import asks
-    i, only = request["investment"], alone(question, request)
-    found = _literal(asks(question))
+    i, text = request["investment"], asks(question)
+    found = _literal(text)
     by_code = i in found
+    only = alone(question, request)
     if only and not request["labour"]:
         found = extract_variable_codes(question, max_vars=99)
-    others = [c for c in found if not c.startswith(("I_", "Iq_")) and c not in request["labour"] and (only or by_code or c in OUTPUTS)]
+    beside, ways = [m["code"] for m in _beside(question)], _directions(text)
+    found = list(dict.fromkeys([*(c for c in found if c != "K_GFCF" or "Kq_GFCF" not in beside), *(c for c in (*beside, *ways) if c)]))
+    others = [c for c in found if not c.startswith(("I_", "Iq_")) and c not in request["labour"] and (only or by_code or c in OUTPUTS or c in beside or c in ways)]
     first = bool(request["labour"])               # labour named in words: investment comes first
     pairs = [[i, v] for v in request["labour"]] + [[i, c] if first or (i in found and found.index(i) < found.index(c)) else [c, i] for c in others]
+    both = _BOTH_WAYS.search(text) and (ways or _DIRECTION[0][0].search(text))
+    pairs = [p for c in ((set(p) - {i}).pop() for p in pairs) for p in _ordered(i, c, {True, False} if both and (c in ways or not ways) else ways.get(c), pairs)]
     return pairs + [[i]] if not pairs or _growth_by_country(question) else pairs
+
+
+def _ordered(i: str, c: str, ways: set[bool] | None, usual: list[list[str]]) -> list[list[str]]:
+    """The pair of investment and ``c`` in the usual order, or as the question asks: True is investment with respect to ``c``."""
+    return [[i, c] if w else [c, i] for w in sorted(ways, reverse=True)] if ways else [p for p in usual if c in p]
+
+
+def _measures(text: str) -> list[dict[str, Any]]:
+    """Every place where the text names investment (code "I"), a variable of the workbooks, or something they do not have (code None)."""
+    from ..data.variables import list_variables
+    known = {c.upper(): c for codes in list_variables().values() for c in codes}
+    out: list[dict[str, Any]] = []
+
+    def add(rx: re.Pattern[str], code: str | None, **more: Any) -> None:
+        for m in rx.finditer(text):
+            c = known.get(m.group().upper()) if code == "" else code
+            if c != "" and (c or more) and all(m.end() <= x["start"] or m.start() >= x["end"] for x in out):
+                out.append({"start": m.start(), "end": m.end(), "code": "I" if str(c).startswith(("I_", "Iq_")) else c, **more})
+
+    add(re.compile(r"\w+"), "")
+    for id_, rx, el, en in _NO_SERIES:
+        add(rx, None, id=id_, names=(el, en))
+    for code, rx in _PLACES:
+        add(rx, code)
+    add(_OUTPUT, "GO_Q", bare=True)
+    return sorted(out, key=lambda m: m["start"])
+
+
+def _joined(text: str, a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Whether nothing but joining words stands between two places."""
+    return bool(_BESIDE.match(text[a["end"]:b["start"]]))
+
+
+def _beside(question: str) -> list[dict[str, Any]]:
+    """What the question names beside investment, apart from labour: anywhere when no other workflow could take it, else in one list or
+    relation with investment. In a larger request the value added and the capital stock belong to the resilience and the capital-labour
+    analysis, unless they follow the investment ("real investment with employment and value added")."""
+    from .workflow_plan import asks, named_workflows
+    text = asks(question)
+    groups: list[list[dict[str, Any]]] = []
+    for m in _measures(text):
+        last = groups[-1][-1] if groups else None
+        joined = bool(last) and _joined(text, last, m)
+        m["sentence"] = len(re.findall(r"[.;!?\n]", text[:m["start"]]))
+        m["out"] = bool(_LEFT_OUT.search(text[:m["start"]])) or joined and last["out"]      # "not value added", "without value added or wages"
+        groups[-1].append(m) if joined else groups.append([m])
+    free = not set(named_workflows(question)) - {"variable_analysis", "capital_labour"} and not re.search(r"κεφ[άα]λα|\bcapital\b(?!\s+stock)", text, re.I)
+    flows = {m["sentence"] for g in groups for m in g if m["code"] == "I"}
+
+    def counts(m: dict[str, Any], group: list[dict[str, Any]]) -> bool:
+        before = [x["start"] for x in group if x["code"] == "I"]
+        if before and (free or m["code"] not in ("VA_Q", "K_GFCF", "Kq_GFCF") or min(before) < m["start"]):
+            return True
+        return "bare" not in m and (free or m["code"] in ("COMP", "GO_Q") and m["sentence"] in flows)
+    return [m for g in groups for m in g if not m["out"] and ("id" in m or m["code"] not in ("I", *OUTPUTS)) and counts(m, g)]
+
+
+def _directions(text: str) -> dict[str, set[bool]]:
+    """{variable: {True}} where the question asks for investment with respect to it, {False} for it with respect to investment."""
+    out: dict[str, set[bool]] = {}
+    named = {m["code"] for m in _measures(text)}
+    for s in re.split(r"[.;!?\n]", text):
+        found = _measures(s)
+        for asks_, between, explained_first in _DIRECTION:
+            start = asks_.search(s)
+            ops = [op for op in between.finditer(s, start.start()) if any(_BESIDE.match(s[op.end():m["start"]]) for m in found if m["start"] >= op.end())] if start else []
+            if not ops:
+                continue
+            first, op = (0 if _ITS.search(s) else start.start()), ops[0].start()
+            left, early = _run([m for m in found if first <= m["start"] and m["end"] <= op][::-1], s), [m for m in found if m["end"] <= first][::-1]
+            if not left and early and re.fullmatch(_IS, s[early[0]["end"]:first], re.I):
+                left = _run(early, s)
+            if left and "elasticit" in ops[0].group().lower() and left[0]["end"] != op:      # "the employment elasticity of investment"
+                continue
+            for op, then in itertools.zip_longest(ops, ops[1:]):
+                here = [m for m in found if op.end() <= m["start"] and (not then or m["end"] <= then.start())]
+                cut = next((k for k in range(1, len(here)) if re.search(r"\b(?:of|της|των|του)\b", s[here[k - 1]["end"]:here[k]["start"]])), len(here))
+                if then and cut == len(here) > 1 and next(m["code"] for m in found if m["start"] >= then.end()) in [m["code"] for m in (*left, *here[:-1])]:
+                    cut -= 1                      # "regress employment on real investment and hours worked on real investment"
+                right = _run(here[:cut], s)
+                if not left and re.match(r"\s+(?:οι|η|ο|το)\b", s[op.end():]):      # "πώς επηρεάζουν οι πραγματικές επενδύσεις την απασχόληση"
+                    left, right = right[:1], _run(here, s)[1:]
+                for c, way in _pairs(*((left, right) if explained_first else (right, left))):
+                    out.setdefault(c, set()).add(way)
+                left = _run(here[cut:][::-1], s) or left      # "... with respect to employment, and of hours with respect to ..."
+        for given in _GIVEN.finditer(s):
+            moved = next((m["code"] for m in found if given.start() <= m["start"] < given.end()), None)
+            for c in OUTPUTS if moved == "I" else (moved,) if moved in OUTPUTS else ():
+                out.setdefault(c, set()).add(moved != "I")
+        for role in _ROLE.finditer(s):
+            whose = next((m["code"] for m in found if re.fullmatch(r"\s+(?:as|is|are|ως|σαν|είναι)\s+(?:(?:the|an?|η)\s+)?", s[m["end"]:role.start()]) or
+                          re.fullmatch(r"(?:\W|\b(?:is|are|the|real|είναι|η|οι|τ\w{1,3}|πραγματικ\w+)\b)+", s[role.end():m["start"]])), None)
+            for c in named if whose == "I" else {whose}:
+                out.setdefault(c, set()).add((whose == "I") != bool(role.group(1)))
+    return {c: ways for c, ways in out.items() if c in named - {None, "I"}}
+
+
+def _pairs(explained: list[dict[str, Any]], by: list[dict[str, Any]]) -> list[tuple[str, bool]]:
+    y, x = ([m["code"] for m in ms] for ms in (explained, by))
+    return [(c, way) for here, there, way in ((y, x, True), (x, y, False)) if "I" in here for c in there if c not in (None, "I")]
+
+
+def _run(found: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    """The list that the first item opens, going on while nothing but joining words stands between two items."""
+    out = found[:1]
+    for m in found[1:]:
+        if not _joined(text, *sorted((out[-1], m), key=lambda x: x["start"])):
+            break
+        out.append(m)
+    return out
 
 
 def _growth_by_country(question: str) -> bool:
@@ -153,12 +312,17 @@ def _growth_sentences(text: str) -> list[str]:
     return [s for s in re.split(r"[.;!?\n]", text) if _NOT_GIVEN[0][1].search(s)]
 
 
-def not_given(question: str, el: bool) -> list[tuple[str, str, str]]:
-    """(item, label, reason) for what the question asks of real investment by name and the answer leaves out because of the currencies."""
+def not_given(question: str, el: bool) -> list[tuple[str, str, str, str]]:
+    """(item, label, reason, reason code) for what the question asks of real investment by name and the answer leaves out: because of the
+    currencies, or because the workbooks have no such series."""
     from .workflow_plan import asks
     q, k = asks(question), 0 if el else 1
     growth = any(not _BY_COUNTRY.search(s) or _COMMON_TREND.search(s) for s in _growth_sentences(q))      # by country it is given
-    return [(item, label_[k], why[k]) for item, rx, label_, why in _NOT_GIVEN if (growth if rx is _NOT_GIVEN[0][1] else rx.search(q))]
+    out = [(item, label_[k], why[k], "UNSUPPORTED_METHOD") for item, rx, label_, why in _NOT_GIVEN if (growth if rx is _NOT_GIVEN[0][1] else rx.search(q))]
+    request = read(question)
+    gone = {m["id"]: m["names"][k] for m in _beside(question) if "id" in m} if request else {}
+    return out + [(f"relation_with_{id_}", f"σχέση πραγματικών επενδύσεων με: {what}" if el else f"relation of real investment with {what}",
+                   "τα αρχεία της εφαρμογής δεν έχουν αυτή τη μεταβλητή ανά κλάδο" if el else "the workbooks of the application have no such variable by sector", "MISSING_DATA") for id_, what in gone.items()]
 
 
 def sectors(question: str) -> list[str]:
@@ -540,7 +704,9 @@ def run(investment: str, wanted: list[list[str]], codes: list[str], on_progress:
                     get_logger("investment").exception("investment analysis failed", extra=fields(sector=sector, variables=" ".join(vs), error_type=type(e).__name__))
                     r = {"error": f"the analysis stopped with an error ({type(e).__name__})"}
             measure = next((v for v in vs if v != investment), None)
-            rows.append({"sector": sector, "output": OUTPUTS.get(measure) or f"investment_{str(measure).lower()}", "measure": measure, "variables": list(vs), **r})
+            output = OUTPUTS.get(measure) or f"investment_{str(measure).lower()}"
+            twice = any(r_["sector"] == sector and r_["output"] == output for r_ in rows)      # the same pair the other way round
+            rows.append({"sector": sector, "output": f"{output}_reverse" if twice else output, "measure": measure, "variables": list(vs), **r})
     done = [s for s in asked if any(r["sector"] == s and "error" not in r for r in rows)]
     return {"mode": "investment", "status": "complete" if not any("error" in r for r in rows) else "partial" if done else "failed",
             "investment": investment, "requested_sectors": asked, "completed_sectors": done, "failed_sectors": [s for s in asked if s not in done], "analyses": rows,

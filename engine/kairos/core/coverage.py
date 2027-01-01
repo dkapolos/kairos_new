@@ -387,8 +387,8 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
             miss(wf)
         elif not given_flow:                      # the routing left it out
             miss(wf, explicit=True)
-    for item, what, why in INV.not_given(own, el) if given_flow else []:       # asked for by name, and not a figure of this analysis
-        miss(item, why, "UNSUPPORTED_METHOD", True, label=what)
+    for item, what, why, code in INV.not_given(own, el) if given_flow else []:       # asked for by name, and not a figure of this analysis
+        miss(item, why, code, True, label=what)
     if cons["unsupported_components"] and not clarify:
         miss("subsector_comparison")
 

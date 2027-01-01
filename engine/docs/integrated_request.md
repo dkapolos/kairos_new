@@ -142,8 +142,19 @@ The elasticity and its R² come from the same function and are descriptive too, 
 for several, in the text and in `method`, next to the number of countries and observations. That number, n, counts the country-years that both
 series share. The first year of a country has no rate, so the correlation uses fewer.
 
-The elasticity is that of the first variable with respect to the second. When labour is named in words, investment comes first, whichever way
-the question puts it. Codes keep their own order ("EMP on `Iq_GFCF`"). The line always says which elasticity it is. A question that asks for
+The elasticity is that of the first variable with respect to the second, and the order is the one the question asks for: "the elasticity of
+employment with respect to real investment", "regress employment on real investment", "the effect of real investment on employment" and "how
+does real investment affect employment" all give the elasticity of employment. The words choose which regression is shown. They do not make
+it an estimate of an effect. A question that asks for both directions ("and vice versa") gets two rows, and the second one ends in
+`_reverse`. A question that names no direction keeps the order it had: investment first when labour is named in words, else the order of the
+codes. The correlation and the R² are the same in both directions. The forms that are read are in `_DIRECTION`, `_GIVEN` and `_ROLE` of
+`core/investment.py`. A direction put in other words counts as none. The line always says which elasticity it is.
+
+Every other variable beside the investment gets a row of its own: real value added, gross output, intermediate inputs, the capital stock and
+labour compensation, by word or by code (`investment_va_q` and so on). In a larger request the value added and the capital stock belong to the
+resilience and the capital-labour analysis, unless the question names them after the investment ("real investment with employment and value
+added"). What the workbooks do not have by sector, such as productivity, exports or inflation, is listed as `MISSING_DATA` and the answer says
+so. This works for the names in `_NO_SERIES`. Another word that is no variable of the application is not recognised. A question that asks for
 a relation and names no second variable that the application has, or that names two kinds of asset, is asked back.
 
 The one addition is a count: `analyze_variables` also returns how many observations the elasticity uses (`n_loglog`), because a logarithm
