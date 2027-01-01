@@ -321,6 +321,9 @@ def not_given(question: str, el: bool) -> list[tuple[str, str, str, str]]:
     out = [(item, label_[k], why[k], "UNSUPPORTED_METHOD") for item, rx, label_, why in _NOT_GIVEN if (growth if rx is _NOT_GIVEN[0][1] else rx.search(q))]
     request = read(question)
     gone = {m["id"]: m["names"][k] for m in _beside(question) if "id" in m} if request else {}
+    out += [(f"unread_sector_{name}", f"«{name}» ως κλάδος" if el else f"“{name}” as a sector",
+             "δεν αναγνωρίστηκε ως κλάδος της εφαρμογής· αν είναι κλάδος, γράψε τον κωδικό του" if el else "not recognised as a sector of the application; if it is one, please give its code",
+             "CLARIFICATION_REQUIRED") for name in (_listed_names(question)[1] if request else [])]
     return out + [(f"relation_with_{id_}", f"σχέση πραγματικών επενδύσεων με: {what}" if el else f"relation of real investment with {what}",
                    "τα αρχεία της εφαρμογής δεν έχουν αυτή τη μεταβλητή ανά κλάδο" if el else "the workbooks of the application have no such variable by sector", "MISSING_DATA") for id_, what in gone.items()]
 
@@ -364,6 +367,7 @@ _TOPIC = re.compile(r"(?:technolog|tech|machin|μηχαν[ηή]μ|software|λο�
 # "στον κατασκευαστικό και τον τουριστικό κλάδο"
 _ADJECTIVES = {"κατασκευαστικ": "F", "μεταποιητικ": "C", "βιομηχανικ": "C", "τουριστικ": "I", "ξενοδοχειακ": "I", "εμπορικ": "G", "αγροτικ": "A", "τραπεζικ": "K",
                "χρηματοπιστωτικ": "K", "ασφαλιστικ": "K", "ενεργειακ": "D", "εκπαιδευτικ": "P", "μεταφορικ": "H"}
+_TO_KIND = re.compile(r"(?:\s*(?:,|\b(?:και|η)\b)\s*(?:(?:και|η)\s+)?(?:σ?τ\w{1,3}\s+)?\w+)*\s+(?:κλαδ|τομε)", re.I)      # "κατασκευαστικό, τουριστικό και εκπαιδευτικό κλάδο"
 _NOT_AFTER = re.compile(r"\s*(?:cris[ie]s|shocks?|prices?|costs?|war|polic|level|κρ[ίι]σ|σοκ|τιμ[έήώ]|κ[όο]στ|πολιτικ|επ[ίι]πεδ|π[όο]λεμ)", re.I)      # "the energy crisis" is not the sector
 
 
@@ -398,8 +402,8 @@ def _mentions(question: str) -> list[dict[str, Any]]:
         if any(listed(x, c) and _SECTORS.search(text[:x["start"]]) for x in codes):      # "sectors (F, M)" is no pair of symbols
             codes.append(c)
             continue
-        if m.group(1) in _PRONOUN_LIKE | symbols(text):
-            continue
+        if m.group(1) in _PRONOUN_LIKE | symbols(text) and not any(w["code"][0] == m.group(1) and re.match(r"\s*\($", text[c["end"]:w["start"]]) for w in words):
+            continue                              # "I" in "I want", and not in "I (tourism)"
         if _EXCEPTION.search(text[:c["start"]]) or any(ranged(x, c) for x in codes) or any(
                 w["sure"] and (listed(w, c) if w["end"] <= c["start"] else listed(c, w))
                 or w["code"][0] == m.group(1) and _SAME.match(text[min(c["end"], w["end"]):max(c["start"], w["start"])]) for w in words):
@@ -459,7 +463,8 @@ def _words(text: str) -> list[dict[str, Any]]:
     table |= {plain(w): (code, True) for words in (_SECTOR_WORDS, _SUBSECTOR_WORDS) for w, code in words.items()}
     label = [(re.sub(r"\s+and\s+", r"\\s+(?:and\\s+)?", re.escape(k).replace(r"\ ", " ")).replace(" ", r"\s+") + r"(?!\w)", code, True, k) for code, k in _LABELS.items() if " " in k and not table.get(k, ("", False))[1]]
     out = []
-    label += [(rf"{a}\w{{1,3}}(?=(?:\s*(?:,|\bκαι|\bή)\s*(?:σ?τ\w{{1,3}}\s+)?\w+)*\s+(?:κλαδ|τομε))", code, False, a) for a, code in _ADJECTIVES.items()]
+    label += [(rf"{a}\w{{1,3}}(?!\w)", code, False, a) for a, code in _ADJECTIVES.items()]
+    commas = "".join(r_ if r_ == "," else c for r_, c in zip(raw, flat, strict=True))      # ``plain`` leaves no comma
     for rx, code, known, w in [*label, *((None, *table[w], w) for w in sorted(table, key=len, reverse=True))]:
         if rx is None:
             greek = bool(re.search(r"[^\x00-\x7f]", w))
@@ -470,6 +475,8 @@ def _words(text: str) -> list[dict[str, Any]]:
                 stem, tail = w, _WORD_NEEDS.get(w, r"(?!\w)" if len(w) <= 3 else r"\w*") if known else r"\w{0,3}(?!\w)" if greek else r"(?!\w)"
             rx = f"{re.escape(stem)}(?:{tail})"
         for m in re.finditer(rf"(?<!\w){rx}", flat):
+            if w in _ADJECTIVES and not _TO_KIND.match(commas, m.end()):
+                continue
             flat = flat[:m.start()] + " " * len(m.group()) + flat[m.end():]
             before, adjective = raw[:m.start()], re.search(r"(\w+)\s+$", raw[:m.start()])
             named = _BEFORE_NAME.search(before) or (adjective and extract(adjective.group(1)) and _BEFORE_NAME.search(before[:adjective.start()]))
@@ -538,8 +545,26 @@ _GOES_ON = re.compile(r"^(?:που|όπου|ως|κατά|μετά|πριν|ώσ
                       r"those|ones|their|its|differ\w+|similar\w+|relation\w*|όσ\w+|αυτ\w+|διαφορ\w+|ομοιότητ\w+|σχέσ\w+|how|what|why|who|whether|then|because|so|using|including|based|according|namely|χρησιμοποι\w+|συμπεριλαμβ\w+|"
                       r"real|annual|average|growth|rates?|data|periods?|tables?|charts?|results?|summar\w+|interpret\w*|πραγματικ\w+|ετήσι\w+|μέσ\w+|ρυθμ\w+|ανάπτυξ\w+|στοιχεί\w+|δείκτ\w+|"
                       r"περίοδ\w+|διάστημ\w+|πίνακ\w+|γραφήμ\w+|γράφημ\w*|διάγραμμ\w*|διαγράμμ\w+|αποτελέσμ\w+|σύνοψ\w+|ερμηνε\w+|"
-                      r"especially|particularly|mainly|above|ιδίως|ιδιαίτερα|ειδικά|κυρίως|"
+                      r"especially|particularly|mainly|above|most|least|more|less|περισσότερο|λιγότερο|ιδίως|ιδιαίτερα|ειδικά|κυρίως|"
                       r"(?:ανάλυσ|σύγκριν|συγκρίν|δείξ|δώσ|υπολόγισ|εξήγησ|πες|γράψ|εκτίμησ|τρέξ|κατάταξ|παρουσίασ|σχολίασ|ανάφερ|compar|show|analy[sz]|comput|calculat|giv|explain|run|tell|report|describ|list|rank)\w*)(?!\w)", re.I)
+
+
+# what may follow an item of a list: "compare sectors F and X on real investment"
+_TAIL = re.compile(r"\s+(?:on|for|with|by|over|in|during|after|since|from|regarding|ως|για|με|σε|στ\w{1,3}|κατά|ανά|από|μετά)(?!\w).*$", re.I)
+# what may come after a list instead of its last sector: "sectors F, M and a short comment", "F, M and standard errors"
+_NO_ITEM = re.compile(r"^(?:an?|my|our|no|nothing|any|all|every|each|one|side|first|last|vice|reverse|opposite|ένα\w*|μια|μία|τίποτα|όλ\w+|πρώτ\w+|όχι|keep|use|check|add|say|put|make|find|sort|order|draw|plot|write|describe|discuss|mention|"
+                      r"κράτα|κάνε|βάλε|πρόσθεσε|χρησιμοποίησε|περ[ίι]γραψε|κατάταξε|έλεγξε|βρες)(?!\w)|"
+                      r"\b(?:comment|advice|trend|conclusion|comparison|correlation|explanation|overview|impact|effect|role|answer|source|note|prices?|terms|elasticit|errors?|intervals?|observations?|samples?|units?|numbers?|medians?|means?|"
+                      r"averages?|percent|yearly|annual|causal|significan|method|limit|regression|coefficient|countr|level|order|language|euro|time|"
+                      r"σχόλι|σχολιασμ|προτάσ|πρότασ|συμπ[έε]ρασμ|συμπεράσμ|σύγκρισ|συσχέτισ|εξήγησ|επεξήγησ|τάσ|επίδρασ|ρόλ|απάντησ|πηγ|σημείωσ|τιμές|όγκο|περίληψ|πρόβλεψ|"
+                      r"ελαστικότητ|σφάλμα|διαστήμ|παρατηρ|δείγμα|μονάδ|αριθμ|διάμεσ|ποσοστ|ετησίως|έτος|έτη|αιτι[όώ]τητ|μεθοδολογ|μέθοδ|περιορισμ|όρια|παλινδρ[όο]μ|διαφορ|διαχρονικ|χωρ|γλώσσ|σειρά|λόγια)|\bcapital$", re.I)
+
+
+# the same list with its word at the end: "the construction, luxury goods and tourism sectors", "τον κατασκευαστικό και τον ναυτιλιακό κλάδο"
+_OF_LIST = re.compile(r"\b(?:sectors?|industr(?:y|ies)|κλάδ\w+|τομ[εέ]\w+)", re.I)
+_UP_TO = re.compile(rf"^.*(?:^|\s)(?:{_PLACE}|of|for|between|compare|για|σ[ύυ]γκριν\w+)\s+", re.I)
+_NOT_ITS_END = re.compile(rf"(?:^|\s)(?:{_PLACE}|in|of|for|by|per|between|compare|the|an?|this|these|those|which|what|all|every|each|both|any|other|others|same|related|similar|remaining|two|three|four|main|selected|respective|"
+                          r"τ\w{1,3}|οι|ο|η|ανά|κατά|κάθε|όλ\w+|άλλ\w+|υπόλοιπ\w+|λοιπ\w+|συναφ\w+|δύο|τρεις|ποι\w+|ίδι\w+)\s*$", re.I)
 
 
 # a word that looks like the name of a trade: "Atlantis", "X99", "garden maintenance services", and in Greek the genitive after "κλάδους"
@@ -552,7 +577,7 @@ def _names_no_sector(name: str) -> bool:
     from ..data.variables import extract_variable_codes
     from .session import resolve_country
     from .workflow_plan import named_workflows
-    return bool(_ASIDE.match(name) or named_workflows(name) or resolve_country(name) or extract_variable_codes(name) or _ANY_LABOUR.search(name) or re.search(rf"\b(?:{_MOVED}|επενδύσ\w+|invest\w*)\b", name, re.I)
+    return bool(_ASIDE.match(name) or named_workflows(name) or (name != "IT" and resolve_country(name)) or extract_variable_codes(name) or _ANY_LABOUR.search(name) or re.match(r"(?:EU|ΕΕ)\s|R²|R2\b|p-val|(?:pre|post)-|English$|Greek$", name) or re.search(rf"\b(?:{_MOVED}|επενδύσ\w+|invest\w*)\b", name, re.I)
                 or any(rx.search(name) for _, rx in _LABOUR))
 
 
@@ -569,27 +594,64 @@ def unread(question: str) -> list[str]:
     """What a question lists as a sector, after "sectors" or "all except", and is none that the application knows. It is asked about:
     the analysis does not run with fewer sectors, and "sectors X" does not become all of them. Words that merely follow a list ("in
     constant prices", "and a short comment") are no reason to ask, so something has to show that a name is meant: a sector that comes
-    after it in the same list, a capital letter, the form of the word, or its place right after "in sectors"."""
-    from .nace import SECTIONS
-    text, out = _without_sectors(question), []
+    after it in the same list, a capital letter, the form of the word, a last word that is a sector ("medical tourism"), or its place
+    right after "in sectors"."""
+    return _listed_names(question)[0]
+
+
+def _listed_names(question: str) -> tuple[list[str], list[str]]:
+    """What a list of sectors holds that is none: (surely the name of one, perhaps the name of one). "Sectors F, M and luxury goods" and
+    "sectors F, M and medians" look the same, so the second kind stops nothing. The answer says that it was not read as a sector."""
+    text, by_word = _without_sectors(question), any(m["word"] for m in _mentions(question))
+    sure: list[str] = []
+    perhaps: list[str] = []
     for cue in (*_LIST_OF.finditer(text), *_ALL_BUT.finditer(text)):
+        rest = re.split(r"[.;:!?\n]", text[cue.end():])[0]
         items: list[tuple[str, str]] = []
-        for part in _AND.split(re.split(r"[.;!?\n]", text[cue.end():])[0]):
+        for part in _AND.split(rest):
             part = part.strip(" «»\"'“”()")
-            name = _LEAD.sub("", part).strip(" «»\"'“”()")
-            if _GOES_ON.match(part) or _GOES_ON.match(name) or len(name.split()) > 4 or (name and "§" not in part and _names_no_sector(name)):
+            whole = _LEAD.sub("", part).strip(" «»\"'“”()")
+            name = _TAIL.sub("", whole).strip(" «»\"'“”()")
+            if _GOES_ON.match(part) or _GOES_ON.match(name) or len((name if items else whole).split()) > 4 or (name and "§" not in part and _names_no_sector(name)):
                 break
             items.append((part, name))
-        last = max((k for k, (_, name) in enumerate(items) if name == "§"), default=-1)
+        known = {k for k, (_, name) in enumerate(items) if _is_read(name)}
+        last = max(known, default=-1)
         in_sectors = bool(cue.groupdict().get("of")) and not re.search(r"\b(?:all|όλους)\b", cue.group(), re.I)
         for k, (part, name) in enumerate(items):
-            if not name or "§" in part or name in SECTIONS:
+            if not name or "§" in part or k in known:
                 continue
             first = k == 0 and last < 0 and ("of" not in cue.groupdict() or (in_sectors and name.isascii() and not re.match(rf"{_PLACE}\b", part, re.I)))
-            if k < last or _A_NAME.search(name) or first:
-                out.append(name)
+            words = name.split()
+            if k < last or _A_NAME.search(name) or first or len(words) > 1 and any(w["sure"] for w in _words(words[-1])):
+                sure.append(name)
+                continue
+            # the one "and" of a list comes before its last item: "F, M and X", "F and X". After it ("F and M, X") something else may come,
+            # and after a comma alone too, unless the sectors are named by words ("construction, tourism, X")
+            comma = [j in ",;/" for j in _AND.findall(rest)[:k]]
+            last_item = k > 0 and all(comma[:-1]) and (not comma[-1] or by_word and k > 1)
+            if last_item and {i for i in range(k) if items[i][1]} <= known and not _NO_ITEM.search(part) and not _measures(name):
+                perhaps.append(name)
+    for cue in _OF_LIST.finditer(text):
+        before = re.split(r"[.;:!?\n]", text[:cue.start()])[-1]
+        parts = [p.strip(" «»\"'“”()") for p in _AND.split(before)]
+        bare = [_UP_TO.sub("", p) for p in parts]                # "Real investment in the space tourism" -> "the space tourism"
+        named = [k for k, p in enumerate(parts) if p.endswith("§") or _is_read(_LEAD.sub("", bare[k]))]
+        if named and not _NOT_ITS_END.search(before):
+            start = max((k for k in range(named[0]) if bare[k] != parts[k]), default=named[0])
+            for k in range(start, len(parts)):
+                p = bare[k] if k == start else parts[k]
+                name = _LEAD.sub("", p) or re.sub(r"^the\s+", "", p)      # "manufacturing and services sectors"
+                if name and "§" not in parts[k] and k not in named and len(name.split()) < 4 and not _GOES_ON.match(name) and not _NO_ITEM.search(p) and not _TAIL.search(name) and not _names_no_sector(name):
+                    sure.append(name)
     # "sectors Α and Ε" in Greek letters and nothing else: the ordinary question about the sector (``scope``)
-    return [] if "§" not in text and all(len(n) < 3 for n in out) else list(dict.fromkeys(out))
+    return [] if "§" not in text and all(len(n) < 3 for n in sure) else list(dict.fromkeys(sure)), list(dict.fromkeys(perhaps))
+
+
+def _is_read(name: str) -> bool:
+    """Whether an item of a list is a sector: one that has been read ("§"), a letter, or a word that the application knows."""
+    from .nace import SECTIONS
+    return name.startswith("§") or name in SECTIONS or any(w["sure"] and not name[:w["start"]].strip() and not name[w["end"]:].strip() for w in _words(name))
 
 
 def with_reply(question: str, reply: str) -> tuple[list[str], list[str]] | None:

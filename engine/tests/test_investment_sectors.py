@@ -400,6 +400,73 @@ def test_what_follows_a_list_of_sectors_does_not_stop_the_analysis(lists, after)
             assert INV.unread(q) == [] and INV.requested(q) == INV.requested(start) != [], q
 
 
+LISTS = [("Real investment in sectors {}", ["F", "M", "construction", "education", "C10-C12"], ["space tourism", "luxury goods", "gardening", "Atlantis", "pet grooming"]),
+         ("Compare the sectors {} on real investment", ["F", "M", "tourism", "J"], ["medical tourism", "green hydrogen", "beauty care"]), ("For the sectors {}: real investment and hours worked", ["M", "construction", "R-S"], ["yoga studios", "space mining"]),
+         ("Real investment in all sectors except {}", ["F", "education", "M"], ["luxury goods", "space tourism"]),
+         ("Σύγκρινε τους κλάδους {} ως προς τις πραγματικές επενδύσεις", ["F", "M", "κατασκευές", "εκπαίδευση"], ["ιατρικός τουρισμός", "κηπουρική", "περιποίηση κατοικιδίων"])]
+
+
+@pytest.mark.parametrize("form,sectors,names", LISTS, ids=("in", "compare", "for", "except", "el"))
+def test_a_name_in_a_list_that_is_no_sector_is_never_passed_over(form, sectors, names):
+    """Wherever it stands, with codes or words beside it, unless an "and" has closed the list before it ("F and M and ..."), or only a
+    comma follows codes. Before, "sectors construction, space tourism and M" ran construction alone."""
+    joins = ("{}, {} και {}", "{}, {}, {}") if "κλάδους" in form else ("{}, {} and {}", "{}, {}, and {}", "{}, {}, {}", "{} and {} and {}")
+    for (a, b), name, join, place in itertools.product(itertools.permutations(sectors, 2), names, joins, range(3)):
+        items = [a, b]
+        items.insert(place, name)
+        q = form.format(join.format(*items))
+        sure, perhaps = INV._listed_names(q)
+        if place < 2 or join.endswith(("and {}", "και {}")) and "{}, " in join:
+            assert name in (*sure, *perhaps), q
+        if not sure:                              # it runs, so every sector beside the name is there
+            known = {m["code"] for m in INV._mentions(q)}
+            assert known == {m["code"] for x in (a, b) for m in INV._mentions(form.format(x))} and len(known) in (1, 2), q
+
+
+@pytest.mark.parametrize("q,sectors,names", [
+    ("Real investment in sectors F (construction), M (professional services) and I (tourism)", ["F", "M", "I"], []), ("Real investment in the sectors most hit by the crisis", ALL, []),
+    ("Real investment in the sectors mining, IT and arts", ["B", "R"], ["IT"]), ("Real investment in sectors manufacturing, trade, finance and public administration", ["C", "G", "K"], ["public administration"]),
+    ("Real investment in the sectors construction and tourism in Greece, Spain and Italy", ["F", "I"], []), ("Σε ποιους κλάδους, F, M ή J, αυξήθηκαν οι πραγματικές επενδύσεις;", ["F", "M", "J"], [])])
+def test_a_list_is_read_to_its_end(q, sectors, names):
+    assert INV.requested(q) == sectors and [n for ns in INV._listed_names(q) for n in ns] == names
+
+
+@pytest.mark.parametrize("form,sectors,names", [
+    ("Real investment in the {} sectors", {"construction": "F", "tourism": "I", "education": "P", "M": "M"}, ["space tourism", "luxury goods", "services"]),
+    ("Real investment and employment across the {} industries, 2000-2019", {"manufacturing": "C", "health": "Q", "C10-C12": "C10-C12"}, ["green hydrogen", "gardening"]),
+    ("Πραγματικές επενδύσεις στον {} κλάδο", {"κατασκευαστικό": "F", "τουριστικό": "I", "εκπαιδευτικό": "P", "εμπορικό": "G"}, ["ναυτιλιακό"])], ids=("sectors", "industries", "el"))
+def test_a_list_before_the_word_sectors_is_read_like_one_after_it(form, sectors, names):
+    joint = " και " if "κλάδο" in form else " and "
+    for known in itertools.permutations(sectors, 3):
+        if len({sectors[x][0] for x in known}) < 3:
+            continue
+        q = form.format(", ".join(known[:-1]) + joint + known[-1])
+        assert (INV.requested(q), INV._listed_names(q)) == ([sectors[x] for x in known], ([], [])), q
+        for name, place in itertools.product(names, range(4)):
+            items = [*known[:place], name, *known[place:]]
+            q = form.format(", ".join(items[:-1]) + joint + items[-1])
+            assert INV.unread(q) == [name], q
+
+
+@pytest.mark.parametrize("q,sectors", [("Real investment in construction and other sectors", ALL), ("Real investment in construction and employment per sector", ["F"]), ("Real investment in the construction and tourism sectors in Greece and Spain", ["F", "I"]),
+                                       ("Real investment in construction, employment and the differences between sectors", ["F"]), ("Πραγματικές επενδύσεις με τραπεζικό δανεισμό στον κλάδο F", ["F"])])
+def test_the_word_sector_after_something_else_ends_no_list(q, sectors):
+    assert sorted(INV.requested(q)) == sorted(sectors) and INV._listed_names(q) == ([], [])
+
+
+def test_a_last_item_that_may_be_no_sector_is_said_in_the_answer_and_stops_nothing(flow):
+    b = flow.ask("Real investment and employment in sectors F, M and luxury goods")
+    assert flow.calls == calls(["F", "M"], ("EMP",)) and b["coverage"]["coverage_status"] == "complete_with_disclosed_limitations" and consistent(b)
+    assert codes(b) == {"unread_sector_luxury goods": "CLARIFICATION_REQUIRED"} and "“luxury goods” as a sector" in b["text"] and rows(b)["unread_sector_luxury goods"]["narrative_disclosed"]
+
+
+@pytest.mark.parametrize("after", ["and standard errors", "and elasticity", "and observations", "and keep it short", "and limitations", "and the number of countries", "yearly", "EU average", "side by side", "in English", "pre-crisis", "briefly"])
+def test_what_else_a_list_may_end_with_is_no_sector_that_was_missed(after):
+    for start in ("Real investment in sectors F, M", "Real investment in sectors F and M", "Real investment in the sectors construction, tourism and education", "Real investment in all sectors except F, M"):
+        for q in (f"{start} {after}", f"{start}, {after}"):
+            assert INV._listed_names(q) == ([], []) and INV.requested(q) == INV.requested(start), q
+
+
 @pytest.mark.parametrize("q", ["Investment in machinery and in buildings with employment in sector F", "Επενδύσεις σε λογισμικό και σε μηχανήματα και απασχόληση στον κλάδο F"])
 def test_plain_investment_is_not_read_as_real_investment(q):
     assert INV.read(q) is None

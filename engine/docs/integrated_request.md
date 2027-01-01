@@ -112,9 +112,18 @@ tourism sectors") is that one sector. Every item of a reply to "which sector?", 
 follows "sectors" or "all except", has to be a sector. If one is not ("the sectors construction and gardening"), nothing runs: the answer names
 it and asks for all of them again. The sectors of a "change" and those of the API's own fields replace the ones in the question, and every
 workflow that the question names still runs. What merely follows a list ("in
-constant prices", "and a short comment") is no reason to ask: a known sector after it, a capital letter, the form of the word or its place
-right after "sectors" has to show that a name is meant. Limit: elsewhere in a question ("in construction and gardening") a word that is no
-known name cannot be told from the rest of the sentence. The answer always lists the sectors it analysed.
+constant prices", "and a short comment") is no reason to ask: a known sector after it, a capital letter, the form of the word, a last word that
+is a sector ("medical tourism") or its place right after "sectors" has to show that a name is meant. Without such a sign the last item may be a
+sector or not ("sectors F, M and luxury goods", "sectors F, M and medians"). The sectors that are known run then, and the answer lists that item
+as not recognised (`unread_sector_...`, `CLARIFICATION_REQUIRED`, status `complete_with_disclosed_limitations`), unless it is one of the usual
+endings in `_NO_ITEM`.
+
+The same holds for a list with its word at the end ("the construction, luxury goods and tourism sectors", "στον κατασκευαστικό και τον
+ναυτιλιακό κλάδο").
+
+Limits: after a list that an "and" has closed ("sectors F and M, luxury goods"), after codes with a comma alone ("F, M, luxury goods") and
+elsewhere in a question ("in construction and gardening"), a word that is no known name cannot be told from the rest of the sentence, and the
+answer does not mention it. The answer always lists the sectors it analysed.
 
 In the API, `sectors` and `all_sectors` with `sector_scope` choose the sectors, as they do for the other workflows. The body has one more
 field, `investment_flows`, with the sectors asked for, completed and failed, and every cell. It is present only when this analysis ran.
