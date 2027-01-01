@@ -3,6 +3,7 @@ computed by the analysis of one sector, and no cell stands for another one or di
 
 Synthetic panels and expected numbers as in tests/test_investment_flow.py, which holds the questions about one sector. The last test reads
 the real EU KLEMS workbooks where they exist (KAIROS_KLEMS_TEST_DIR), read only."""
+import itertools
 import json
 import re
 
@@ -189,6 +190,37 @@ def test_no_sector_of_the_question_is_left_out_added_or_turned_around(q, sectors
     assert INV.requested(q) == sectors
 
 
+# words that the router knows, words that only the resolver knows, and codes, in every order
+WORDS_EN = {"construction": "F", "tourism": "I", "food": "C10-C12", "retail": "G47", "education": "P", "sector M": "M", "sector J62-J63": "J62-J63"}
+WORDS_EL = {"τις κατασκευές": "F", "τη μεταποίηση": "C", "τον τουρισμό": "I", "την υγεία": "Q", "το εμπόριο": "G", "τον κλάδο M": "M"}
+BOTH_OF = (WORDS_EN, ["Real investment in {0} and {1}", "Compare real investment in {0} versus {1}", "Is real investment in {0} correlated with employment, and in {1}?", "Real investment in both {0} and {1}",
+                      "Real investment not only in {0} but also in {1}", "Real investment in {0}; also {1}"]), \
+          (WORDS_EL, ["Πραγματικές επενδύσεις σ{0} και σ{1}", "Σύγκρινε τις πραγματικές επενδύσεις σ{0} με {1}", "Πραγματικές επενδύσεις και απασχόληση τόσο σ{0} όσο και σ{1}", "Πραγματικές επενδύσεις σ{0} αλλά και σ{1}"])
+ALL_BUT = (WORDS_EN, ["Real investment in all sectors except {0} and {1}", "Real investment in all sectors other than {0} and {1}", "Real investment in all sectors apart from {0} and {1}", "Real investment in all sectors but {0} and {1}"]), \
+          (WORDS_EL, ["Πραγματικές επενδύσεις σε όλους τους κλάδους εκτός από {0} και {1}", "Πραγματικές επενδύσεις σε όλους τους κλάδους, όχι όμως σ{0} και σ{1}", "Πραγματικές επενδύσεις σε όλους τους κλάδους χωρίς {0} και {1}"])
+NOT_THE_OTHER = (WORDS_EN, ["Real investment in {0}, not in {1}", "Real investment in {0} rather than {1}", "Real investment in {0} instead of {1}"]), \
+                (WORDS_EL, ["Πραγματικές επενδύσεις σ{0} και όχι σ{1}", "Πραγματικές επενδύσεις σ{0}, όχι σ{1}"])
+WITH_THE_REST = (WORDS_EN, ["Compare real investment in {0} with all other sectors", "Real investment in {0} and the remaining sectors", "Real investment in {0} versus the rest of the sectors", "Real investment in {0} and all sectors"]), \
+                (WORDS_EL, ["Σύγκρινε τις πραγματικές επενδύσεις σ{0} με όλους τους άλλους κλάδους", "Πραγματικές επενδύσεις σ{0} και στους υπόλοιπους κλάδους", "Πραγματικές επενδύσεις σ{0} και σε όλους τους άλλους"])
+
+
+@pytest.mark.parametrize("group,meant", [(BOTH_OF, lambda a, b: [[a, b]]), (ALL_BUT, lambda a, b: [without(a, b)]), (NOT_THE_OTHER, lambda a, b: [[a], []]), (WITH_THE_REST, lambda a, b: [ALL])],
+                         ids=("both", "all-but", "not-the-other", "with-the-rest"))
+def test_every_wording_gives_the_sectors_it_names_or_asks(group, meant):
+    """[] is a question back to the user: one word alone is confirmed by the conversation. Any other set would be a wrong answer."""
+    wrong = [(q, INV.requested(q)) for words, wordings in group for (x, a), (y, b) in itertools.permutations(words.items(), 2) for q in (w.format(x, y) for w in wordings)
+             if INV.unread(q) or sorted(INV.requested(q)) not in [sorted(m) for m in meant(a, b)]]
+    assert wrong == []
+
+
+@pytest.mark.parametrize("q", ["Πραγματικές επενδύσεις στους κλάδους της μεταποίησης", "Πραγματικές επενδύσεις στους κλάδους του τουρισμού", "Real investment in the tourism sectors", "Real investment in agriculture sectors",
+                               "Μην τρέξεις όλους τους κλάδους, μόνο τον F. Θέλω πραγματικές επενδύσεις."])
+def test_the_word_sectors_beside_one_sector_does_not_mean_all_of_them(flow, q):
+    assert INV.requested(q) == [] and INV.scope(q) == "none"
+    b = flow.ask(q)
+    assert b.get("needs_clarification") or len(b["coverage"]["analyzed_sectors"]) == 1
+
+
 @pytest.mark.parametrize("q", [Q4, SEVERAL.format("F, M και C"), "Real investment in sectors C, D, E and not F", "Πραγματικές επενδύσεις σε όλους τους κλάδους εκτός των M, N και O",
                                "Πραγματικές επενδύσεις στους κλάδους C10–C12, R–S, M και F", "Real investment with N = no investment, in sectors F and J", "Do not choose only sector M: real investment"])
 def test_codes_are_read_as_every_other_workflow_reads_them(q):
@@ -319,9 +351,38 @@ def test_investment_alone_in_one_sector_keeps_the_rates_it_had(flow):
     assert (profile["cagr_top5"], profile["cagr_bottom5"]) == (top, low) and outcome(b) == ("complete", "sound") and consistent(b)
 
 
+@pytest.mark.parametrize("q,measures", [("Συσχέτιση πραγματικών επενδύσεων με τους απασχολούμενους στους κλάδους F και M", ["EMP"]), ("Σύγκρινε πραγματικές επενδύσεις και εργατοώρες στους κλάδους F και M", ["H_EMP"]),
+                                        ("Correlate real investment with the number of employees in sectors F and M", None), ("Correlate real investment with exports in sectors F and M", None),
+                                        ("Ποια είναι η συσχέτιση πραγματικών επενδύσεων στους κλάδους F και M;", None)])
+def test_a_relation_has_its_second_variable_or_it_is_asked(flow, q, measures):
+    b = flow.ask(q)
+    if measures is None:
+        assert b["needs_clarification"] and flow.calls == [] and set(codes(b).values()) == {"CLARIFICATION_REQUIRED"}
+    else:
+        assert list(cells(b)) == [(x, m) for x in ("F", "M") for m in measures] and outcome(b) == ("complete", "sound")
+
+
+@pytest.mark.parametrize("q", ["Real investment in machinery and in buildings with employment in sector F", "Πραγματικές επενδύσεις σε λογισμικό και σε μηχανήματα στους κλάδους F και M"])
+def test_two_kinds_of_asset_are_asked_about_and_neither_is_left_out(flow, q):
+    b = flow.ask(q)
+    assert b["needs_clarification"] and flow.calls == [] and outcome(b)[0] == "clarification_required"
+
+
+@pytest.mark.parametrize("breaks,code", [(lambda *a, **k: {"error": "no data for Iq_GFCF"}, "MISSING_DATA"), (lambda *a, **k: 1 / 0, "EXECUTION_ERROR")], ids=("data", "crash"))
+@pytest.mark.parametrize("q,items", [("Compare annual real investment in all sectors.", [f"investment_growth [{x}]" for x in ALL]), ("Annual real investment in sector F.", ["variable_analysis [investment_growth]"])], ids=("all", "one"))
+def test_every_cell_has_its_row_in_the_plan_even_when_none_has_a_result(flow, monkeypatch, breaks, code, q, items):
+    monkeypatch.setattr("kairos.core.var_analysis.analyze_variables", breaks)
+    b = flow.ask(q)
+    rows = b["coverage"]["request_plan"]
+    assert [(r["requested_output"], r["supporting_workflow"], r["executed"], r["unmet_reason"]["reason_code"], r["narrative_disclosed"]) for r in rows] == [(x, "variable_analysis", False, code, True) for x in items]
+    assert codes(b) == dict.fromkeys(items, code) and outcome(b)[0] == "incomplete_execution"
+
+
 def test_growth_by_country_is_given_and_is_no_unmet_request(flow):
     b = flow.ask("Δώσε τον μέσο ετήσιο ρυθμό αύξησης των πραγματικών επενδύσεων ανά χώρα στον κλάδο F.")
     assert codes(b) == {} and outcome(b) == ("complete", "sound") and "μέσος ετήσιος ρυθμός ανά χώρα" in b["text"]
+    b = flow.ask("Show the growth of real investment by country, and its correlation with employment, in sector F.")
+    assert [r["variables"] for r in b["investment_flows"]["results"]] == [["Iq_GFCF", "EMP"], ["Iq_GFCF"]] and outcome(b) == ("complete", "sound") and consistent(b)
     b = flow.ask("Δώσε την αύξηση των πραγματικών επενδύσεων ανά χώρα και τη συσχέτισή τους με την απασχόληση στους κλάδους F και M.")
     assert [(r["sector"], r["variables"]) for r in b["investment_flows"]["results"]] == [(s, v) for s in ("F", "M") for v in (["Iq_GFCF", "EMP"], ["Iq_GFCF"])]
     assert codes(b) == {} and outcome(b) == ("complete", "sound") and consistent(b) and len(bullets(b)) == 4
@@ -368,7 +429,7 @@ def test_the_sectors_of_the_api_keep_every_workflow_of_question_4(flow, fields, 
 
 @pytest.mark.parametrize("q,pairs", [
     ("Show resilience and the regression of Iq_GFCF on EMP in sectors F and M", [["Iq_GFCF", "EMP"]]), ("Show resilience and the regression of EMP on Iq_GFCF in sectors F and M", [["EMP", "Iq_GFCF"]]),
-    ("Resilience and real investment with EMP and H_EMP in sectors F and M", [["Iq_GFCF", "EMP"], ["Iq_GFCF", "H_EMP"]]), ("Real investment, employment and H_EMP in sectors F and M", [["Iq_GFCF", "EMP"], ["Iq_GFCF", "H_EMP"]])])
+    ("Resilience and real investment with EMP and H_EMP in sectors F and M", [["EMP", "Iq_GFCF"], ["H_EMP", "Iq_GFCF"]]), ("Real investment with EMP and H_EMP in sectors F and M", [["EMP", "Iq_GFCF"], ["H_EMP", "Iq_GFCF"]]), ("Real investment, employment and H_EMP in sectors F and M", [["Iq_GFCF", "EMP"], ["Iq_GFCF", "H_EMP"]])])
 def test_a_measure_named_by_its_code_is_analysed_beside_other_workflows_too(flow, q, pairs):
     b = flow.ask(q)
     assert [(r["sector"], r["variables"]) for r in b["investment_flows"]["results"]] == [(s, p) for s in ("F", "M") for p in pairs]

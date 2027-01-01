@@ -449,7 +449,7 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     c["unmet_requests"] = _unmet(c)
     c["coverage_status"] = status_of(c)
     c["suggested_question"] = suggestion(c, el)
-    if executed and executed != ["user_game"]:    # a user's own game alone has its outputs in ``outputs``
+    if (executed and executed != ["user_game"]) or given_flow:    # a user's own game alone has its outputs in ``outputs``; investment lists its cells even when none has a result
         c["request_plan"] = request_plan().build(question, parts, c, bool(result.get("components")))
     return c
 

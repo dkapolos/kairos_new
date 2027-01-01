@@ -22,9 +22,11 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-_LABOUR = (("EMP", re.compile(r"απασχόλησ\w*|εργαζόμεν\w*|εργατικ\w+\s+δυναμικ\w+|θέσ\w+\s+εργασίας|\bemployment\b|\bpersons\s+employed\b|\bwork\s*force\b|\bworkers\b|\bjobs\b", re.I)),
-           ("H_EMP", re.compile(r"\bώρες\b|\bωρών\b|\bhours\b", re.I)))
-_ANY_LABOUR = re.compile(r"\bεργασί\w+|\blabou?r\b", re.I)
+_LABOUR = (("EMP", re.compile(r"απασχόλησ\w*|απασχολο[ύυ]μ[έε]ν\w*|εργαζόμεν\w*|εργατικ\w+\s+δυναμικ\w+|θέσ\w+\s+εργασίας|\bemployment\b|\bpersons\s+employed\b|\bwork\s*force\b|\bworkers\b|\bjobs\b", re.I)),
+           ("H_EMP", re.compile(r"\bώρες\b|\bωρών\b|\bεργατο[ώω]ρ\w+|\bhours\b", re.I)))
+_ANY_LABOUR = re.compile(r"\bεργασί\w+|\blabou?r\b|\bemployees?\b", re.I)
+# a relation is asked, so there has to be a second variable
+_RELATION = re.compile(r"(?<!\bno )(?<!\bwithout )(?<!χωρίς )(?<!όχι )\b(?:correlat\w+|regress\w*|elasticit\w+|relation\w*|συσχ[έε]τ[ιί]σ\w+|παλινδρ[όο]μ\w+|ελαστικότητ\w+|σχέσ\w+)\b", re.I)
 # an asset named right after the investment: "επενδύσεις σε λογισμικό", "investment in machinery"
 _IN = r"(?:επενδύσ\w+\s+σε|investment\w*\s+in)\s+(?:\w+\s+)?"
 _ASSETS = {code: (re.compile(_IN + rf"(?:{words})", re.I), names) for code, words, names in (
@@ -35,6 +37,9 @@ _ASSETS = {code: (re.compile(_IN + rf"(?:{words})", re.I), names) for code, word
     ("Iq_TraEq", r"μεταφορικ|transport\s+equipment", ("μεταφορικό εξοπλισμό", "transport equipment")))}
 # kinds of asset that are several series, or that are not told apart by these words
 _OTHER_ASSET = re.compile(_IN + r"(?:ΤΠΕ\b|ICT\b|άυλ|intangib|τεχνολογ|technolog|εξοπλισμ|equipment|κτ[ίή]ρι|κατοικί|υποδομ|building|structure|dwelling|housing|infrastructure)", re.I)
+# "investment in machinery and in buildings", "Iq_GFCF and Iq_OMach": two kinds of asset are two series too
+_TWO_ASSETS = re.compile(_IN + r"(?:έρευνα|research|λογισμικ|software|μηχαν|machinery|πληροφορικ|IT\b|μεταφορικ|transport)[^.;!?\n]{0,25}?(?:,|\band\b|\bκαι\b)\s+(?:in\s+|σε\s+)?(?:έρευνα|research|λογισμικ|software|μηχανήμ|machinery|κτ[ίή]ρι|κατοικί|"
+                         r"εξοπλισμ|equipment|building|dwelling|structure|infrastructure|υποδομ)", re.I)
 _BUSINESS = re.compile(r"\bopportunit\w+|\bdecisions?\b|ευκαιρί\w+|απ[όο]φ[άα]σ\w+", re.I)
 _UNREAD = re.compile(r"\b(?:κλάδ(?:οι|ους|ων)|[Ss]ectors)\s+[«\"(]?[A-ZΑ-Ω]\w?(?!\w)")      # "στους κλάδους Α και Ε" in Greek letters: named, and not read
 _MANY = re.compile(r"\bκλάδ(?:οι|ους|ων)\b|\bτομ(?:είς|έων)\b|\bsectors\b|\bindustries\b", re.I)
@@ -76,6 +81,7 @@ _NOT_GIVEN = (
 
 
 _BY_COUNTRY = re.compile(r"(?:ανά|κατά|κάθε)\s+χώρα|(?:ποιες|ποιων|των)\s+χ[ωώ]ρ(?:ες|ών)|(?:by|per|each|every|which|what)\s+countr(?:y|ies)", re.I)
+_GROWTH = re.compile(r"(?:\bgrowth\s+(?:rates?\s+)?of\s+(?:annual\s+)?(?:real\s+)?invest|\bρυθμ\w+\s+(?:ανάπτυξης|μεταβολής)\s+των\s+(?:ετήσιων\s+)?(?:πραγματικών\s+)?επενδύσ)[^.;!?\n]*", re.I)
 _COMMON_TREND = re.compile(r"\b(?:EU|ΕΕ|European|common|overall|aggregate|κοιν\w+|ευρωπαϊκ\w+|συνολικ\w+)\s+(?:\w+\s+)?(?:trend|τάσ)", re.I)
 
 
@@ -86,13 +92,17 @@ def read(question: str) -> dict[str, Any] | None:
     from .workflow_plan import asks, names_real_investment
     q = asks(question)
     code = _code(q)                               # "Iq_GFCF and EMP in sectors F and M"
-    if not names_real_investment(question) and not code:
+    two = len([c for c in _literal(q) if c.startswith("Iq_")]) > 1 or bool(_TWO_ASSETS.search(q))
+    if not names_real_investment(question) and not code and not two:
         return None
     labour = [v for v, rx in _LABOUR if rx.search(q)]
     asset = code or next((c for c, (rx, _) in _ASSETS.items() if rx.search(q)), None)
     by_code = [c for c in _literal(q) if c in OUTPUTS]
-    missing = "asset" if not asset and _OTHER_ASSET.search(q) else "labour" if not (labour or by_code) and _ANY_LABOUR.search(q) else None
-    return {"investment": asset or "Iq_GFCF", "labour": labour, "missing": missing}
+    missing = "asset" if two or (not asset and _OTHER_ASSET.search(q)) else "labour" if not (labour or by_code) and _ANY_LABOUR.search(q) else None
+    request = {"investment": asset or "Iq_GFCF", "labour": labour, "missing": missing}
+    if not missing and _RELATION.search(q) and alone(question, request) and variables(question, request) == [[request["investment"]]]:
+        request["missing"] = "labour"             # "the correlation of real investment with the exports": with something that is no variable here
+    return request
 
 
 def _literal(text: str) -> list[str]:
@@ -108,10 +118,10 @@ def _code(text: str) -> str | None:
     return named[0] if len(named) == 1 else None
 
 
-def alone(question: str) -> bool:
+def alone(question: str, request: dict[str, Any] | None = None) -> bool:
     """A question about annual real investment that names no other workflow: a rule decides, not a model's guess."""
     from .workflow_plan import is_advice, named_workflows
-    return bool(read(question)) and not set(named_workflows(question)) - {"variable_analysis"} and not is_advice(question) and not _BUSINESS.search(question)
+    return bool(request or read(question)) and not set(named_workflows(question)) - {"variable_analysis"} and not is_advice(question) and not _BUSINESS.search(question)
 
 
 def variables(question: str, request: dict[str, Any]) -> list[list[str]]:
@@ -121,20 +131,20 @@ def variables(question: str, request: dict[str, Any]) -> list[list[str]]:
     variable named in words may belong to another workflow, and so may a code when the investment is not named by its own."""
     from ..data.variables import extract_variable_codes
     from .workflow_plan import asks
-    i, only = request["investment"], alone(question)
+    i, only = request["investment"], alone(question, request)
     found = _literal(asks(question))
     by_code = i in found
     if only and not request["labour"]:
         found = extract_variable_codes(question, max_vars=99)
     others = [c for c in found if not c.startswith(("I_", "Iq_")) and c not in request["labour"] and (only or by_code or c in OUTPUTS)]
-    first = bool(request["labour"]) or not (only or by_code)       # named in words: investment comes first
+    first = bool(request["labour"])               # labour named in words: investment comes first
     pairs = [[i, v] for v in request["labour"]] + [[i, c] if first or (i in found and found.index(i) < found.index(c)) else [c, i] for c in others]
     return pairs + [[i]] if not pairs or _growth_by_country(question) else pairs
 
 
 def _growth_by_country(question: str) -> bool:
     from .workflow_plan import asks
-    return any(_BY_COUNTRY.search(s) for s in _growth_sentences(asks(question)))
+    return any(_BY_COUNTRY.search(s) for s in (*_growth_sentences(asks(question)), *_GROWTH.findall(asks(question))))
 
 
 def _growth_sentences(text: str) -> list[str]:
@@ -158,7 +168,7 @@ def sectors(question: str) -> list[str]:
     out = [s for s in dict.fromkeys(m["code"] for m in found if m["role"] in _WANTED) if s not in _ruled_out(found)]
     router = parse_request(question)["sectors"]
     # a single word that only the resolver knows is applied, and confirmed in the answer, by core/conversation.py
-    return [] if len(out) == 1 and not router and all(m["word"] for m in found) else out or [s for s in router if s not in _ruled_out(found)]
+    return [] if len(out) == 1 and not router and all(m["word"] for m in found) else out or ([] if found else router)
 
 
 _TO = re.compile(r"^\s+(?:to|through|έως|ως|μέχρι)\s+(?:και\s+)?(?:τον\s+)?$", re.I)      # "sectors C to F": those between them too
@@ -174,8 +184,13 @@ _SAME = re.compile(r"^[\s(\[:=«\"'“–—-]*$")                              
 _OF = re.compile(r"^\s+(?:of\s+(?:the\s+)?|τ\w{1,2}\s+)?$", re.I)              # "furniture manufacturing", "βιομηχανία τροφίμων": one sector, the finer one
 _IN_PLACE = re.compile(rf"\b{_PLACE}\s+(?:(?:the|τ\w{{1,3}}|{_KIND})\s+)*$", re.I)
 _BEFORE_NAME = re.compile(r"(?:^|\b(?:in|of|for|across|between|versus|vs\.?|with|to|than|compar\w+|the|and|or|σε|στ\w{1,3}|τ\w{1,3}|για|και|ή|με|από|έναντι|σ[ύυ]γκρ\w+|"
-                          r"but|not|except|excluding|without|πλην|χωρίς|όχι|εκτός)\s+|[,;:/(«\"–—-]\s*)$", re.I)
-_EXCEPTION = re.compile(r"(?:\b(?:exception|exclusion)\s+of|\b(?:all|every|each)\b[^.;!?\n]{0,20}\bbut)\s+(?:(?:for|the|sectors?)\s+)*$", re.I)      # besides those of sector_request
+                          r"but|not|except|excluding|without|from|both|only|either|also|plus|then|επίσης|sectors?|industr(?:y|ies)|πλην|χωρίς|όχι|εκτός|μόνο|κλάδ\w+|τομ[έεή]\w*)\s+|[,;:/(«\"–—-]\s*)$", re.I)
+_EXCEPTION = re.compile(r"(?:\b(?:exception|exclusion)\s+of|\b(?:all|every|each)\b[^.;!?\n]{0,20}\bbut|\bother\s+(?:sectors?\s+)?than|\brather\s+than|\binstead\s+of|\bαντί(?:\s+για)?|"
+                        rf"\bόχι(?:\s+όμως)?(?:\s+{_PLACE})?)\s+(?:(?:for|the|sectors?|κλάδ\w+|τ\w{{1,3}})\s+)*$", re.I)      # besides those of sector_request
+_THE_REST = re.compile(r"\b(?:other|remaining|rest\s+of\s+the)\s+(?:sectors|industries)\b(?!\s+(?:than|except|apart))|\b(?:and|και|versus|with|με)\s+(?:in\s+|σε\s+)?(?:all\s+(?:the\s+)?|όλους\s+τους\s+)(?:sectors|κλάδους)\b(?!\s*:?\s*[A-S](?:\d|\b))|"
+                       r"\b(?:άλλ|υπόλοιπ)(?:οι|ους|ων)\s+(?:κλάδ|τομ)\w+|\bόλους\s+τους\s+(?:άλλους|υπόλοιπους)\b", re.I)
+_NOT_ALL = re.compile(r"\b(?:μην?|όχι|not|don['’]t)\s+(?:\w+\s+){0,3}(?:all|every|όλους)\b", re.I)
+_WHICH = re.compile(r"\b(?:ποι(?:οι|ους|ων|ες)|which|what)\s+(?:\w+\s+)?(?:κλάδ|τομ|sectors|industries)", re.I)
 _ESPECIALLY = re.compile(r"\b(?:especially|particular(?:ly)?|mainly|above\s+all|ιδίως|ιδιαίτερα|ειδικά|κυρίως|ιδιαιτέρως)\b", re.I)
 # words of core/sector_resolver.py that name something else in a question about investment and labour
 _NO_SECTOR = {"industry", "training", "research", "school", "university", "apps", "property", "power", "internet", "media", "engineering", "gas"}
@@ -304,12 +319,16 @@ def scope(question: str) -> str:
     from .router import _asks_which_sector
     from .sector_request import parse_constraints
     c, named, out = parse_constraints(question), sectors(question), _ruled_out(_mentions(question))
-    if c["unsupported"] or len(named) > 1 or c["all_sectors"]:
+    if c["unsupported"] or len(named) > 1 or c["all_sectors"] or _with_the_rest(question):
         return "many"
     if named:
         return "one"
     if _UNREAD.search(question) and not (out or c["forbid_single_sector"]):
         return "none"
+    if _NOT_ALL.search(question):                 # "do not run all sectors, only F": not understood as all of them
+        return "none"
+    if any(m["role"] in _WANTED for m in _mentions(question)) and not _EACH.search(question) and not _WHICH.search(question):
+        return "none"                             # "στους κλάδους της μεταποίησης": one word, which core/conversation.py applies and confirms
     return "many" if out or c["forbid_single_sector"] or _MANY.search(question) or _EACH.search(question) or _asks_which_sector(question) else "none"
 
 
@@ -317,7 +336,13 @@ def named(question: str) -> list[str]:
     """The sectors the question names. Those it rules out are not among them, and a request for every sector names none."""
     from .sector_request import parse_constraints
     codes = [m for m in _mentions(question) if not m["word"] and m["role"] in _WANTED]
-    return [] if parse_constraints(question)["all_sectors"] and (not codes or _ESPECIALLY.search(question)) else sectors(question)
+    return [] if _with_the_rest(question) or (parse_constraints(question)["all_sectors"] and (not codes or _ESPECIALLY.search(question))) else sectors(question)
+
+
+def _with_the_rest(question: str) -> bool:
+    """"Sector F and all the others": every sector. A sentence that says what not to do does not ask for them."""
+    from .workflow_plan import asks
+    return bool(_THE_REST.search(asks(question)))
 
 
 def every(question: str) -> list[str]:
@@ -335,7 +360,7 @@ _ALL_REPLY = re.compile(r"^(?:για\s+|σε\s+|for\s+|in\s+)?(?:όλ(?:οι|ο�
 
 
 _AND = re.compile(r"[,;/&+\n]|\b(?:και|ή|and|or|plus)\b", re.I)
-_ASIDE = re.compile(r"^(?:please|thanks?(?:\s+you)?|ok|yes|both|etc|(?:σε\s+)?παρακαλώ|ευχαριστώ|ναι|κτλ|EU|ΕΕ|NACE|(?:EU\s+)?KLEMS|OECD|ΟΟΣΑ|KAIROS|χ[ωώ]ρ\w+|countr\w+|years?|έτη|\d.*)?$", re.I)
+_ASIDE = re.compile(r"^(?:please|thanks?(?:\s+you)?|ok|yes|both|etc|(?:σε\s+)?παρακαλώ|ευχαριστώ|ναι|κτλ|EU|ΕΕ|NACE|(?:EU\s+)?KLEMS|OECD|ΟΟΣΑ|KAIROS|χ[ωώ]ρ\w+|countr\w+|οικονομί\w+|econom\w+|years?|έτη|\d.*)?$", re.I)
 # what stands before the name of a sector in one item of a list
 _LEAD = re.compile(rf"^(?:(?:{_PLACE}|of|for|για|the|an?|τ\w{{1,3}}|η|οι|ο|my|our|only|just|μόνο|maybe|perhaps|ίσως|all|every|each|όλ\w+|κάθε|except|but|excluding|other|than|εκτός|από|πλην|not|όχι|{_KIND})"
                    r"(?!\w)[\s:«\"'“(]*)+", re.I)

@@ -107,7 +107,8 @@ pair on its own, and writes the lines of the answer from the results.
 How the sectors are read (`investment._mentions`). Codes and words are read once, in the order of the text, and a list may mix them: "sectors
 C13-C15 and food manufacturing", "F versus manufacturing". One sector said twice is one (`F (construction)`, "retail trade", "manufacturing of
 furniture"), and the finer name counts: "food manufacturing" is C10-C12. A list shares what is said of its first item, so "all sectors except
-construction and manufacturing" leaves out both. Every item of a reply to "which sector?", and of a list that
+construction and manufacturing" leaves out both. "Sector F and all the others" is every sector, and one word beside "sectors" ("the
+tourism sectors") is that one sector. Every item of a reply to "which sector?", and of a list that
 follows "sectors" or "all except", has to be a sector. If one is not ("the sectors construction and gardening"), nothing runs: the answer names
 it and asks for all of them again. The sectors of a "change" and those of the API's own fields replace the ones in the question, and every
 workflow that the question names still runs. Limit: elsewhere in a question ("in construction and gardening") a word that is no known name cannot
@@ -138,6 +139,10 @@ So it is not a mean of correlations of single countries: none is computed. Level
 The elasticity and its R² come from the same function and are descriptive too, not causal estimates. The answer says this for one sector and
 for several, in the text and in `method`, next to the number of countries and observations. That number, n, counts the country-years that both
 series share. The first year of a country has no rate, so the correlation uses fewer.
+
+The elasticity is that of the first variable with respect to the second. When labour is named in words, investment comes first, whichever way
+the question puts it. Codes keep their own order ("EMP on `Iq_GFCF`"). The line always says which elasticity it is. A question that asks for
+a relation and names no second variable that the application has, or that names two kinds of asset, is asked back.
 
 The one addition is a count: `analyze_variables` also returns how many observations the elasticity uses (`n_loglog`), because a logarithm
 needs positive values. The line shows it when it is smaller than n.
