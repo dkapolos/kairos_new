@@ -49,10 +49,14 @@ _NAMES = {"EMP": ("απασχόληση", "employment", "της απασχόλη
           "K_GFCF": ("απόθεμα κεφαλαίου σε τρέχουσες τιμές", "capital stock in current prices", "του αποθέματος κεφαλαίου", "το απόθεμα κεφαλαίου")}
 # what each figure is, and how ``analyze_variables`` computes it
 PAIR = ("growth_correlation", "fe_loglog_elasticity", "fe_within_r2")
-METHOD = {"growth_correlation": "Pearson correlation of annual growth rates. Each rate is computed inside one country, and the rates of all countries of this one sector enter it. No levels and no sectors are pooled",
-          "fe_loglog_elasticity": "least squares on logarithms with country fixed effects, first variable on the second",
-          "fe_within_r2": "share of the variation within countries that the same regression explains",
+METHOD = {"growth_correlation": "one pooled Pearson correlation of annual growth rates for the sector. Each rate is computed inside one country, and then the rates of all countries of this one sector, "
+                                "which have no unit, enter together. It is not a mean of correlations of single countries. The first year of a country has no rate. No levels and no sectors are pooled. Descriptive, not causal",
+          "fe_loglog_elasticity": "least squares on logarithms with country fixed effects, first variable on the second. Descriptive, not causal",
+          "fe_within_r2": "share of the variation within countries that the same regression explains. Descriptive, not causal",
           "cagr": "compound annual growth rate of each country on its own, first to last year"}
+# the same in the text, (Greek, English), for one sector and for several
+POOLED = ("Οι ρυθμοί μεταβολής υπολογίζονται πρώτα μέσα σε κάθε χώρα. Έπειτα οι ρυθμοί όλων των χωρών του ίδιου κλάδου μπαίνουν μαζί σε μία περιγραφική συσχέτιση, που δεν είναι μέσος όρος συσχετίσεων ανά χώρα.",
+          "Growth rates are first computed inside each country. Then the rates of all countries of the same sector enter together into one descriptive correlation, which is not a mean of correlations by country.")
 _STAT_UNITS = {"growth_correlation": "no unit, -1 to 1", "fe_loglog_elasticity": "% change of the first variable for a 1% change of the second", "fe_within_r2": "share, 0 to 1",
                "cagr": "growth per year, as a fraction"}
 OUTPUTS = {"EMP": "investment_employment", "H_EMP": "investment_hours", None: "investment_growth"}
@@ -590,26 +594,30 @@ def text(va: dict[str, Any], el: bool) -> str:
         L = [f"Ετήσιες πραγματικές επενδύσεις{asset} " + (f"σε {len(secs)} κλάδους" if len(secs) > 1 else f"στον κλάδο {secs[0]} ({sector_name(secs[0])})")
              + ", EU KLEMS. Είναι η ροή κάθε έτους σε όγκο, όχι το απόθεμα κεφαλαίου.", *lines]
         if many:
-            L.append("Κάθε κλάδος" + (" και κάθε ζεύγος αναλύθηκε χωριστά. Οι ρυθμοί μεταβολής υπολογίζονται μέσα σε κάθε χώρα, και η συσχέτιση είναι μία ανά κλάδο. Δεν ενώνονται επίπεδα σε εθνικά νομίσματα ούτε κλάδοι μεταξύ τους." if paired else " αναλύθηκε χωριστά."))
+            L.append("Κάθε κλάδος" + (f" και κάθε ζεύγος αναλύθηκε χωριστά. {POOLED[0]} Δεν ενώνονται επίπεδα σε εθνικά νομίσματα ούτε κλάδοι μεταξύ τους." if paired else " αναλύθηκε χωριστά."))
+        elif paired:
+            L.append(POOLED[0])
         if many and len(sizes) > 1:
             L.append(f"Το δείγμα διαφέρει ανά κλάδο, από {sizes[0]} έως {sizes[-1]} χώρες, άρα οι κλάδοι δεν συγκρίνονται στο ίδιο σύνολο χωρών.")
         if many and paired:
             L.append("Οι σειρές είναι παρατηρούμενα στοιχεία. Συσχετίσεις και ελαστικότητες είναι διερευνητικές εκτιμήσεις.")
         L.append("Δεν δίνονται κοινή ευρωπαϊκή τάση και σύγκριση επιπέδων ανάμεσα σε χώρες, γιατί οι επενδύσεις είναι σε εθνικό νόμισμα. Ο ρυθμός συγκρίνει μόνο το πρώτο και το τελευταίο έτος." if not paired else
-                 f"Δεν δίνονται συσχέτιση επιπέδων{', έλεγχος Granger και κοινή ευρωπαϊκή τάση' if many else ' και έλεγχος Granger'}, γιατί οι επενδύσεις είναι σε εθνικό νόμισμα. Τα μεγέθη περιγράφουν κοινή κίνηση, όχι αιτία, υποκατάσταση ή αυτοματοποίηση."
+                 f"Δεν δίνονται συσχέτιση επιπέδων{', έλεγχος Granger και κοινή ευρωπαϊκή τάση' if many else ' και έλεγχος Granger'}, γιατί οι επενδύσεις είναι σε εθνικό νόμισμα. Συσχέτιση, ελαστικότητα και R² περιγράφουν κοινή κίνηση, όχι αιτία, υποκατάσταση ή αυτοματοποίηση."
                  + (" Ο ρυθμός ανά χώρα συγκρίνει μόνο το πρώτο και το τελευταίο έτος." if growth else ""))
     else:
         L = [f"Annual real investment{asset} in " + (f"{len(secs)} sectors" if len(secs) > 1 else f"sector {nace.describe(secs[0])}")
              + ", EU KLEMS. It is the flow of each year in volume, not the capital stock.", *lines]
         if many:
-            L.append("Every sector" + (" and every pair was analysed separately. Growth rates are computed inside each country, and there is one correlation for each sector. No levels in national currencies and no sectors are pooled." if paired else " was analysed separately."))
+            L.append("Every sector" + (f" and every pair was analysed separately. {POOLED[1]} No levels in national currencies and no sectors are pooled." if paired else " was analysed separately."))
+        elif paired:
+            L.append(POOLED[1])
         if many and len(sizes) > 1:
             L.append(f"The sample differs by sector, from {sizes[0]} to {sizes[-1]} countries, so the sectors are not compared on the same set of countries.")
         if many and paired:
             L.append("The series are observed data. Correlations and elasticities are exploratory estimates.")
         L.append("A common European trend and a comparison of levels between countries are not given, because investment is in national currency. The rate compares only the first and the last year." if not paired else
                  f"The correlation of levels{', the Granger test and a common European trend' if many else ' and the Granger test'} are not given, because investment is in national currency. "
-                 "These figures describe co-movement, not a cause, substitution or automation."
+                 "The correlation, the elasticity and its R² describe co-movement, not a cause, substitution or automation."
                  + (" The rate by country compares only the first and the last year." if growth else ""))
     return "\n".join(L)
 

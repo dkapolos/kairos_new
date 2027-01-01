@@ -123,10 +123,21 @@ sectors, and `core/investment.py` computes nothing. What is copied from the resu
 
 | Figure | How the application computes it | In the application since |
 |---|---|---|
-| `growth_correlation` | Annual growth rates inside each country, then one correlation over the rates of all countries of the sector | `a95bdec`, 11/12/2026 |
+| `growth_correlation` | One pooled correlation of annual growth rates for each sector, as defined below | `a95bdec`, 11/12/2026 |
 | `fe_loglog_elasticity` | Least squares on logarithms with country fixed effects, first variable on the second | `a95bdec` |
 | `fe_within_r2` | The share of the variation within countries that the same regression explains | `a95bdec` |
 | `cagr_top5`, `cagr_bottom5` | Investment alone: growth of each country from its first to its last year, the five fastest and the five slowest | `a95bdec` |
+
+The correlation is defined in three steps:
+
+1. Growth rates are computed first inside each country's series of the sector.
+2. The rates, which have no unit, are joined across countries, only within the same sector.
+3. They give one pooled, descriptive correlation for the sector.
+
+So it is not a mean of correlations of single countries: none is computed. Levels, national currencies and different sectors are never pooled.
+The elasticity and its R² come from the same function and are descriptive too, not causal estimates. The answer says this for one sector and
+for several, in the text and in `method`, next to the number of countries and observations. That number, n, counts the country-years that both
+series share. The first year of a country has no rate, so the correlation uses fewer.
 
 The one addition is a count: `analyze_variables` also returns how many observations the elasticity uses (`n_loglog`), because a logarithm
 needs positive values. The line shows it when it is smaller than n.
@@ -143,8 +154,7 @@ the volumes is 2020: that year the volume equals the current price.
 
 Investment is in national currency. So there is no trend of a European mean, no correlation of levels and no Granger test, and the answer
 says so. `analyze_variables` still computes them, and they are discarded here. When the question asks for one of them by name, or whether
-investment rose or fell in a whole sector, that is an unmet request with `UNSUPPORTED_METHOD`. The correlation of growth rates does join
-the countries of one sector, as it always did. It joins rates, which have no currency, and never levels or sectors. The figures are
+investment rose or fell in a whole sector, that is an unmet request with `UNSUPPORTED_METHOD`. The figures are
 co-movement, not a cause, substitution or automation.
 
 ### What did not run

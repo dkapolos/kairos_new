@@ -284,6 +284,23 @@ def test_no_figure_is_a_mean_or_a_correlation_of_national_currencies(flow, q):
     assert not re.search(r"(?<!όχι )αιτία,? |προκαλ|οφείλεται|\bcauses\b|\bcaused\b|\bdrives\b|leads to", flow_text(b))
 
 
+@pytest.mark.parametrize("q,el", [(Q4, True), (BOTH.format("F"), True), (SEVERAL.format("F και M"), True), ("Correlate annual real investment and employment in sector F.", False),
+                                  ("Correlate annual real investment and hours worked in sectors F and M.", False)], ids=("question-4", "one-el", "several-el", "one-en", "several-en"))
+def test_the_correlation_is_described_as_one_over_the_rates_of_all_countries_of_a_sector(flow, q, el):
+    b = flow.ask(q)
+    said, results = flow_text(b), b["investment_flows"]["results"]
+    parts = (("υπολογίζονται πρώτα μέσα σε κάθε χώρα", "οι ρυθμοί όλων των χωρών του ίδιου κλάδου μπαίνουν μαζί σε μία περιγραφική συσχέτιση", "δεν είναι μέσος όρος συσχετίσεων ανά χώρα",
+              "Συσχέτιση, ελαστικότητα και R² περιγράφουν κοινή κίνηση, όχι αιτία") if el else
+             ("first computed inside each country", "the rates of all countries of the same sector enter together into one descriptive correlation", "not a mean of correlations by country",
+              "The correlation, the elasticity and its R² describe co-movement, not a cause"))
+    assert [said.count(p) for p in parts] == [1] * 4
+    # a mean or a correlation of each country is named only to say that it is not what was computed
+    assert len(re.findall(r"μέσ\w+ όρ\w+|\bmean\b|\baverage\b", said)) == 1 and len(re.findall(r"συσχ[εέ]τ[ιί]σ\w+ (?:ανά|κάθε) χώρα|correlations? (?:by|per|of each|for each) country", said)) == 1
+    for r, line in zip(results, bullets(b), strict=True):
+        assert f"n={r['n_obs']}, {r['n_countries']} {'χώρες' if el else 'countries'}" in line
+        assert "not a mean of correlations of single countries" in r["method"]["growth_correlation"] and all("not causal" in r["method"][k] for k in NUMBERS)
+
+
 def test_investment_alone_gives_the_growth_of_countries_and_no_european_trend(flow):
     b = flow.ask("Compare annual real investment in all sectors.")
     assert flow.calls == [(("Iq_GFCF",), s) for s in ALL] and outcome(b) == ("complete", "sound") and consistent(b)
