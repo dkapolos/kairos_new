@@ -223,6 +223,8 @@ def _investment(body: dict[str, Any], add: Callable[..., None], sectors: list[st
     add("every result says its variables, period, observations, method and units", all(r.get("variables") == ["Iq_GFCF", "EMP" if "employment" in k else "H_EMP"] and len(r.get("period") or []) == 2
         and (r.get("observations") or {}).get("country_years") == r.get("n_obs") and set(ESTIMATES[:3]) <= set(r.get("method") or {}) and {*ESTIMATES[:3], *r["variables"]} <= set(r.get("units") or {})
         for k, r in results.items()), sorted(results)[:3])
+    places = [(r.get("output_location") or {}).get("line") for r in c.get("request_plan") or [] if r["requested_output"] in wanted]
+    add("every result is placed at a line of its own", len(set(places)) == len(wanted) and all(x and f"\n• {x}: " in body["text"] for x in places), places[:3])
     flow = body.get("investment_flows") or {}
     add("the structured result covers the same sectors", (flow.get("status"), flow.get("completed_sectors"), len(flow.get("results") or [])) == ("complete", sectors, len(wanted)),
         [flow.get("status"), flow.get("completed_sectors")])

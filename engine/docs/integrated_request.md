@@ -125,9 +125,10 @@ needs positive values. The line shows it when it is smaller than n.
 An earlier version of this change also gave the median trend growth of each sector for 2000 to 2019. It was a new statistic, so it was
 taken out.
 
-Each result has `sector`, `variables`, `period`, `observations`, `method` and `units` beside its figures. The units of the workbooks were
-checked against the same series of Eurostat (`nama_10_a64_e`, `nama_10_a64_p5`; Austria, section A, 1995): thousand persons, thousand
-hours, million units of national currency. The reference year of the volumes is 2020: that year the volume equals the current price.
+Each result has `sector`, `variables`, `period`, `observations`, `method` and `units` beside its figures. The `output_location` of its row
+is the section and the head of its own line. The units of the workbooks were checked against the same series of Eurostat (`nama_10_a64_e`,
+`nama_10_a64_p5`; Austria, section A, 1995): thousand persons, thousand hours, million units of national currency. The reference year of
+the volumes is 2020: that year the volume equals the current price.
 
 ### What is not given
 

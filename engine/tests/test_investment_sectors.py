@@ -164,6 +164,7 @@ def test_every_cell_says_what_it_is_in_the_plan_and_in_the_structured_result(flo
         row = plan[f"{MEASURES[m][1]} [{s}]"]
         assert (row["required_capability"], row["supporting_workflow"], row["executed"], row["unmet_reason"], row["narrative_disclosed"]) == ("variable_analysis", "variable_analysis", True, None, True)
         assert row["output_location"]["section"] == "Οικονομετρική ανάλυση μεταβλητών" and row["label"].endswith(f"κλάδος {s}")
+        assert [ln for ln in flow_text(b).split("\n") if ln.startswith(f"• {row['output_location']['line']}: ")] == [ln for ln in bullets(b) if ln.startswith(f"• κλάδος {s} (") and f"{MEASURES[m][0].replace('απασχόλησης', 'απασχόληση').replace('ωρών', 'ώρες')} (" in ln]
         assert {k: v for k, v in cell.items() if k != "output"} == row["result"], "one result, in both places"
         assert (cell["sector"], cell["variables"], cell["period"], cell["years"]) == (s, ["Iq_GFCF", m], [1995, 2021], "1995-2021")
         assert set(cell["method"]) == set(NUMBERS) and "country fixed effects" in cell["method"]["fe_loglog_elasticity"] and "No levels and no sectors are pooled" in cell["method"]["growth_correlation"]
@@ -189,6 +190,13 @@ def test_every_figure_of_the_structured_result_is_in_the_line_of_its_own_cell(fl
         assert r["years"].replace("-", "–") in text if el else r["years"] in text
         for c, x in {**r.get("cagr_top5", {}), **r.get("cagr_bottom5", {})}.items():
             assert f"{c} {_g(x) if el else f'{100 * x:+.2f}%'}" in text
+
+
+@pytest.mark.parametrize("q", [BOTH.format("F"), "Ανάλυσε τις ετήσιες πραγματικές επενδύσεις στον κλάδο F.", "Compare annual real investment in all sectors.", SEVERAL.format("F και M")])
+def test_the_location_of_every_cell_is_its_own_line_of_the_text(flow, q):
+    b = flow.ask(q)
+    lines = [r["output_location"]["line"] for r in b["coverage"]["request_plan"] if r["requested_output"].startswith("investment_")]
+    assert len(lines) == len(set(lines)) == len(bullets(b)) and all(sum(ln.startswith(f"• {x}: ") for ln in bullets(b)) == 1 for x in lines)
 
 
 def test_the_observations_of_the_elasticity_are_shown_when_they_are_fewer(flow, monkeypatch):

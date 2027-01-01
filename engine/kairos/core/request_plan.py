@@ -331,5 +331,9 @@ def public(rows: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
         where = r["output_location"]
         line = where and where["line"]
         shown = line if line and r["supporting_workflow"] == "showcase" else None
+        if line and r["requested_output"].startswith("investment_"):       # one section holds many cells: the head of its own line, up to the first figure
+            head = re.sub(r"\\(.)", r"\1", line).split("): ")[0] + ")"
+            out.append({**r, "output_location": {"section": where["section"], "line": head}})
+            continue
         out.append({**r, "output_location": where and {"section": where["section"], "line": shown and (shown if len(shown) <= 90 else shown[:87] + "…")}})
     return out if rows is not None else None
