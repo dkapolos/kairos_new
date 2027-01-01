@@ -1,4 +1,5 @@
 """Annual real investment beside employment and hours worked, for one sector: the workflow that can do it runs, and the answer says what ran.
+Several and all sectors: tests/test_investment_sectors.py.
 
 The analysis itself is the real one (``analyze_variables``), on synthetic panels. The expected numbers are computed here in another way
 (country dummies instead of demeaning). Nothing licensed is committed; the last test reads the real EU KLEMS workbooks only where they
@@ -61,8 +62,13 @@ def flow(world, monkeypatch):  # noqa: F811
     return world
 
 
+def figures(result):
+    """The figures of a cell. What they are (variables, method, units) is in the same result: tests/test_investment_sectors.py."""
+    return {k: v for k, v in result.items() if k in (*NUMBERS, "n_obs", "n_countries", "years")} if "method" in (result or {}) else result
+
+
 def rows(b):
-    return {r["requested_output"]: r for r in b["coverage"]["request_plan"]}
+    return {r["requested_output"]: {**r, "result": figures(r["result"])} for r in b["coverage"]["request_plan"]}
 
 
 def codes(b):
@@ -213,9 +219,9 @@ def test_when_the_chosen_workflow_gives_nothing_it_is_listed_with_that_reason(fl
     else:
         monkeypatch.setattr(VA, "analyze_variables", lambda *a, **k: (_ for _ in ()).throw(ValueError("singular matrix at /srv/x")))
     b = flow.ask(BOTH.format("F"))
-    assert codes(b) == {"variable_analysis": code} and outcome(b) == ("incomplete_execution", "incomplete") and b["coverage"]["executed_workflows"] == ["capital_labour"]
-    gone = b["coverage"]["not_executed"][0]
-    assert gone["supported"] and rows(b)["variable_analysis"]["executed"] is False and "/srv/" not in json.dumps(b) and consistent(b)
+    lost = [f"variable_analysis [{o}]" for _, o in MEASURES.values()]             # one item, and one row, for each pair
+    assert codes(b) == dict.fromkeys(lost, code) and outcome(b) == ("incomplete_execution", "incomplete") and b["coverage"]["executed_workflows"] == ["capital_labour"]
+    assert all(m["supported"] for m in b["coverage"]["not_executed"]) and not any(rows(b)[x]["executed"] for x in lost) and "/srv/" not in json.dumps(b) and consistent(b)
 
 
 def test_if_the_routing_ever_leaves_it_out_that_is_a_routing_error(flow):
@@ -233,25 +239,9 @@ def test_a_pair_that_the_text_does_not_show_lowers_the_status(flow, monkeypatch)
     assert codes(b) == {"investment_hours": "EXECUTION_ERROR"} and outcome(b) == ("incomplete_execution", "incomplete")
 
 
-# ------------------------------------------------------------------ several sectors: still a limit of one request, and nothing is run for one of them
-@pytest.mark.parametrize("q", [Q4, BOTH.format("F και M").replace("στον κλάδο", "στους κλάδους"), "Σε ποιους κλάδους αυξήθηκαν οι πραγματικές επενδύσεις ενώ μειώθηκε η απασχόληση;",
-                               "Δείξε τις κοινές κινήσεις πραγματικών επενδύσεων και απασχόλησης σε όλους τους κλάδους.",
-                               "In which sectors did real investment rise while employment fell?"])
-def test_several_sectors_in_one_request_stay_a_workflow_limit(flow, q):
-    b = flow.ask(q)
-    assert codes(b)["investment_flows"] == "WORKFLOW_LIMIT" and flow.calls == [] and "variable_analysis" not in b["coverage"]["executed_workflows"]
-    assert outcome(b) == ("incomplete_execution", "incomplete") and rows(b)["investment_flows"]["result"] is None and consistent(b)
-
-
-def test_beside_resilience_the_comparison_across_sectors_is_not_dropped_in_silence(flow):
-    b = flow.ask("Δώσε την ανθεκτικότητα και τις ετήσιες πραγματικές επενδύσεις στους κλάδους F και M.")
-    assert b["coverage"]["executed_workflows"] == ["resilience_all"] and codes(b) == {"investment_flows": "WORKFLOW_LIMIT"} and flow.calls == []
-    assert "απόθεμα κεφαλαίου" not in b["text"] and outcome(b) == ("incomplete_execution", "incomplete") and consistent(b)
-
-
 # ------------------------------------------------------------------ nothing else is routed differently
 @pytest.mark.parametrize("q,run", [
-    (Q1, [*WP.COMBINABLE, *WP.GENERAL]), (Q1_ADAPTED, [*WP.COMBINABLE, *WP.GENERAL]), (Q2, None), (Q3, None), (Q4, ["resilience_all", "capital_labour"]),
+    (Q1, [*WP.COMBINABLE, *WP.GENERAL]), (Q1_ADAPTED, [*WP.COMBINABLE, *WP.GENERAL]), (Q2, None), (Q3, None), (Q4, ["resilience_all", "capital_labour", "variable_analysis"]),
     ("Δείξε τις κοινές κινήσεις κεφαλαίου και απασχόλησης στον κλάδο F", None), ("Compute the regression of VA_Q on COMP in sector M", None),
     ("Κοινές κινήσεις κεφαλαίου και απασχόλησης στον κλάδο F. Μην χρησιμοποιήσεις πραγματικές επενδύσεις.", None)])
 def test_the_plan_of_every_other_question_is_what_it_was(q, run):
@@ -273,8 +263,8 @@ def test_the_eight_pairs_on_the_real_workbooks(monkeypatch):
     monkeypatch.setattr(CFG, "data_dir", _real_dir())
     variables._workbook.cache_clear()
     try:
-        got = {(s, p["labour"]): tuple(INV.values(p)[k] for k in (*NUMBERS, "n_obs", "n_countries")) for s in FOUR
-               for p in INV.run({"investment": "Iq_GFCF", "labour": list(MEASURES)}, s)["pairs"]}
+        got = {(s, p["measure"]): tuple(INV.values(p)[k] for k in (*NUMBERS, "n_obs", "n_countries")) for s in FOUR
+               for p in INV.run("Iq_GFCF", [["Iq_GFCF", v] for v in MEASURES], [s])["analyses"]}
     finally:
         variables._workbook.cache_clear()
     assert got == REAL

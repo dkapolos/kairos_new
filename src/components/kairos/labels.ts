@@ -146,6 +146,17 @@ const COLUMNS_EL: Record<string, string> = {
   base_NPV: "NPV βάσης",
   stressed_NPV: "NPV υπό πίεση",
   delta_pct: "Μεταβολή (%)",
+  cagr: "Μέσος ετήσιος ρυθμός",
+  growth_correlation: "Συσχέτιση ρυθμών",
+  fe_loglog_elasticity: "Ελαστικότητα",
+  fe_within_r2: "R² εντός χωρών",
+  n_obs: "Παρατηρήσεις",
+  n_elasticity: "Παρατηρήσεις ελαστικότητας",
+  years: "Έτη",
+  highest: "Ταχύτερη αύξηση",
+  highest_cagr: "Ρυθμός της ταχύτερης",
+  lowest: "Βραδύτερη αύξηση",
+  lowest_cagr: "Ρυθμός της βραδύτερης",
 };
 
 // the same names after "ανά", where Greek needs another case

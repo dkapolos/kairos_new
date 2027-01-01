@@ -167,7 +167,7 @@ def is_supported(workflow: str) -> bool:
     """Whether an item is something the application implements (an unsupported method has a label but no workflow)."""
     from .router import SKILL_BY_ID
     base = workflow.split(" [")[0]
-    return base in SKILL_BY_ID or base in ("model_confidence_set", "investment_flows")      # parts of bootstrap_mcs and of variable_analysis
+    return base in SKILL_BY_ID or base == "model_confidence_set" or base.startswith("investment_")      # parts of bootstrap_mcs and of variable_analysis
 
 
 def _missing(workflow: str, el: bool, reason: str | None = None, code: str | None = None, explicit: bool = True) -> dict[str, Any]:
@@ -177,20 +177,6 @@ def _missing(workflow: str, el: bool, reason: str | None = None, code: str | Non
             "unsupported" if code in ("UNSUPPORTED_METHOD", "MISSING_DATA") else "skipped")
     return {"workflow": workflow, "label": label(workflow, el), "reason": reason or (r_el if el else r_en), "reason_code": code,
             "supported": supported, "explicit": explicit, "kind": kind}
-
-
-def _investment_across_sectors(n: int, ran: set[str], el: bool) -> str:
-    """Why annual real investment is missing from a comparison of ``n`` sectors: ``variable_analysis`` relates it to employment or
-    hours for one sector at a time. That is a limit of this request, not a method the application does not have."""
-    parts = [(f"η ανάλυση ετήσιων πραγματικών επενδύσεων υποστηρίζεται για έναν κλάδο κάθε φορά· η σύγκριση των {n} κλάδων που ζητήθηκε "
-              "δεν ολοκληρώθηκε στην ίδια υποβολή",
-              f"the analysis of annual real investment is supported for one sector at a time; the comparison of the {n} sectors asked for "
-              "was not completed in the same request"),
-             ("η οικονομετρική ανάλυση μεταβλητών δεν εκτελέστηκε ως υποκατάστατο", "the econometric variable analysis was not run as a substitute"),
-             ("οι κοινές κινήσεις της απάντησης χρησιμοποιούν το πραγματικό απόθεμα κεφαλαίου, όχι τις επενδύσεις κάθε έτους",
-              "the co-movement in this answer uses the real capital stock, not the investment of each year")]
-    said = [parts[0], *(parts[1:2] if "variable_analysis" not in ran else []), *(parts[2:] if "capital_labour" in ran else [])]
-    return ("· " if el else "; ").join(p[0 if el else 1] for p in said)
 
 
 # a module that says so itself: the data are not there, as opposed to a computation that broke
@@ -244,6 +230,8 @@ def analyzed_sectors(result: dict[str, Any]) -> list[str]:
     sid = result.get("skill_id")
     if sid in ("resilience_all", "capital_labour"):
         return list((result.get(sid) or {}).get("completed_sectors") or [])
+    if INV.result_of(result):
+        return list(INV.result_of(result)["completed_sectors"])
     if _error_of(result) or result.get("needs_clarification"):
         return []
     return [s for s in result.get("sectors_used") or [] if s]
@@ -297,6 +285,7 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     covered: set[str] = set()
     analyzed: list[str] = []
     components: list[dict[str, Any]] = []
+    by_cell: set[str] = set()                                 # failed, and listed by what was asked of it
     outputs: dict[str, Any] | None = None
 
     def miss(workflow: str, reason: str | None = None, code: str | None = None, explicit: bool | None = None, **extra: Any) -> None:
@@ -316,15 +305,18 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
             miss("user_game", unsolved["error_el"] if el else unsolved["error"], unsolved["reason_code"], True,
                  **({"supported": False, "label": _LARGER[0 if el else 1], "kind": "unsupported"} if larger else {}))
             continue
+        cells = [(item, f"δεν έδωσε αποτέλεσμα («{public_message(why).rstrip('. ')}»)" if el else f"it gave no result (\"{public_message(why).rstrip('. ')}\")", code or error_code(why), what)
+                 for item, what, why, code in INV.failures(part, el)]       # annual real investment: each sector and pair without a result, and only that
+        for item, why, code, what in cells:
+            miss(item, why, code, True, label=what)
+        if err and cells:
+            by_cell.add(sid)
+            continue
         if err:
             miss(sid, err if crash or not el else f"η ροή δεν έδωσε αποτέλεσμα («{err.rstrip('. ')}»)", error_code(err, bool(crash)))
             continue
         executed.append(sid)
         analyzed += [s for s in secs if s not in analyzed]
-        for p in INV.pairs(part) if sid == "variable_analysis" else []:       # one pair without a result beside one that has it
-            if p.get("error"):
-                why = public_message(p["error"])
-                miss(f"{sid} [{p['output']}]", f"δεν έδωσε αποτέλεσμα («{why.rstrip('. ')}»)" if el else f"it gave no result (\"{why.rstrip('. ')}\")", error_code(why), label=INV.name(p, el))
         if sid == "user_game":
             outputs = _game_outputs(question, part["user_game"], el, miss)
         if sid == "competition":
@@ -375,7 +367,7 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
         requested.remove("resilience_all")
     inputs = SC.parse(question)
     for wf in requested:
-        if wf in covered:
+        if wf in covered or wf in by_cell:
             continue
         if clarify:
             miss(wf, "αναμένεται διευκρίνιση" if el else "waiting for a clarification", "CLARIFICATION_REQUIRED")
@@ -389,15 +381,14 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     from .game_context import without_labels
     game = result if result.get("user_game") else next((p for p in parts if p.get("user_game")), {})
     own = without_labels(question, (game.get("user_game") or {}).get("labels") or {})      # a strategy's description asks for nothing
-    compared = list(requested_sectors or cons["requested_sectors"]) or analyzed
-    given_flow = any(INV.analysed(p) for p in parts) or any(m["workflow"] == "variable_analysis" for m in missing)      # it ran, or it is listed with its own reason
+    given_flow = any(INV.result_of(p) for p in parts)           # it ran, or it is listed with its own reason
     for wf in WP.unsupported_requests(own, executed):
         if wf != "investment_flows":
             miss(wf)
-        elif len(compared) > 1:
-            miss(wf, _investment_across_sectors(len(compared), covered, el), "WORKFLOW_LIMIT", True)
-        elif not given_flow:                      # one sector, and the routing left it out
+        elif not given_flow:                      # the routing left it out
             miss(wf, explicit=True)
+    for item, what, why, code in INV.not_given(own, el) if given_flow else []:       # asked for by name, and not a figure of this analysis
+        miss(item, why, code, True, label=what)
     if cons["unsupported_components"] and not clarify:
         miss("subsector_comparison")
 
@@ -458,7 +449,7 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     c["unmet_requests"] = _unmet(c)
     c["coverage_status"] = status_of(c)
     c["suggested_question"] = suggestion(c, el)
-    if executed and executed != ["user_game"]:    # a user's own game alone has its outputs in ``outputs``
+    if (executed and executed != ["user_game"]) or given_flow:    # a user's own game alone has its outputs in ``outputs``; investment lists its cells even when none has a result
         c["request_plan"] = request_plan().build(question, parts, c, bool(result.get("components")))
     return c
 
@@ -771,7 +762,7 @@ def _assumed_line(c: dict[str, Any], el: bool) -> list[str]:
         return []
     s = ", ".join(c["assumed_sectors"])
     w = [x["label"] for x in c["components"] if x["status"] == "completed" and x["workflow"] not in (*WP.MULTI_SECTOR, "leading_diagnostic")
-         and set(x["sectors"]) & set(c["assumed_sectors"])]
+         and x["sectors"] and set(x["sectors"]) <= set(c["assumed_sectors"])]
     if not w:
         return []
     names = ", ".join(w)

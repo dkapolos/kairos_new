@@ -653,8 +653,8 @@ def _checked_text(req: AskRequest, result: dict, summary: dict, question: str) -
     qa: dict[str, Any] | None = None
     written = summary.get("language") == question_language(question)       # already in the user's language
     unapplied = (result.get("coverage") or {}).get("unapplied_scenario_inputs")
-    from .core.investment import pairs
-    fixed = sid in _NO_EXPLAIN_SKILLS or bool(pairs(result))      # its text is written from the results and is not explained by a model
+    from .core.investment import result_of
+    fixed = sid in _NO_EXPLAIN_SKILLS or bool(result_of(result))      # its text is written from the results and is not explained by a model
     if req.explain and not fixed and (unapplied or result.get("brief")):
         # The question asks about a shock that no workflow applied: a model asked to explain these results would read them
         # as its effect. Or this is one part of a general request, whose parts are reported and not interpreted one by one.
@@ -908,9 +908,11 @@ def _composed(req: AskRequest, result: dict, question: str, narrative: bool = Tr
     # contract level, instead of only being visible by reading the text).
     sectors_used = result.get("sectors_used")
     all_mode = result.get("skill_id") == "resilience_all"
+    from .core import investment as INV
+    flow = next((INV.result_of(p) for p in components or [result] if INV.result_of(p)), {})
     # an all-sectors answer has no single sector: never report the first one as "the" sector. The list comes from
     # the run itself; the request's own sector is reported separately (`requested_sector`), never as the analysed one.
-    actual_sector = (None if all_mode or components or result.get("skill_id") in ("resilience_discussion", "capital_labour")
+    actual_sector = (None if all_mode or components or result.get("skill_id") in ("resilience_discussion", "capital_labour") or (flow and INV.several(flow))
                      else (sectors_used[0] if sectors_used else (req.sector if sectors_used is None else None)))
     # The critic/automatic-review verdicts (kairos/agents/critic.py) were only
     # ever surfaced in the Streamlit dashboard/chat — every React/API consumer
@@ -953,6 +955,9 @@ def _composed(req: AskRequest, result: dict, question: str, narrative: bool = Tr
                 body["cross_sector"] = _json_safe(sm.get("cross_sector"))
             if part["skill_id"] == "capital_labour":
                 body["capital_labour"] = _json_safe(sm.get("capital_labour"))
+    if flow:      # additive: present only when annual real investment was analysed
+        body.setdefault("sectors", sectors_used)
+        body["investment_flows"] = _json_safe(INV.public(flow))
     if result.get("skill_id") == "capital_labour":      # additive: present only for capital–labour answers
         body["sectors"] = sectors_used
         body["capital_labour"] = _json_safe(summary.get("capital_labour"))

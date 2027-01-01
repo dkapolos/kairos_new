@@ -180,23 +180,25 @@ def build(question: str, parts: list[dict[str, Any]], c: dict[str, Any], section
     rows: list[dict[str, Any]] = []
 
     def unmet(m: dict[str, Any], capability: str | None = None) -> None:
-        rows.append(_row(m["workflow"], m["label"], "result" if m["supported"] else "method", capability or m["workflow"].split(" [")[0], code=m["reason_code"], reason=m["reason"]))
+        held = _held_by(m["workflow"]) if m["supported"] else None
+        rows.append(_row(m["workflow"], m["label"], "result" if m["supported"] else "method", capability or held or m["workflow"].split(" [")[0], held, code=m["reason_code"], reason=m["reason"]))
 
     show = (done.get("showcase") or {}).get("showcase") or {}
     steps = {n: step_values(n, b.get("result")) for n, b in (show.get("blocks") or {}).items() if b.get("ok")}
     lines = dict(G.showcase_findings(show, skip_steps(c)) if el else english_findings(show, skip_steps(c))) if show else {}
     for wf in c["requested_workflows"]:
         if wf in done:
-            pairs = {p["output"]: p for p in INV.pairs(done[wf])}      # annual real investment: one output for each pair, found by its own line
-            for output, names, shown in ([(o, (INV.name(p, True), INV.name(p, False)), "") for o, p in pairs.items()] or _SECTION_OUTPUTS.get(wf, ((wf, COV.LABELS[wf], ""),))):
+            flow = INV.result_of(done[wf])                           # annual real investment: one output for each sector and pair, found by its own line
+            for r in flow.get("analyses") or []:                     # those without a result are listed further down, each with its reason
+                if "error" not in r:
+                    rows.append(_row(INV.key(r, flow), INV.label(r, flow, el), "result", wf, wf, True, title(wf), re.escape(INV.line(r, flow, el)), INV.values(r)))
+            for output, names, shown in () if flow else _SECTION_OUTPUTS.get(wf, ((wf, COV.LABELS[wf], ""),)):
                 gone = missing.get(output) or missing.get(f"{wf} [{output}]")
                 if gone:
                     unmet(gone, wf)
-                elif output in pairs:
-                    rows.append(_row(output, names[i], "result", wf, wf, True, title(wf), re.escape(INV.line(pairs[output], el)), INV.values(pairs[output])))
                 else:
                     rows.append(_row(output, names[i], "result", wf, wf, True, title(wf), shown or None))
-            if pairs and lines.get("variable_pair"):                 # the pair of the showcase is another one
+            if flow and lines.get("variable_pair"):                  # the pair of the showcase is another one
                 rows.append(_row("variable_pair", OUTPUT_LABELS["variable_pair"][i], "result", wf, "showcase", True, title("showcase"), lines["variable_pair"], steps["variable_analysis"]["variable_pair"]))
         elif wf in c["also_covered"]:
             inside = [(n, o, names) for n, outs in STEP_OUTPUTS.items() if n in steps for o, w, names in outs if w == wf]
@@ -216,7 +218,7 @@ def build(question: str, parts: list[dict[str, Any]], c: dict[str, Any], section
     listed = {r["requested_output"] for r in rows}
     for k, m in missing.items():
         if k not in listed:
-            unmet(m, _HELD_BY.get(k) if m["supported"] else None)
+            unmet(m)
     for s in c["applied_scenario_inputs"]:
         rows.append(_row(f"scenario:{s['parameter']}", s["label"], "scenario_input", "a workflow that takes this parameter", s["workflows"][0], True, None, s["label"], {"value": s["value"], "unit": s["unit"]}))
     for s in c["unapplied_scenario_inputs"]:
@@ -226,8 +228,11 @@ def build(question: str, parts: list[dict[str, Any]], c: dict[str, Any], section
     return rows
 
 
-# a quantity that is no workflow of its own: the workflow that has it
-_HELD_BY = {"investment_flows": "variable_analysis"}
+def _held_by(item: str) -> str | None:
+    """Annual real investment is no workflow of its own: the workflow that has it."""
+    return "variable_analysis" if item.startswith(("investment_", "variable_analysis [investment_")) else None
+
+
 # a workflow inside another one's own answer: the words that show its figure there
 _INSIDE = {"forecast_growth": r"ανάπτυξη|growth", "crisis_nowcast": r"κρίσης|crisis", "supply_chain_risk": r"εφοδι|προμηθευτ|suppl", "valuation_npv": r"NPV",
            "competition": r"ανταγωνισμ|παίγνι|compet|game", "institutions": r"μετάδοσ|transmission|institution"}
@@ -326,5 +331,9 @@ def public(rows: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
         where = r["output_location"]
         line = where and where["line"]
         shown = line if line and r["supporting_workflow"] == "showcase" else None
+        if line and r["requested_output"].startswith("investment_"):       # one section holds many cells: the head of its own line, up to the first figure
+            head = re.sub(r"\\(.)", r"\1", line).split("): ")[0] + ")"
+            out.append({**r, "output_location": {"section": where["section"], "line": head}})
+            continue
         out.append({**r, "output_location": where and {"section": where["section"], "line": shown and (shown if len(shown) <= 90 else shown[:87] + "…")}})
     return out if rows is not None else None

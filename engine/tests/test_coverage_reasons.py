@@ -64,72 +64,44 @@ def test_the_users_game_is_complete_on_its_own(world):  # noqa: F811
     assert b["coverage"]["requested_workflows"] == b["coverage"]["executed_workflows"] == ["user_game"] and b["coverage"]["analyzed_sectors"] == []
 
 
-def test_question_4_runs_both_workflows_and_lists_the_methods_it_does_not_have(world):  # noqa: F811
+def test_question_4_runs_the_three_workflows_and_lists_the_methods_it_does_not_have(world):  # noqa: F811
     b, plain = world.ask(Q4), world.ask(Q4_CAPITAL)
-    assert b["coverage"]["executed_workflows"] == plain["coverage"]["executed_workflows"] == ["resilience_all", "capital_labour"]
-    assert outcome(plain) == ("complete_with_disclosed_limitations", "sound_with_disclosed_limits") and plain["text"].startswith(DONE + "τυπικά σφάλματα HC3")
-    assert codes(plain) == dict.fromkeys(("hc3_standard_errors", "leave_one_out", "bootstrap_checks"), "UNSUPPORTED_METHOD")
-    assert codes(b) == {**codes(plain), "investment_flows": "WORKFLOW_LIMIT"}
-    for text in (b["text"], plain["text"]):
-        assert "• έλεγχοι leave-one-out (μη υποστηριζόμενη μέθοδος): εκτός των λειτουργιών της τρέχουσας εφαρμογής." in text
+    assert plain["coverage"]["executed_workflows"] == ["resilience_all", "capital_labour"] and b["coverage"]["executed_workflows"] == ["resilience_all", "capital_labour", "variable_analysis"]
+    for x in (b, plain):
+        assert outcome(x) == ("complete_with_disclosed_limitations", "sound_with_disclosed_limits") and x["text"].startswith(DONE + "τυπικά σφάλματα HC3")
+        assert codes(x) == dict.fromkeys(("hc3_standard_errors", "leave_one_out", "bootstrap_checks"), "UNSUPPORTED_METHOD")
+        assert "• έλεγχοι leave-one-out (μη υποστηριζόμενη μέθοδος): εκτός των λειτουργιών της τρέχουσας εφαρμογής." in x["text"]
 
 
-# ------------------------------------------------------------------ annual real investment: one sector at a time, so a comparison is a limit
+# ------------------------------------------------------------------ annual real investment: it runs in every sector (tests/test_investment_flow.py)
 Q4_EN = "Compare the descriptive co-movement of real investment, employment and hours worked in sectors C10-C12, R-S, M and F."
 
 
-def investment(b):
-    """The item in the three places that hold it: the list of what did not run, the unmet requests and the request plan."""
-    c = b["coverage"]
-    return (next(m for m in c["not_executed"] if m["workflow"] == "investment_flows"), next(r for r in c["unmet_requests"] if r["item"] == "investment_flows"),
-            next(r for r in c["request_plan"] if r["requested_output"] == "investment_flows"))
+def test_annual_real_investment_changes_nothing_in_the_other_workflows_of_the_same_answer(world):  # noqa: F811
+    b, plain = world.ask(Q4), world.ask(Q4_CAPITAL)
+    assert [s["text"] for s in b["sections"]][:2] == [s["text"] for s in plain["sections"]] and b["table"] == plain["table"]
+    assert [s for w, s in world.ran if w == "variable_analysis"] == [s for s in ("C10-C12", "R-S", "M", "F") for _ in range(2)], "only for the question that asks for it"
 
 
-@pytest.mark.parametrize("q,line,parts", [
-    (Q4, "• ετήσιες πραγματικές επενδύσεις (όριο της ροής): ",
-     ("υποστηρίζεται για έναν κλάδο κάθε φορά", "η σύγκριση των 4 κλάδων που ζητήθηκε δεν ολοκληρώθηκε στην ίδια υποβολή", "μεταβλητών δεν εκτελέστηκε ως υποκατάστατο", "πραγματικό απόθεμα κεφαλαίου")),
-    (Q4_EN, "• annual real investment (limit of the workflow): ",
-     ("supported for one sector at a time", "the comparison of the 4 sectors asked for was not completed in the same request", "was not run as a substitute", "real capital stock"))], ids=("el", "en"))
-def test_investment_across_sectors_is_a_limit_of_the_request_and_not_a_missing_method(world, q, line, parts):  # noqa: F811
+@pytest.mark.parametrize("q", [Q4, Q4_EN], ids=("el", "en"))
+def test_no_answer_calls_annual_real_investment_unsupported_or_limited(world, q):  # noqa: F811
     b = world.ask(q)
-    gone, unmet, row = investment(b)
-    assert gone["reason_code"] == unmet["reason_code"] == row["unmet_reason"]["reason_code"] == "WORKFLOW_LIMIT"
-    assert gone["reason"] == unmet["reason"] == row["unmet_reason"]["reason"] and all(p in gone["reason"] for p in parts)
-    assert gone["supported"] and unmet["supported"] and (gone["kind"], unmet["type"], row["kind"], row["required_capability"]) == ("skipped", "workflow", "result", "variable_analysis")
-    assert f"{line}{gone['reason']}." in b["text"].split("\n") and row["narrative_disclosed"] is True
-    for s in re.split(r"(?<=[.;!?])\s+|\n+", b["text"]):               # no sentence calls it unsupported
-        assert not (gone["label"] in s and re.search(r"μη υποστηριζόμεν|δεν υποστηρίζ|unsupported|not supported", s)), s
-    assert COV.narrative_conflicts(b["coverage"], b["text"]) == [] and COV.violations(b["coverage"], b["router_critic"]["verdict"]) == []
+    c = b["coverage"]
+    assert "investment_flows" not in {m["workflow"] for m in c["not_executed"]} | {r["item"] for r in c["unmet_requests"]} | {r["requested_output"] for r in c["request_plan"]}
+    for s in re.split(r"(?<=[.;!?])\s+|\n+", b["text"]):
+        assert not (re.search(r"πραγματικές επενδύσεις|real investment", s) and re.search(r"μη υποστηριζόμεν|δεν υποστηρίζ|έναν κλάδο κάθε φορά|unsupported|not supported|one sector at a time", s)), s
+    assert COV.narrative_conflicts(c, b["text"]) == [] and COV.violations(c, b["router_critic"]["verdict"]) == []
 
 
-def test_investment_across_sectors_is_never_reported_as_run(world):  # noqa: F811
-    b = world.ask(Q4)
-    c, row = b["coverage"], investment(b)[2]
-    assert world.workflows() == {"resilience_all", "capital_labour"} == set(c["executed_workflows"]) and "variable_analysis" not in c["also_covered"]
-    assert (row["executed"], row["supporting_workflow"], row["output_location"], row["result"]) == (False, None, None, None)
-    # the answer without that word in the question has the same numbers: nothing was computed for it, and nothing stands in for it
-    plain = world.ask(Q4_CAPITAL)
-    assert b["table"] == plain["table"] and [s["text"] for s in b["sections"]] == [s["text"] for s in plain["sections"]]
-    assert "the text says that investment_flows ran" in COV.narrative_conflicts(c, b["text"] + "\nΟι ετήσιες πραγματικές επενδύσεις υπολογίστηκαν για κάθε κλάδο.")
-
-
-def test_a_supported_quantity_that_did_not_run_leaves_the_execution_incomplete_by_the_existing_rule(world):  # noqa: F811
-    """The rule of a one-sector workflow asked for several sectors (test_the_other_sectors_of_a_one_sector_workflow_are_named). The status
-    follows from the item; the rule itself did not change, and nothing else blocks."""
-    b = world.ask(Q4)
-    assert outcome(b) == ("incomplete_execution", "incomplete") and [r["item"] for r in b["coverage"]["unmet_requests"] if r["blocks_completion"]] == ["investment_flows"]
-    assert b["text"].startswith("Η εκτέλεση δεν ολοκληρώθηκε. Δεν εκτελέστηκαν ή απέτυχαν: ετήσιες πραγματικές επενδύσεις. "
-                                "Δεν εκτελέστηκαν τα παρακάτω μη υποστηριζόμενα αιτήματα: τυπικά σφάλματα HC3· έλεγχοι leave-one-out· ")
-
-
-def test_in_a_general_request_the_showcases_own_variable_analysis_is_not_denied(world):  # noqa: F811
+def test_in_a_general_request_the_pair_of_the_showcase_stays_its_own(world):  # noqa: F811
     b = world.ask("Εκτέλεσε όλα τα διαθέσιμα workflows και τις κοινές κινήσεις πραγματικών επενδύσεων και απασχόλησης.")
-    gone = investment(b)[0]
-    assert "variable_analysis" in b["coverage"]["also_covered"] and gone["reason_code"] == "WORKFLOW_LIMIT" and "υποκατάστατο" not in gone["reason"]
+    r = {x["requested_output"]: x for x in b["coverage"]["request_plan"]}
+    assert "investment_flows" not in codes(b) and {s for w, s in world.ran if w == "variable_analysis"} == set("ABCDEFGHIJKLMNOPQRS")
+    assert r["variable_pair"]["result"]["pair"] == "VA_Q vs I_RD" and r["investment_employment [F]"]["executed"]
 
 
 def test_no_other_reason_changed():
-    """The table of reasons, without annual real investment: it has no fixed reason any more (one sector: tests/test_investment_flow.py)."""
+    """The table of reasons, without annual real investment: it has no fixed reason, because it runs (tests/test_investment_flow.py)."""
     assert {k: v[0] for k, v in COV.REASONS.items()} == {
         "digital_twin": "SIDE_EFFECT_BLOCKED", "twin_montecarlo": "SIDE_EFFECT_BLOCKED", "news": "SIDE_EFFECT_BLOCKED", "stress_test": "UNAPPLIED_SCENARIO",
         "dgp_benchmark": "WORKFLOW_LIMIT", "dgp_novelty": "WORKFLOW_LIMIT", "user_game": "CLARIFICATION_REQUIRED", "startup_scaleup": "CLARIFICATION_REQUIRED",

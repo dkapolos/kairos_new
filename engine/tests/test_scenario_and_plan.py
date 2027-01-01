@@ -46,7 +46,7 @@ def test_the_two_questions_that_need_more_than_one_workflow_get_a_plan():
         assert p["mode"] == "all" and p["run"] == ["resilience_all", "capital_labour", "showcase", "institutions", "leading_diagnostic", "rl_evaluation",
                                                    "bootstrap_mcs", "full_recommendation"]
     p = WP.make_plan(Q4)
-    assert p["mode"] == "combined" and p["run"] == ["resilience_all", "capital_labour"]
+    assert p["mode"] == "combined" and p["run"] == ["resilience_all", "capital_labour", "variable_analysis"]
     assert WP.make_plan(Q2) is None and WP.make_plan(Q3) is None
 
 

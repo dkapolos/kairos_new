@@ -140,7 +140,7 @@ def world(no_network, monkeypatch, tmp_path):
 
     def analyze(codes, sector="C"):
         ran.append(("variable_analysis", sector))
-        return {"pair": "VA_Q vs II_Q", "sector": sector, "n_obs": 100, "n_countries": 23, "years": "1995-2021", "level_correlation": 0.99,
+        return {"pair": "VA_Q vs II_Q", "sector": sector, "n_obs": 100, "n_loglog": 100, "n_countries": 23, "years": "1995-2021", "level_correlation": 0.99,
                 "growth_correlation": 0.6, "fe_loglog_elasticity": 0.8, "fe_within_r2": 0.939, "granger_pvalues": {}, "note": ""}
 
     rec = Recorder(overrides={c: {"r2": r} for c, r in R2.items()})
@@ -294,15 +294,16 @@ def test_issue_7_the_automatic_review_is_not_sound_when_something_requested_is_m
     assert b["router_critic"]["reasoning"]
 
 
-def test_issue_7_question_4_runs_both_workflows_and_declares_the_missing_checks(world):
+def test_issue_7_question_4_runs_the_three_workflows_and_declares_the_missing_checks(world):
     b = world.ask(Q4)
-    assert world.workflows() == {"resilience_all", "capital_labour"}
+    assert world.workflows() == {"resilience_all", "capital_labour", "variable_analysis"}
     assert [s for w, s in world.ran if w == "resilience_all"] == FOUR
     assert [s for w, s in world.ran if w == "capital_labour"] == FOUR
+    assert [s for w, s in world.ran if w == "variable_analysis"] == [s for s in FOUR for _ in range(2)]      # investment beside employment, and beside hours
     missing = {n["workflow"]: n["reason_code"] for n in b["coverage"]["not_executed"]}
     assert {"hc3_standard_errors": "UNSUPPORTED_METHOD", "leave_one_out": "UNSUPPORTED_METHOD",
-            "bootstrap_checks": "UNSUPPORTED_METHOD", "investment_flows": "WORKFLOW_LIMIT"} == missing
-    assert b["coverage"]["coverage_status"] == "incomplete_execution"      # annual real investment exists, for one sector at a time
+            "bootstrap_checks": "UNSUPPORTED_METHOD"} == missing
+    assert b["coverage"]["coverage_status"] == "complete_with_disclosed_limitations"
 
 
 # 8 ------------------------------------------------------------------ a forecast says what it rests on

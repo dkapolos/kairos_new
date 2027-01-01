@@ -135,7 +135,7 @@ def _apply_sector(s: Session, hit: dict, notes: list[str]) -> None:
     # a plain section answer ("C") + a product hint inside that section -> the more specific band
     if sector == section and sug and sug["section"] == section and sug["sector"] != section:
         sector = sug["sector"]
-    s.sector, s.section, s.sector_locked = sector, section, True
+    s.sector, s.section, s.sector_locked, s.sectors = sector, section, True, None
     if hit["kind"] == "synonym":
         s.product_text = hit["phrase"]
     s.pending_clarification = None
@@ -190,6 +190,18 @@ def _fill_slot(msg: str, s: Session, notes: list[str]):
         return _ask_sector(s, show_list=True)
     if _YES.match(msg) and s.suggested_sector:
         _apply_sector(s, s.suggested_sector, notes)
+        return None
+    from .investment import unread_clarification, with_reply
+    several = with_reply(s.original_question or "", msg)      # annual real investment is analysed in every sector of the answer
+    if several and several[1]:
+        return _clarify(s.original_question, unread_clarification(*several, el), "sector", s)
+    if several:
+        s.sectors = several[0]
+        s.sector = s.section = s.suggested_sector = s.pending_clarification = s.last_fuzzy = None
+        s.sector_locked = False
+        s.answered_clarifications += 1
+        s.last_assumptions = [a for a in s.last_assumptions if a != "sector"]
+        _log(s, "sector", ", ".join(s.sectors), "asked", "your answer (several sectors)")
         return None
     hit = resolve_sector(msg)
     if hit:
@@ -349,6 +361,8 @@ def _run(s: Session, quarter: str, on_progress, answer_fn, notes: list[str],
     reused_sector = False
     while True:
         extra_kw = {"context": context} if context is not None else {}      # only discussion-only turns read it
+        if s.sectors:                         # the user's answer named several: they come before the words of the question
+            extra_kw["multi_sector"] = {"sectors": s.sectors, "scope": "sections"}
         r = answer_fn(s.original_question, sector=s.sector, quarter=quarter, on_progress=on_progress,
                       home_country=s.home_country, skill_id=s.skill_id, sector_locked=s.sector_locked,
                       no_home=bool(s.fail_counts.get("no_home")), product_text=s.product_text or None,
@@ -385,13 +399,13 @@ def _run(s: Session, quarter: str, on_progress, answer_fn, notes: list[str],
         notes.append(confirm_line(s.last_fuzzy, _home_label(s.home_country, el_), el_))
         s.hint_confirm = False
     # provenance of a sector the question itself supplied (explicit letter/label, or a product word)
-    if r.get("skill_id") not in _MANY_SECTORS and not any(e["slot"] == "sector" for e in s.slot_log):
+    if r.get("skill_id") not in _MANY_SECTORS and len(r.get("sectors_used") or []) < 2 and not any(e["slot"] == "sector" for e in s.slot_log):
         # (an all-sectors answer has no single sector to record: never carry one into the session)
         from .router import extract_sectors
         named = extract_sectors(s.original_question or "")
         ran = r.get("sectors_used")
         if ran is not None:                       # what was analysed decides what is announced, not the question's words
-            named = [x for x in named if x in ran]
+            named = [x for x in named if x in ran] or [x for x in ran if x == (s.suggested_sector or {}).get("sector")]
         hint = s.suggested_sector if s.suggested_sector and named and s.suggested_sector["section"] == named[0][0] else None
         if hint and named and not s.answered_clarifications:       # a product word: confirm in ONE line, proceed
             s.sector, s.section = named[0], hint["section"]
