@@ -409,11 +409,11 @@ the merged commit, for example in Cloud Shell.
     bash engine/release.sh promote      # only after a passing candidate; asks for the word "promote" before moving traffic
     bash engine/release.sh rollback     # back to the revision that served before
 
-`candidate` trusts its own tag URL through `KAIROS_ALLOWED_SERVICE_URLS`, so that it runs its own jobs. `promote` checks that
-the candidate was asked every question of `tests/accept_answers.py` and passed, deploys the same image digest without that
-variable, checks that it is gone, moves the traffic and asks the questions again on the serving revision.
-`KAIROS_SERVICE_URL` is already set in production, because durable jobs need it, and is left as it is. No secret, bucket,
-scheduler or queue is changed.
+`candidate` trusts its own tag URL through `KAIROS_ALLOWED_SERVICE_URLS`, so that it runs its own jobs. `promote` deploys
+the same image digest without that variable, checks that it is gone, moves the traffic and asks the questions again on
+the serving revision. Both steps read the questions of this commit from `tests/accept_answers.py --list` and go on only
+when each of them was asked once, no other was, and every check passed. `KAIROS_SERVICE_URL` is already set in
+production, because durable jobs need it, and is left as it is. No secret, bucket, scheduler or queue is changed.
 
 Evidence (questions, answers, identifiers, hashes, the result of each check) stays in `~/kairos-release`; the key is
 never stored. The acceptance run talks to the service itself. It cannot go through the public site, whose proxy

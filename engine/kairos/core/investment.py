@@ -11,9 +11,10 @@ sectors it is about, runs the analyses, and writes the lines of the answer from 
   * no sector                    the existing question about the sector. "Which sectors", "sectors" and a request for every workflow mean all
   * "labour" and no measure of it, or a kind of asset without a series of its own: ``clarification``. Nothing is chosen for the user
 
-Investment is in national currency. The correlation of levels, the Granger test and a trend of the EU mean would mostly compare the
-size of currencies, so none of them is reported. What is reported does not depend on the currency: the trend growth of each country
-(the measure and the period of ``capital_labour``) and its median, the correlation of growth rates, the elasticity within countries.
+There is one calculation: ``var_analysis.analyze_variables`` for one sector, called once for each cell. This module adds no statistic. It
+copies what does not depend on the currency: for a pair the correlation of annual growth rates and the elasticity within countries with
+its R², for investment alone the growth rate of each country. Investment is in national currency, so the correlation of levels, the
+Granger test and the trend of the EU mean, which would mostly compare the size of currencies, are not reported, and the answer says so.
 """
 from __future__ import annotations
 
@@ -38,14 +39,36 @@ _BUSINESS = re.compile(r"\bopportunit\w+|\bdecisions?\b|ευκαιρί\w+|απ[�
 _UNREAD = re.compile(r"\b(?:κλάδ(?:οι|ους|ων)|[Ss]ectors)\s+[«\"(]?[A-ZΑ-Ω]\w?(?!\w)")      # "στους κλάδους Α και Ε" in Greek letters: named, and not read
 _MANY = re.compile(r"\bκλάδ(?:οι|ους|ων)\b|\bτομ(?:είς|έων)\b|\bsectors\b|\bindustries\b", re.I)
 _EACH = re.compile(r"\bανά\s+(?:κλάδο|τομέα)\b|\b(?:by|per)\s+(?:sector|industry)\b", re.I)      # all of them
-_REAL = ("πραγματικές επενδύσεις", "real investment")
-_NAMES = {"EMP": ("απασχόληση", "employment"), "H_EMP": ("ώρες εργασίας", "hours worked"), "VA_Q": ("πραγματική προστιθέμενη αξία", "real value added"),
-          "GO_Q": ("πραγματική παραγωγή", "real gross output"), "II_Q": ("πραγματικές ενδιάμεσες εισροές", "real intermediate inputs"),
-          "COMP": ("αμοιβές εργασίας σε τρέχουσες τιμές", "labour compensation in current prices"),
-          "K_GFCF": ("απόθεμα κεφαλαίου σε τρέχουσες τιμές", "capital stock in current prices")}
+# the name, in English, and in Greek after "of" and after "with respect to"
+_REAL = ("πραγματικές επενδύσεις", "real investment", "των επενδύσεων", "τις επενδύσεις")
+_NAMES = {"EMP": ("απασχόληση", "employment", "της απασχόλησης", "την απασχόληση"), "H_EMP": ("ώρες εργασίας", "hours worked", "των ωρών εργασίας", "τις ώρες εργασίας"),
+          "VA_Q": ("πραγματική προστιθέμενη αξία", "real value added", "της πραγματικής προστιθέμενης αξίας", "την πραγματική προστιθέμενη αξία"),
+          "GO_Q": ("πραγματική παραγωγή", "real gross output", "της πραγματικής παραγωγής", "την πραγματική παραγωγή"),
+          "II_Q": ("πραγματικές ενδιάμεσες εισροές", "real intermediate inputs", "των πραγματικών ενδιάμεσων εισροών", "τις πραγματικές ενδιάμεσες εισροές"),
+          "COMP": ("αμοιβές εργασίας σε τρέχουσες τιμές", "labour compensation in current prices", "των αμοιβών εργασίας", "τις αμοιβές εργασίας"),
+          "K_GFCF": ("απόθεμα κεφαλαίου σε τρέχουσες τιμές", "capital stock in current prices", "του αποθέματος κεφαλαίου", "το απόθεμα κεφαλαίου")}
+# what each figure is, and how ``analyze_variables`` computes it
+PAIR = ("growth_correlation", "fe_loglog_elasticity", "fe_within_r2")
+METHOD = {"growth_correlation": "Pearson correlation of annual growth rates. Each rate is computed inside one country, and the rates of all countries of this one sector enter it. No levels and no sectors are pooled",
+          "fe_loglog_elasticity": "least squares on logarithms with country fixed effects, first variable on the second",
+          "fe_within_r2": "share of the variation within countries that the same regression explains",
+          "cagr": "compound annual growth rate of each country on its own, first to last year"}
+_STAT_UNITS = {"growth_correlation": "no unit, -1 to 1", "fe_loglog_elasticity": "% change of the first variable for a 1% change of the second", "fe_within_r2": "share, 0 to 1",
+               "cagr": "growth per year, as a fraction"}
 OUTPUTS = {"EMP": "investment_employment", "H_EMP": "investment_hours", None: "investment_growth"}
 ASKED = {"labour": ("η ερώτηση δεν λέει αν η σύγκριση είναι με την απασχόληση ή με τις ώρες εργασίας", "the question does not say whether the comparison is with employment or with hours worked"),
          "asset": ("το είδος παγίων που ζητήθηκε δεν αντιστοιχεί σε μία σειρά επενδύσεων", "the kind of asset asked for is not one investment series")}
+# asked for by name, and not reported for a series in national currency: (item, words, label, reason)
+_MOVED = r"(?:αυξ[ήάα]\w+|αύξησ\w+|μει[ώω]\w+|μείωσ\w+|υποχ[ώω]ρ\w+|τάσ(?:η|ης|εις)|ros[ei]\w*|rising|grew|fell|fall\w*|declin\w+|increas\w+|decreas\w+|trends?)"
+_NOT_GIVEN = (
+    ("sector_growth_of_investment", re.compile(rf"\b{_MOVED}\b[^.;!?\n]{{0,60}}\b(?:επενδύσ|invest)|\b(?:επενδύσ|invest)\w*[^.;!?\n]{{0,60}}\b{_MOVED}\b", re.I),
+     ("αύξηση ή μείωση των πραγματικών επενδύσεων ενός ολόκληρου κλάδου", "rise or fall of real investment of a whole sector"),
+     ("η ροή δίνει ρυθμούς ανά χώρα, όχι έναν ρυθμό για ολόκληρο κλάδο· ο μέσος όρος των χωρών θα ένωνε εθνικά νομίσματα",
+      "the workflow gives rates by country, not one rate for a whole sector; a mean of the countries would pool national currencies")),
+    ("granger_test_of_investment", re.compile(r"granger", re.I), ("έλεγχος Granger για πραγματικές επενδύσεις", "Granger test for real investment"),
+     ("στηρίζεται σε μέσο όρο χωρών, που θα ένωνε εθνικά νομίσματα", "it rests on a mean of countries, which would pool national currencies")),
+    ("level_correlation_of_investment", re.compile(r"συσχέτισ\w+\s+(?:των\s+)?επιπέδων|(?:correlation\s+(?:of|in)\s+levels|level\s+correlation)", re.I),
+     ("συσχέτιση επιπέδων για πραγματικές επενδύσεις", "correlation of levels for real investment"), ("θα ένωνε επίπεδα σε εθνικά νομίσματα", "it would pool levels in national currencies")))
 
 
 # ------------------------------------------------------------------ the request
@@ -54,8 +77,8 @@ def read(question: str) -> dict[str, Any] | None:
     annual real investment."""
     from .workflow_plan import asks, names_real_investment
     q = asks(question)
-    code = _code(q)                # "Iq_GFCF and EMP in sectors F and M". For one sector a request by code stays the analysis it was
-    if not names_real_investment(question) and not (code and scope(question) == "many"):
+    code = _code(q)                               # "Iq_GFCF and EMP in sectors F and M"
+    if not names_real_investment(question) and not code:
         return None
     labour = [v for v, rx in _LABOUR if rx.search(q)]
     asset = code or next((c for c, (rx, _) in _ASSETS.items() if rx.search(q)), None)
@@ -77,14 +100,24 @@ def alone(question: str) -> bool:
     return bool(read(question)) and not set(named_workflows(question)) - {"variable_analysis"} and not is_advice(question) and not _BUSINESS.search(question)
 
 
-def measures(question: str, request: dict[str, Any]) -> list[str | None]:
-    """What investment is paired with: the measures of labour, else the other variables of a question about investment only (in a larger
-    request they may belong to another workflow). [None]: with nothing, so its own growth is reported."""
+def variables(question: str, request: dict[str, Any]) -> list[list[str]]:
+    """What ``analyze_variables`` is asked in each sector: investment with each measure of labour, else with the other variables of a
+    question about investment only (in a larger request they may belong to another workflow), else alone. The elasticity is that of the
+    first variable with respect to the second, so the order is the one the application already had for the same words or codes."""
+    i = request["investment"]
     if request["labour"]:
-        return request["labour"]
+        return [[i, v] for v in request["labour"]]
     from ..data.variables import extract_variable_codes
-    others = [c for c in extract_variable_codes(question, max_vars=99) if not c.startswith(("I_", "Iq_"))] if alone(question) else []
-    return others or [None]
+    found = extract_variable_codes(question, max_vars=99) if alone(question) else []
+    others = [c for c in found if not c.startswith(("I_", "Iq_"))]
+    return [[i, c] if i in found and found.index(i) < found.index(c) else [c, i] for c in others] or [[i]]
+
+
+def not_given(question: str, el: bool) -> list[tuple[str, str, str]]:
+    """(item, label, reason) for what the question asks of real investment by name and the answer leaves out because of the currencies."""
+    from .workflow_plan import asks
+    q, k = asks(question), 0 if el else 1
+    return [(item, label_[k], why[k]) for item, rx, label_, why in _NOT_GIVEN if rx.search(q)]
 
 
 def sectors(question: str) -> list[str]:
@@ -218,53 +251,36 @@ def clarification(question: str, el: bool) -> str:
 
 
 # ------------------------------------------------------------------ the analyses
-def _trends(frames: list[Any]) -> dict[str, tuple[float, ...]]:
-    """{country: trend growth of each series}, over the years of the common period in which all of them are observed and positive."""
-    from . import capital_labour as CL
-    m = frames[0].rename(columns={"value": "v0"})
-    for i, f in enumerate(frames[1:], 1):
-        m = m.merge(f.rename(columns={"value": f"v{i}"}), on=["country", "year"])
-    cols = [f"v{i}" for i in range(len(frames))]
-    m = m[m["year"].between(*CL.DEFAULT_PERIOD) & (m[cols] > 0).all(axis=1)]
-    return {c: tuple(CL._trend(g["year"].to_numpy(float), g[v].to_numpy(float)) for v in cols) for c, g in m.groupby("country") if len(g) >= CL.MIN_YEARS}
+def _analyse(codes: list[str], sector: str) -> dict[str, Any]:
+    """One cell: the single-sector analysis of the application, and what this answer copies from it."""
+    from .var_analysis import analyze_variables
+    r = analyze_variables(codes, sector=sector)
+    if r.get("error"):
+        return {"error": r["error"]}
+    out = {k: r.get(k) for k in ((*PAIR, "n_obs", "n_countries", "years") if len(codes) == 2 else ("cagr_top5", "cagr_bottom5", "n_countries", "years"))}
+    if all(out[k] is None for k in PAIR[:2]) if len(codes) == 2 else not out["cagr_top5"]:
+        return {"error": "too few positive observations for an estimate"}
+    counts = {"country_years": r["n_obs"], "elasticity": r["n_loglog"]} if len(codes) == 2 else {}
+    figures = PAIR if len(codes) == 2 else ("cagr",)
+    return {**out, "period": [int(y) for y in r["years"].split("-")], "observations": {**counts, "countries": r["n_countries"]}, "method": {k: METHOD[k] for k in figures},
+            "units": {**{c: unit(c) for c in codes}, **{k: _STAT_UNITS[k] for k in figures}}}
 
 
-def _median(xs: list[float]) -> float | None:
-    from . import capital_labour as CL
-    return round(CL._median(xs), 5) if len(xs) >= CL.MIN_COUNTRIES else None
+def unit(code: str) -> str:
+    """The unit of a series of the EU KLEMS workbooks (docs/integrated_request.md says how it was checked)."""
+    if code.startswith("H_"):
+        return "thousand hours"
+    if code.startswith("EMP"):
+        return "thousand persons"
+    if code.startswith("Ip_") or code.endswith("_PI"):
+        return "price index, 2020 = 100"
+    volume = code.startswith(("Iq_", "Kq_")) or code.endswith("_Q")
+    return "million units of national currency, " + ("chain-linked volume, reference year 2020" if volume else "previous year's prices" if "pyp" in code.lower() else "current prices")
 
 
-def _analyse(investment: str, measure: str | None, sector: str) -> dict[str, Any]:
-    from . import var_analysis as VA
-    # the elasticity is that of the first with respect to the second: of investment for labour, of the other variable otherwise
-    codes = [investment] if measure is None else [investment, measure] if measure in OUTPUTS else [measure, investment]
-    out: dict[str, Any] = {}
-    if measure is not None:
-        r = VA.analyze_variables(codes, sector=sector)
-        if r.get("error"):
-            return {"error": r["error"]}
-        out = {k: r.get(k) for k in ("growth_correlation", "fe_loglog_elasticity", "fe_within_r2", "n_obs", "n_loglog", "n_countries", "years")}
-        if out["growth_correlation"] is None and out["fe_loglog_elasticity"] is None:
-            return {"error": "too few positive observations for an estimate"}
-    frames = [VA.load_variable(c, sector) for c in codes]
-    if any(f is None or f.empty for f in frames):
-        return out or {"error": f"variable '{codes[0]}' not found for sector {sector}"}
-    rates = _trends(frames)
-    if measure is not None:
-        i = codes.index(investment)
-        return {**out, "investment_trend": _median([t[i] for t in rates.values()]), "measure_trend": _median([t[1 - i] for t in rates.values()]), "n_countries_trend": len(rates)}
-    trend = _median([t[0] for t in rates.values()])
-    if trend is None:
-        return {"error": "too few countries with enough positive observations for a trend"}
-    order = sorted(rates, key=lambda c: rates[c][0])
-    return {"investment_trend": trend, "n_countries_trend": len(rates), "lowest": order[0], "lowest_trend": round(rates[order[0]][0], 5), "highest": order[-1],
-            "highest_trend": round(rates[order[-1]][0], 5), "by_country": {c: round(rates[c][0], 5) for c in reversed(order)}}
-
-
-def run(investment: str, wanted: list[str | None], codes: list[str], on_progress: Callable[[int, int, str], None] | None = None) -> dict[str, Any]:
-    """One analysis for each sector and each measure. One that fails is recorded with its reason and never stops the others.
+def run(investment: str, wanted: list[list[str]], codes: list[str], on_progress: Callable[[int, int, str], None] | None = None) -> dict[str, Any]:
+    """One analysis for each sector and each list of variables. One that fails is recorded with its reason and never stops the others.
     ``on_progress(done, total, name)`` is called before each sector and may raise to stop the run."""
-    from .capital_labour import DEFAULT_PERIOD
     from .obs import fields, get_logger
     from .resilience_all import resolve_requested
     asked, unsupported = resolve_requested(codes)
@@ -272,21 +288,22 @@ def run(investment: str, wanted: list[str | None], codes: list[str], on_progress
     for n, sector in enumerate(asked):
         if on_progress:
             on_progress(n, len(asked), f"sector {sector}")
-        for m in wanted:
+        for vs in wanted:
+            r: dict[str, Any]
             if sector in unsupported:
-                r = {"error": "the code is not one of the sections or sub-sector bands of the application"}
+                r = {"error": "the code is not one of the sections or sub-sector bands of the application", "reason_code": "CLARIFICATION_REQUIRED"}
             else:
                 try:
-                    r = _analyse(investment, m, sector)
-                except Exception as e:  # noqa: BLE001 - reported for this sector and pair
-                    get_logger("investment").exception("investment analysis failed", extra=fields(sector=sector, measure=m or "none", error_type=type(e).__name__))
+                    r = _analyse(vs, sector)
+                except Exception as e:  # noqa: BLE001 - reported for this cell
+                    get_logger("investment").exception("investment analysis failed", extra=fields(sector=sector, variables=" ".join(vs), error_type=type(e).__name__))
                     r = {"error": f"the analysis stopped with an error ({type(e).__name__})"}
-            rows.append({"sector": sector, "output": OUTPUTS.get(m) or f"investment_{str(m).lower()}", "measure": m, **r})
+            measure = next((v for v in vs if v != investment), None)
+            rows.append({"sector": sector, "output": OUTPUTS.get(measure) or f"investment_{str(measure).lower()}", "measure": measure, "variables": list(vs), **r})
     done = [s for s in asked if any(r["sector"] == s and "error" not in r for r in rows)]
-    failed = [{"sector": s, "reason": next(r["error"] for r in rows if r["sector"] == s)} for s in asked if s not in done]
-    return {"mode": "investment", "status": "complete" if len(done) == len(asked) and not any("error" in r for r in rows) else "partial" if done else "failed",
-            "investment": investment, "trend_period": list(DEFAULT_PERIOD), "requested_sectors": asked, "completed_sectors": done, "failed_sectors": failed, "analyses": rows,
-            **({} if done else {"error": failed[0]["reason"]})}
+    return {"mode": "investment", "status": "complete" if not any("error" in r for r in rows) else "partial" if done else "failed",
+            "investment": investment, "requested_sectors": asked, "completed_sectors": done, "failed_sectors": [s for s in asked if s not in done], "analyses": rows,
+            **({} if done else {"error": rows[0]["error"]})}
 
 
 # ------------------------------------------------------------------ the results, for the contract and the request plan
@@ -301,81 +318,60 @@ def several(va: dict[str, Any]) -> bool:
 
 
 def key(r: dict[str, Any], va: dict[str, Any]) -> str:
-    """The id of one output: the pair, and the sector when there are several."""
+    """The id of one cell, with a result or without: the pair, and the sector when there are several."""
     return f"{r['output']} [{r['sector']}]" if several(va) else r["output"]
 
 
+def _name(code: str) -> tuple[str, str, str, str]:
+    from ..data.variables import describe_variable
+    if code.startswith("Iq_"):
+        return _REAL
+    return _NAMES.get(code) or (f"{describe_variable(code)} ({code})", f"{describe_variable(code)} ({code})", f"του {code}", f"το {code}")
+
+
 def name(r: dict[str, Any], el: bool) -> str:
-    i, m = 0 if el else 1, r["measure"]
-    if m is None:
-        return _REAL[i]
-    if m not in _NAMES:
-        from ..data.variables import describe_variable
-        other = f"{describe_variable(m)} ({m})"
-    else:
-        other = _NAMES[m][i]
-    return (" και " if el else " and ").join([_REAL[i], other] if m in OUTPUTS else [other, _REAL[i]])
+    return (" και " if el else " and ").join(_name(c)[0 if el else 1] for c in r["variables"])
 
 
 def label(r: dict[str, Any], va: dict[str, Any], el: bool) -> str:
     return name(r, el) + (f", {'κλάδος' if el else 'sector'} {r['sector']}" if several(va) else "")
 
 
-def failures(part: dict[str, Any], el: bool) -> list[tuple[str, str, str]]:
-    """(id, label, the module's reason) for each sector without any result, and for each pair without one beside others that have it."""
+def failures(part: dict[str, Any], el: bool) -> list[tuple[str, str, str, str | None]]:
+    """(id, label, the module's reason, its reason code when it is known) for each cell without a result."""
     va = result_of(part)
-    if not va:
-        return []
-    gone = {f["sector"]: f["reason"] for f in va["failed_sectors"]}
-    out = [(s, f"{'πραγματικές επενδύσεις' if el else 'real investment'}, {'κλάδος' if el else 'sector'} {s}", why) for s, why in gone.items()]
-    return out + [(f"{r['sector']}, {r['output']}" if several(va) else r["output"], label(r, va, el), r["error"]) for r in va["analyses"] if "error" in r and r["sector"] not in gone]
+    return [(key(r, va) if several(va) else f"variable_analysis [{r['output']}]", label(r, va, el), r["error"], r.get("reason_code")) for r in va.get("analyses") or [] if "error" in r]
 
 
 def values(r: dict[str, Any]) -> dict[str, Any]:
-    """What the answer reports for one analysis, copied from its result."""
-    return {k: v for k, v in r.items() if k not in ("output", "measure", "by_country", "error")}
+    """The structured result of one cell: what the answer reports, and what it is."""
+    return {k: v for k, v in r.items() if k not in ("output", "measure", "error", "reason_code")}
 
 
 # ------------------------------------------------------------------ the text
-def line(r: dict[str, Any], va: dict[str, Any], el: bool) -> str:
-    """The line of one analysis. The request plan looks for these very words in the answer (request_plan.py)."""
-    from . import nace
-    from .greek_text import _g, country, num, sector_name
+def _rates(rates: dict[str, float], el: bool) -> str:
+    from .greek_text import _g, country
     from ..data.loader import _EUROSTAT2_TO_ISO3
-    g = _g if el else (lambda x: f"{100 * x:+.2f}%")
-    n = num if el else (lambda x: "n/a" if x is None else str(x))
-    many = several(va)
-    head = (f"κλάδος {r['sector']} ({sector_name(r['sector'])}), " if el else f"sector {nace.describe(r['sector'])}, ") if many else ""
+    return ", ".join(f"{country(_EUROSTAT2_TO_ISO3.get(c, c))} {_g(x)}" if el else f"{c} {100 * x:+.2f}%" for c, x in rates.items())
+
+
+def line(r: dict[str, Any], va: dict[str, Any], el: bool) -> str:
+    """The line of one cell, the same for one sector and for many. The request plan looks for these very words in the answer."""
+    from . import nace
+    from .greek_text import num, sector_name
+    head = (f"κλάδος {r['sector']} ({sector_name(r['sector'])}), " if el else f"sector {nace.describe(r['sector'])}, ") if several(va) else ""
     if r["measure"] is None:
-        who = (lambda c: country(_EUROSTAT2_TO_ISO3.get(c, c))) if el else str
-        return (f"{head}{name(r, True)}: ρυθμός τάσης {g(r['investment_trend'])} ({r['n_countries_trend']} χώρες), από {g(r['lowest_trend'])} ({who(r['lowest'])}) έως {g(r['highest_trend'])} ({who(r['highest'])})" if el else
-                f"{head}{name(r, False)}: trend growth {g(r['investment_trend'])} ({r['n_countries_trend']} countries), from {g(r['lowest_trend'])} ({who(r['lowest'])}) to {g(r['highest_trend'])} ({who(r['highest'])})")
-    trends = ""
-    if r.get("investment_trend") is not None:
-        a, b = (r["investment_trend"], r["measure_trend"]) if r["measure"] in OUTPUTS else (r["measure_trend"], r["investment_trend"])
-        trends = f"ρυθμοί τάσης {g(a)} και {g(b)} ({r['n_countries_trend']} χώρες)· " if el else f"trend growth {g(a)} and {g(b)} ({r['n_countries_trend']} countries); "
-    used = r.get("n_loglog")                      # a logarithm needs positive values
-    size = f"n={r['n_obs']}" + ("" if used in (None, r["n_obs"]) else f", {'ελαστικότητα με' if el else 'elasticity with'} n={used}")
-    years = str(r["years"]).replace("-", "–")
-    return (f"{head}{name(r, True)}: {trends}συσχέτιση {n(r['growth_correlation'])}· ελαστικότητα {n(r['fe_loglog_elasticity'])} με R² {n(r['fe_within_r2'])} ({years}, {size}, {r['n_countries']} χώρες)" if el else
-            f"{head}{name(r, False)}: {trends}correlation {n(r['growth_correlation'])}; elasticity {n(r['fe_loglog_elasticity'])} with R² {n(r['fe_within_r2'])} ({years}, {size}, {r['n_countries']} countries)")
-
-
-_DIRECTIONS = (("capital_up_labour_down", "επενδύσεις πάνω και {} κάτω", "investment up and {} down"), ("capital_up_labour_up", "και τα δύο πάνω", "both up"),
-               ("capital_down_labour_down", "και τα δύο κάτω", "both down"), ("capital_down_labour_up", "επενδύσεις κάτω και {} πάνω", "investment down and {} up"),
-               ("indeterminate", "χωρίς σαφή κατεύθυνση", "no clear direction"))
-
-
-def _directions(rows: list[dict[str, Any]], measure: str, el: bool) -> str:
-    """The sectors by the direction of the two median trends, with the tolerance of ``capital_labour``."""
-    from .capital_labour import classify
-    by: dict[str, list[str]] = {}
-    for r in rows:
-        if r["measure"] == measure:
-            by.setdefault(classify(r.get("investment_trend"), r.get("measure_trend")), []).append(r["sector"])
-    what = _NAMES[measure][0 if el else 1]
-    bits = [f"{(a if el else b).format(what)} ({', '.join(by[k])})" for k, a, b in _DIRECTIONS if k in by]
-    return (f"Κατεύθυνση των ρυθμών τάσης για επενδύσεις και {what}: " if el else f"Direction of the trend growth of investment and {what}: ") + ("· " if el else "; ").join(bits) + "."
+        slow = dict(reversed(r["cagr_bottom5"].items()))
+        return (f"{head}{name(r, True)} ({r['years'].replace('-', '–')}, {r['n_countries']} χώρες): μέσος ετήσιος ρυθμός ανά χώρα, ταχύτερη αύξηση {_rates(r['cagr_top5'], True)}· βραδύτερη {_rates(slow, True)}" if el else
+                f"{head}{name(r, False)} ({r['years']}, {r['n_countries']} countries): average growth per year by country, fastest {_rates(r['cagr_top5'], False)}; slowest {_rates(slow, False)}")
+    n = num if el else (lambda x: "n/a" if x is None else str(x))
+    first, second = (_name(c) for c in r["variables"])
+    used = r["observations"]["elasticity"]        # a logarithm needs positive values
+    fewer = "" if used == r["n_obs"] else f" (n={used})"
+    return (f"{head}{name(r, True)} ({r['years'].replace('-', '–')}, n={r['n_obs']}, {r['n_countries']} χώρες): συσχέτιση ετήσιων ρυθμών μεταβολής {n(r['growth_correlation'])}· "
+            f"ελαστικότητα {first[2]} ως προς {second[3]}, μέσα στην ίδια χώρα, {n(r['fe_loglog_elasticity'])} με R² {n(r['fe_within_r2'])}{fewer}" if el else
+            f"{head}{name(r, False)} ({r['years']}, n={r['n_obs']}, {r['n_countries']} countries): correlation of annual growth rates {n(r['growth_correlation'])}; "
+            f"elasticity of {first[1].removeprefix('real ') if first is _REAL else first[1]} with respect to {second[1]}, within countries, {n(r['fe_loglog_elasticity'])} with R² {n(r['fe_within_r2'])}{fewer}")
 
 
 def text(va: dict[str, Any], el: bool) -> str:
@@ -386,55 +382,54 @@ def text(va: dict[str, Any], el: bool) -> str:
     paired = any(r["measure"] is not None for r in rows)
     code = va["investment"]
     asset = "" if code == "Iq_GFCF" else f" {'σε' if el else 'in'} {_ASSETS[code][1][0 if el else 1]}" if code in _ASSETS else f" ({code})"
-    p0, p1 = va["trend_period"]
-    measured = [m for m in OUTPUTS if m and any(r["measure"] == m for r in rows)]
     # in the order of the pairs, so that the sectors of one pair stand together
-    ordered = [r for o in dict.fromkeys(r["output"] for r in rows) for r in rows if r["output"] == o]
-    sizes = sorted({r.get("n_countries") or r["n_countries_trend"] for r in rows})
+    lines = [f"• {line(r, va, el)}." for o in dict.fromkeys(r["output"] for r in rows) for r in rows if r["output"] == o]
+    sizes = sorted({r["n_countries"] for r in rows})
     if el:
         L = [f"Ετήσιες πραγματικές επενδύσεις{asset} " + (f"σε {len(secs)} κλάδους" if len(secs) > 1 else f"στον κλάδο {secs[0]} ({sector_name(secs[0])})")
-             + ", EU KLEMS. Είναι η ροή κάθε έτους σε όγκο, όχι το απόθεμα κεφαλαίου." + (" Κάθε κλάδος και κάθε ζεύγος αναλύθηκε χωριστά." if many and paired else " Κάθε κλάδος αναλύθηκε χωριστά." if many else ""),
-             f"Ρυθμός τάσης: ετήσιος, {p0}–{p1}, διάμεσος των χωρών." + (" Συσχέτιση: των ετήσιων ρυθμών μεταβολής. Ελαστικότητα: του πρώτου μεγέθους ως προς το δεύτερο, μέσα στην ίδια χώρα." if paired else ""),
-             *[f"• {line(r, va, True)}." for r in ordered], *([_directions(rows, m, True) for m in measured] if many else [])]
-        if paired:
-            L.append("Οι ρυθμοί κάθε ζεύγους αφορούν τις χώρες και τα έτη με τιμές και για τα δύο μεγέθη. Γι’ αυτό μπορεί να διαφέρουν από τον ρυθμό του ίδιου μεγέθους σε άλλη ροή.")
+             + ", EU KLEMS. Είναι η ροή κάθε έτους σε όγκο, όχι το απόθεμα κεφαλαίου.", *lines]
+        if many:
+            L.append("Κάθε κλάδος" + (" και κάθε ζεύγος αναλύθηκε χωριστά. Οι ρυθμοί μεταβολής υπολογίζονται μέσα σε κάθε χώρα, και η συσχέτιση είναι μία ανά κλάδο. Δεν ενώνονται επίπεδα σε εθνικά νομίσματα ούτε κλάδοι μεταξύ τους." if paired else " αναλύθηκε χωριστά."))
         if many and len(sizes) > 1:
             L.append(f"Το δείγμα διαφέρει ανά κλάδο, από {sizes[0]} έως {sizes[-1]} χώρες, άρα οι κλάδοι δεν συγκρίνονται στο ίδιο σύνολο χωρών.")
-        L += ["Οι σειρές είναι παρατηρούμενα στοιχεία. " + ("Συσχετίσεις και ελαστικότητες είναι διερευνητικές εκτιμήσεις." if paired else "Ο ρυθμός τάσης είναι περιγραφικός."),
-              ("Δεν δίνονται συσχέτιση επιπέδων, έλεγχος Granger και κοινή ευρωπαϊκή τάση" if paired else "Δεν δίνεται κοινή ευρωπαϊκή τάση") + ", γιατί οι επενδύσεις είναι σε εθνικό νόμισμα."
-              + (" Τα μεγέθη περιγράφουν κοινή κίνηση, όχι αιτία, υποκατάσταση ή αυτοματοποίηση." if paired else "")]
+        if many and paired:
+            L.append("Οι σειρές είναι παρατηρούμενα στοιχεία. Συσχετίσεις και ελαστικότητες είναι διερευνητικές εκτιμήσεις.")
+        L.append("Δεν δίνονται κοινή ευρωπαϊκή τάση και σύγκριση επιπέδων ανάμεσα σε χώρες, γιατί οι επενδύσεις είναι σε εθνικό νόμισμα. Ο ρυθμός συγκρίνει μόνο το πρώτο και το τελευταίο έτος." if not paired else
+                 f"Δεν δίνονται συσχέτιση επιπέδων{', έλεγχος Granger και κοινή ευρωπαϊκή τάση' if many else ' και έλεγχος Granger'}, γιατί οι επενδύσεις είναι σε εθνικό νόμισμα. Τα μεγέθη περιγράφουν κοινή κίνηση, όχι αιτία, υποκατάσταση ή αυτοματοποίηση.")
     else:
         L = [f"Annual real investment{asset} in " + (f"{len(secs)} sectors" if len(secs) > 1 else f"sector {nace.describe(secs[0])}")
-             + ", EU KLEMS. It is the flow of each year in volume, not the capital stock." + (" Every sector and every pair was analysed separately." if many and paired else " Every sector was analysed separately." if many else ""),
-             f"Trend growth: per year, {p0}–{p1}, median across countries." + (" Correlation: of the annual growth rates. Elasticity: of the first quantity with respect to the second, within countries." if paired else ""),
-             *[f"• {line(r, va, False)}." for r in ordered], *([_directions(rows, m, False) for m in measured] if many else [])]
-        if paired:
-            L.append("The rates of a pair cover the countries and years with values of both quantities. They can differ from the rate of the same quantity in another workflow.")
+             + ", EU KLEMS. It is the flow of each year in volume, not the capital stock.", *lines]
+        if many:
+            L.append("Every sector" + (" and every pair was analysed separately. Growth rates are computed inside each country, and there is one correlation for each sector. No levels in national currencies and no sectors are pooled." if paired else " was analysed separately."))
         if many and len(sizes) > 1:
             L.append(f"The sample differs by sector, from {sizes[0]} to {sizes[-1]} countries, so the sectors are not compared on the same set of countries.")
-        L += ["The series are observed data. " + ("Correlations and elasticities are exploratory estimates." if paired else "The trend growth is descriptive."),
-              ("The correlation of levels, the Granger test and a common European trend are" if paired else "A common European trend is") + " not given, because investment is in national currency."
-              + (" These figures describe co-movement, not a cause, substitution or automation." if paired else "")]
+        if many and paired:
+            L.append("The series are observed data. Correlations and elasticities are exploratory estimates.")
+        L.append("A common European trend and a comparison of levels between countries are not given, because investment is in national currency. The rate compares only the first and the last year." if not paired else
+                 f"The correlation of levels{', the Granger test and a common European trend' if many else ' and the Granger test'} are not given, because investment is in national currency. "
+                 "These figures describe co-movement, not a cause, substitution or automation.")
     return "\n".join(L)
 
 
 def table(va: dict[str, Any], el: bool) -> Any:
-    """One row for each analysis; for the growth of one sector, one row for each country."""
+    """One row for each cell; for investment alone in one sector, one row for each country."""
     import pandas as pd
     from .resilience_all import sector_name
-    rows = [r for r in va["analyses"] if "error" not in r]
-    if not several(va) and rows and rows[0].get("by_country"):
-        return pd.DataFrame([{"country": c, "investment_trend": t} for c, t in rows[0]["by_country"].items()])
-    return pd.DataFrame([{"sector": r["sector"], "name": sector_name(r["sector"]), "pair": name(r, el), **{k: v for k, v in values(r).items() if k != "sector"}} for r in rows])
+    rows, many = [r for r in va["analyses"] if "error" not in r], several(va)
+    if rows[0]["measure"] is None:
+        if not many:
+            rates = {**rows[0]["cagr_bottom5"], **rows[0]["cagr_top5"]}
+            return pd.DataFrame([{"country": c, "cagr": x} for c, x in rates.items()]).sort_values("cagr", ascending=False)
+        ends = [(*list(r["cagr_top5"].items())[0], *list(r["cagr_bottom5"].items())[-1]) for r in rows]
+        return pd.DataFrame([{"sector": r["sector"], "name": sector_name(r["sector"]), "years": r["years"], "n_countries": r["n_countries"], "highest": a, "highest_cagr": x, "lowest": b, "lowest_cagr": y}
+                             for r, (a, x, b, y) in zip(rows, ends)])
+    fewer = any(r["observations"]["elasticity"] != r["n_obs"] for r in rows)
+    return pd.DataFrame([{**({"sector": r["sector"], "name": sector_name(r["sector"])} if many else {}), "pair": name(r, el), **{k: r[k] for k in (*PAIR, "n_obs", "n_countries", "years")},
+                          **({"n_elasticity": r["observations"]["elasticity"]} if fewer else {})} for r in rows])
 
 
 def public(va: dict[str, Any]) -> dict[str, Any]:
-    """The structured result as the API returns it."""
-    from ..data.variables import describe_variable
-    from .coverage import public_message
-    asset = _ASSETS.get(va["investment"])
-    return {**{k: va[k] for k in ("status", "trend_period", "requested_sectors", "completed_sectors")}, "variable": va["investment"],
-            "description": f"investment volume — {asset[1][1]}" if asset else describe_variable(va["investment"]),
-            "failed_sectors": [{**f, "reason": public_message(f["reason"])} for f in va["failed_sectors"]],
-            "results": [{"output": r["output"], "measure": r["measure"], **({"error": public_message(r["error"]), "sector": r["sector"]} if "error" in r else values(r))}
-                        for r in va["analyses"]]}
+    """The structured result as the API returns it: every cell, with a result or with the reason it has none."""
+    from .coverage import error_code, public_message
+    return {**{k: va[k] for k in ("status", "requested_sectors", "completed_sectors", "failed_sectors")}, "variable": va["investment"],
+            "results": [{"output": r["output"], **values(r), **({"error": public_message(r["error"]), "reason_code": r.get("reason_code") or error_code(r["error"])} if "error" in r else {})} for r in va["analyses"]]}

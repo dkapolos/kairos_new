@@ -303,8 +303,8 @@ def _summarize(result: dict) -> dict:
             el = out["language"] == "el"
             out["text"] = INV.text(va, el)
             out["table"] = INV.table(va, el)
-            if "country" in out["table"]:
-                out["chart"] = ("investment_trend", out["table"])
+            if "cagr" in out["table"]:
+                out["chart"] = ("cagr", out["table"])
             return out
         if "error" in va and "available" in va:
             avail = va["available"]

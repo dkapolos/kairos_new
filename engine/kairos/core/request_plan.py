@@ -180,7 +180,8 @@ def build(question: str, parts: list[dict[str, Any]], c: dict[str, Any], section
     rows: list[dict[str, Any]] = []
 
     def unmet(m: dict[str, Any], capability: str | None = None) -> None:
-        rows.append(_row(m["workflow"], m["label"], "result" if m["supported"] else "method", capability or m["workflow"].split(" [")[0], code=m["reason_code"], reason=m["reason"]))
+        held = _held_by(m["workflow"]) if m["supported"] else None
+        rows.append(_row(m["workflow"], m["label"], "result" if m["supported"] else "method", capability or held or m["workflow"].split(" [")[0], held, code=m["reason_code"], reason=m["reason"]))
 
     show = (done.get("showcase") or {}).get("showcase") or {}
     steps = {n: step_values(n, b.get("result")) for n, b in (show.get("blocks") or {}).items() if b.get("ok")}
@@ -188,7 +189,7 @@ def build(question: str, parts: list[dict[str, Any]], c: dict[str, Any], section
     for wf in c["requested_workflows"]:
         if wf in done:
             flow = INV.result_of(done[wf])                           # annual real investment: one output for each sector and pair, found by its own line
-            for r in flow.get("analyses") or []:                     # those without a result are listed further down
+            for r in flow.get("analyses") or []:                     # those without a result are listed further down, each with its reason
                 if "error" not in r:
                     rows.append(_row(INV.key(r, flow), INV.label(r, flow, el), "result", wf, wf, True, title(wf), re.escape(INV.line(r, flow, el)), INV.values(r)))
             for output, names, shown in () if flow else _SECTION_OUTPUTS.get(wf, ((wf, COV.LABELS[wf], ""),)):
@@ -217,7 +218,7 @@ def build(question: str, parts: list[dict[str, Any]], c: dict[str, Any], section
     listed = {r["requested_output"] for r in rows}
     for k, m in missing.items():
         if k not in listed:
-            unmet(m, _HELD_BY.get(k) if m["supported"] else None)
+            unmet(m)
     for s in c["applied_scenario_inputs"]:
         rows.append(_row(f"scenario:{s['parameter']}", s["label"], "scenario_input", "a workflow that takes this parameter", s["workflows"][0], True, None, s["label"], {"value": s["value"], "unit": s["unit"]}))
     for s in c["unapplied_scenario_inputs"]:
@@ -227,8 +228,11 @@ def build(question: str, parts: list[dict[str, Any]], c: dict[str, Any], section
     return rows
 
 
-# a quantity that is no workflow of its own: the workflow that has it
-_HELD_BY = {"investment_flows": "variable_analysis"}
+def _held_by(item: str) -> str | None:
+    """Annual real investment is no workflow of its own: the workflow that has it."""
+    return "variable_analysis" if item.startswith(("investment_", "variable_analysis [investment_")) else None
+
+
 # a workflow inside another one's own answer: the words that show its figure there
 _INSIDE = {"forecast_growth": r"ανάπτυξη|growth", "crisis_nowcast": r"κρίσης|crisis", "supply_chain_risk": r"εφοδι|προμηθευτ|suppl", "valuation_npv": r"NPV",
            "competition": r"ανταγωνισμ|παίγνι|compet|game", "institutions": r"μετάδοσ|transmission|institution"}

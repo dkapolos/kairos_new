@@ -42,9 +42,11 @@ accept() { # URL, folder, revision
   KAIROS_API_KEY=$(gcloud secrets versions access latest --secret=kairos-api-key --project "$PROJECT") \
     python3 "$ENGINE/tests/accept_answers.py" "$1" --out "$2" --revision "$3" --commit "$COMMIT"
 }
-passed() { # folder, revision. Every question of accept_answers.py was asked, and every check passed
-  [ -f "$1/manifest.json" ] && jq -e --arg r "$2" --arg c "$COMMIT" \
-    '.all_passed and .expected_revision==$r and .expected_commit==$c and (.questions|length)>0 and [.runs[].id]==.questions' "$1/manifest.json" >/dev/null
+passed() { # folder, revision. The questions of this commit, each of them once and no other, and every check of each one passed
+  local want; want=$(python3 "$ENGINE/tests/accept_answers.py" --list) || return 1
+  [ -f "$1/manifest.json" ] && jq -e --arg r "$2" --arg c "$COMMIT" --argjson want "$want" \
+    '.all_passed and .expected_revision==$r and .expected_commit==$c and ($want|length)>0 and ([.runs[].id]|sort)==($want|sort)
+     and all(.runs[]; (.checks|length)>0 and all(.checks[]; .passed))' "$1/manifest.json" >/dev/null
 }
 fresh() { local d="$1" n=1; while [ -e "$d-$n" ]; do n=$((n + 1)); done; echo "$d-$n"; }
 
@@ -71,7 +73,7 @@ candidate() {
 
   dir=$(fresh "$STATE/acceptance-candidate")
   say "Acceptance questions on $cand (evidence in $dir)"
-  accept "$url" "$dir" "$cand" || die "acceptance failed; production is unchanged. Send $dir/manifest.json"
+  accept "$url" "$dir" "$cand" && passed "$dir" "$cand" || die "acceptance failed or is not complete; production is unchanged. Send $dir/manifest.json"
   echo "$dir" > "$STATE/accepted"
   say "Candidate passed. Production is unchanged. Next: bash engine/release.sh promote"
 }
@@ -98,7 +100,7 @@ promote() {
 
   dir2=$(fresh "$STATE/acceptance-production")
   say "The same questions on the serving revision (evidence in $dir2)"
-  accept "https://$(host)" "$dir2" "$new" || die "$new serves but a check failed. To go back: bash engine/release.sh rollback"
+  accept "https://$(host)" "$dir2" "$new" && passed "$dir2" "$new" || die "$new serves but a check failed. To go back: bash engine/release.sh rollback"
   say "Serving: $new, commit $COMMIT. Rollback target: $(cat "$STATE/previous")"
 }
 

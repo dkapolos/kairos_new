@@ -167,7 +167,7 @@ def is_supported(workflow: str) -> bool:
     """Whether an item is something the application implements (an unsupported method has a label but no workflow)."""
     from .router import SKILL_BY_ID
     base = workflow.split(" [")[0]
-    return base in SKILL_BY_ID or base in ("model_confidence_set", "investment_flows")      # parts of bootstrap_mcs and of variable_analysis
+    return base in SKILL_BY_ID or base == "model_confidence_set" or base.startswith("investment_")      # parts of bootstrap_mcs and of variable_analysis
 
 
 def _missing(workflow: str, el: bool, reason: str | None = None, code: str | None = None, explicit: bool = True) -> dict[str, Any]:
@@ -285,6 +285,7 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
     covered: set[str] = set()
     analyzed: list[str] = []
     components: list[dict[str, Any]] = []
+    by_cell: set[str] = set()                                 # failed, and listed by what was asked of it
     outputs: dict[str, Any] | None = None
 
     def miss(workflow: str, reason: str | None = None, code: str | None = None, explicit: bool | None = None, **extra: Any) -> None:
@@ -304,14 +305,18 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
             miss("user_game", unsolved["error_el"] if el else unsolved["error"], unsolved["reason_code"], True,
                  **({"supported": False, "label": _LARGER[0 if el else 1], "kind": "unsupported"} if larger else {}))
             continue
+        cells = [(item, f"δεν έδωσε αποτέλεσμα («{public_message(why).rstrip('. ')}»)" if el else f"it gave no result (\"{public_message(why).rstrip('. ')}\")", code or error_code(why), what)
+                 for item, what, why, code in INV.failures(part, el)]       # annual real investment: each sector and pair without a result, and only that
+        for item, why, code, what in cells:
+            miss(item, why, code, True, label=what)
+        if err and cells:
+            by_cell.add(sid)
+            continue
         if err:
             miss(sid, err if crash or not el else f"η ροή δεν έδωσε αποτέλεσμα («{err.rstrip('. ')}»)", error_code(err, bool(crash)))
             continue
         executed.append(sid)
         analyzed += [s for s in secs if s not in analyzed]
-        for item, what, why in INV.failures(part, el):       # a sector, or a pair, without a result beside others that have it
-            why = public_message(why)
-            miss(f"{sid} [{item}]", f"δεν έδωσε αποτέλεσμα («{why.rstrip('. ')}»)" if el else f"it gave no result (\"{why.rstrip('. ')}\")", error_code(why), label=what)
         if sid == "user_game":
             outputs = _game_outputs(question, part["user_game"], el, miss)
         if sid == "competition":
@@ -362,7 +367,7 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
         requested.remove("resilience_all")
     inputs = SC.parse(question)
     for wf in requested:
-        if wf in covered:
+        if wf in covered or wf in by_cell:
             continue
         if clarify:
             miss(wf, "αναμένεται διευκρίνιση" if el else "waiting for a clarification", "CLARIFICATION_REQUIRED")
@@ -382,6 +387,8 @@ def build(question: str, result: dict[str, Any], el: bool, plan: dict[str, Any] 
             miss(wf)
         elif not given_flow:                      # the routing left it out
             miss(wf, explicit=True)
+    for item, what, why in INV.not_given(own, el) if given_flow else []:       # asked for by name, and not a figure of this analysis
+        miss(item, why, "UNSUPPORTED_METHOD", True, label=what)
     if cons["unsupported_components"] and not clarify:
         miss("subsector_comparison")
 

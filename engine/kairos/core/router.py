@@ -1396,7 +1396,7 @@ def _answer_one(question: str, sector: str | None = None, quarter: str = current
         from ..data.variables import extract_variable_codes
         from ..core.var_analysis import analyze_variables
         if flow:                                  # one analysis for each sector and each pair
-            extra["var_analysis"] = INV.run(flow["investment"], INV.measures(question, flow), flow_sectors, on_progress)
+            extra["var_analysis"] = INV.run(flow["investment"], INV.variables(question, flow), flow_sectors, on_progress)
             extra["sectors_used"] = list(extra["var_analysis"]["requested_sectors"])
             extra["resolved_sectors"] = INV.unseen(question, flow_sectors)
             state = {}

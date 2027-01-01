@@ -4,7 +4,7 @@
     python engine/tests/accept_answers.py https://<tag>---<service-host> --out evidence \
         --revision <revision name> --commit $(git rev-parse HEAD)
 
-engine/release.sh runs it. It needs the service's own URL: the public site's proxy refuses requests that do not come
+engine/release.sh runs it, and promotes nothing unless every question that --list prints was asked and passed. It needs the service's own URL: the public site's proxy refuses requests that do not come
 from its own pages.
 
 Each question goes through /ask/async and /jobs/{id} in a session of its own, with the settings the interface sends.
@@ -40,14 +40,13 @@ QUESTIONS = {"1_general": Q1, "1_general_adapted": Q1_ADAPTED, "2_supply_chain":
 SECTIONS = list("ABCDEFGHIJKLMNOPQRS")
 # the independently validated values: mean drawdown in percent and R², one decimal and three decimals
 VALIDATED = {"C10-C12": (5.6, 0.206), "R-S": (9.6, 0.284), "M": (4.1, 0.364), "F": (12.4, 0.707)}
-# annual real investment, recomputed outside the application: growth correlation, elasticity within countries, R², observations, countries,
-# and the median trend growth of investment and of employment or hours, 2000-2019
-ESTIMATES = ("growth_correlation", "fe_loglog_elasticity", "fe_within_r2", "n_obs", "n_countries", "investment_trend", "measure_trend")
+# annual real investment, recomputed outside the application: growth correlation, elasticity within countries, R², observations, countries
+ESTIMATES = ("growth_correlation", "fe_loglog_elasticity", "fe_within_r2", "n_obs", "n_countries")
 VALIDATED_INVESTMENT = {
-    ("investment_employment", "C10-C12"): (0.004, -0.337, 0.016, 513, 19, 0.01049, -0.00442), ("investment_hours", "C10-C12"): (0.025, -0.346, 0.021, 498, 19, 0.01049, -0.00573),
-    ("investment_employment", "R-S"): (0.037, 1.136, 0.187, 725, 27, 0.01605, 0.0177), ("investment_hours", "R-S"): (0.063, 1.251, 0.167, 725, 27, 0.01605, 0.01245),
-    ("investment_employment", "M"): (0.044, 1.228, 0.488, 725, 27, 0.0368, 0.02803), ("investment_hours", "M"): (0.073, 1.345, 0.478, 725, 27, 0.0368, 0.02359),
-    ("investment_employment", "F"): (0.144, 1.947, 0.452, 752, 28, 0.02068, 0.00182), ("investment_hours", "F"): (0.166, 1.86, 0.438, 752, 28, 0.02068, -0.00158)}
+    ("investment_employment", "C10-C12"): (0.004, -0.337, 0.016, 513, 19), ("investment_hours", "C10-C12"): (0.025, -0.346, 0.021, 498, 19),
+    ("investment_employment", "R-S"): (0.037, 1.136, 0.187, 725, 27), ("investment_hours", "R-S"): (0.063, 1.251, 0.167, 725, 27),
+    ("investment_employment", "M"): (0.044, 1.228, 0.488, 725, 27), ("investment_hours", "M"): (0.073, 1.345, 0.478, 725, 27),
+    ("investment_employment", "F"): (0.144, 1.947, 0.452, 752, 28), ("investment_hours", "F"): (0.166, 1.86, 0.438, 752, 28)}
 _LEAKS = re.compile(r"\.run\.app|gserviceaccount|\bgs://|storage\.googleapis|AIza[\w-]{10}|x-api-key", re.I)
 
 
@@ -219,19 +218,22 @@ def _investment(body: dict[str, Any], add: Callable[..., None], sectors: list[st
     wanted = {f"{pair} [{s}]" if many else pair: (pair, s) for s in sectors for pair in ("investment_employment", "investment_hours")}
     results = {r["requested_output"]: r["result"] or {} for r in c.get("request_plan") or [] if r["requested_output"].startswith("investment_")}
     got = {wanted[k]: tuple(r.get(e) for e in ESTIMATES) for k, r in results.items() if k in wanted}
-    add("every sector and pair has a result of its own", set(results) == set(wanted) and all(v is not None for t in got.values() for v in t[:5])
+    add("every sector and pair has a result of its own", set(results) == set(wanted) and all(v is not None for t in got.values() for v in t)
         and all(results[k].get("sector") == s for k, (_, s) in wanted.items() if k in results), sorted(set(wanted) ^ set(results)))
+    add("every result says its variables, period, observations, method and units", all(r.get("variables") == ["Iq_GFCF", "EMP" if "employment" in k else "H_EMP"] and len(r.get("period") or []) == 2
+        and (r.get("observations") or {}).get("country_years") == r.get("n_obs") and set(ESTIMATES[:3]) <= set(r.get("method") or {}) and {*ESTIMATES[:3], *r["variables"]} <= set(r.get("units") or {})
+        for k, r in results.items()), sorted(results)[:3])
     flow = body.get("investment_flows") or {}
     add("the structured result covers the same sectors", (flow.get("status"), flow.get("completed_sectors"), len(flow.get("results") or [])) == ("complete", sectors, len(wanted)),
         [flow.get("status"), flow.get("completed_sectors")])
     part = next((s for s in body.get("sections") or [] if s["workflow"] == "variable_analysis"), {"text": ""})["text"]
     lines = [ln for ln in part.split("\n") if ln.startswith("• ")]
-    words = {"investment_employment": " και απασχόληση: ", "investment_hours": " και ώρες εργασίας: "}
+    words = {"investment_employment": " και απασχόληση (", "investment_hours": " και ώρες εργασίας ("}
     shown = {k: [ln for ln in lines if words[k[0]] in ln and (not many or ln.startswith(f"• κλάδος {k[1]} ("))] for k in got}
-    add("the text holds the numbers of the results", len(lines) == len(wanted) and all(len(shown[k]) == 1 and all(str(v).replace(".", ",") in shown[k][0] for v in t[:5]) for k, t in got.items()), lines[:8])
+    add("the text holds the numbers of the results", len(lines) == len(wanted) and all(len(shown[k]) == 1 and all(str(v).replace(".", ",") in shown[k][0] for v in t) for k, t in got.items()), lines[:8])
     add("the flow is not confused with the capital stock", "όχι το απόθεμα κεφαλαίου" in part and "εθνικό νόμισμα" in part, part[:160])
-    add("no common trend and no correlation of levels in national currencies", "Δεν δίνονται συσχέτιση επιπέδων, έλεγχος Granger και κοινή ευρωπαϊκή τάση" in part
-        and not re.search(r"level_correlation|granger_p|eu_trend", json.dumps(body, ensure_ascii=False)), part[-300:])
+    add("no common trend and no correlation of levels in national currencies", ("Δεν δίνονται συσχέτιση επιπέδων, έλεγχος Granger και κοινή ευρωπαϊκή τάση" if many else "Δεν δίνονται συσχέτιση επιπέδων και έλεγχος Granger") in part
+        and not re.search(r"level_correlation|granger_p|eu_trend|EU trend", json.dumps(body, ensure_ascii=False)), part[-300:])
     known = {k: VALIDATED_INVESTMENT[k] for k in got if k in VALIDATED_INVESTMENT}
     add("the estimates equal the validated values", bool(known) and {k: got[k] for k in known} == known, {str(k): got[k] for k in known})
 
@@ -335,6 +337,9 @@ def ask(base: str, question: str, quarter: str, wait_s: int, poll_s: float) -> t
 
 
 def main(argv: list[str] | None = None) -> int:
+    if (sys.argv[1:] if argv is None else argv) == ["--list"]:      # the one list of what has to be asked; release.sh reads it
+        print(json.dumps(list(QUESTIONS)))
+        return 0
     a = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     a.add_argument("base", help="service URL")
     a.add_argument("--out", required=True, type=Path)
@@ -348,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
     if o.out.exists() and any(o.out.iterdir()):
         a.error(f"{o.out} is not empty; evidence is never overwritten")
     o.out.mkdir(parents=True, exist_ok=True)
-    manifest: dict[str, Any] = {"questions_file": "engine/tests/live_questions.py", "questions": list(QUESTIONS), "quarter": o.quarter, "live": True,
+    manifest: dict[str, Any] = {"questions_file": "engine/tests/live_questions.py", "quarter": o.quarter, "live": True,
                                 "expected_revision": o.revision, "expected_commit": o.commit, "started_at": now(), "runs": []}
     ok, answered = True, []
     for name in o.only or QUESTIONS:

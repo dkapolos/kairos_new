@@ -69,12 +69,13 @@ def test_the_answers_of_this_version_pass(answers):
      "every sector and pair has a result of its own"),
     ("4_four_sectors", lambda b: b["investment_flows"].update(completed_sectors=["C10-C12"], status="partial"), "the structured result covers the same sectors"),
     ("4_four_sectors", lambda b: b["sections"][-1].update(text="\n".join(ln for ln in b["sections"][-1]["text"].split("\n") if not ln.startswith("• κλάδος M "))), "the text holds the numbers of the results"),
+    ("4_four_sectors", lambda b: next(r for r in b["coverage"]["request_plan"] if r["requested_output"] == "investment_hours [M]")["result"].pop("units"), "every result says its variables, period, observations, method and units"),
     ("6_all_sectors_investment", lambda b: b["coverage"].update(analyzed_sectors=["A"]), "capital_labour and variable_analysis ran, on all sectors"),
     ("6_all_sectors_investment", lambda b: b.update(table={"columns": ["eu_trend"], "rows": []}), "no common trend and no correlation of levels in national currencies"),
     ("5_one_sector_investment", lambda b: b["coverage"].update(executed_workflows=["capital_labour"]), "capital_labour and variable_analysis ran, on sector F"),
     ("5_one_sector_investment", lambda b: b["coverage"].update(not_executed=[{"workflow": "investment_flows", "reason_code": "UNSUPPORTED_METHOD"}]), "nothing is called unsupported, limited or left out"),
     ("5_one_sector_investment", lambda b: b["coverage"]["request_plan"][-1].update(result=None), "every sector and pair has a result of its own"),
-    ("5_one_sector_investment", lambda b: b["sections"][-1].update(text=re.sub(r"συσχέτιση -?[\d,]+", "συσχέτιση 0,5", b["sections"][-1]["text"])), "the text holds the numbers of the results"),
+    ("5_one_sector_investment", lambda b: b["sections"][-1].update(text=re.sub(r"(ρυθμών μεταβολής) -?[\d,]+", r"\1 0,5", b["sections"][-1]["text"])), "the text holds the numbers of the results"),
     ("4_four_sectors", lambda b: b["coverage"].update(not_executed=[]), "HC3, leave-one-out and bootstrap are declared as unavailable"),
     ("4_four_sectors", lambda b: b.update(note="https://x-abc.a.run.app"), "no internal address, account or key in the answer"),
 ])
@@ -82,6 +83,12 @@ def test_each_recorded_behaviour_is_rejected(answers, name, edit, expect):
     b = copy.deepcopy(answers[name])
     edit(b)
     assert expect in failed(name, b)
+
+
+def test_the_required_questions_are_these(capsys):
+    """Adding or removing one changes what a release needs. It is a decision, so it changes this list too."""
+    required = ["1_general", "1_general_adapted", "2_supply_chain", "3_custom_game", "4_four_sectors", "5_one_sector_investment", "6_all_sectors_investment"]
+    assert list(ACC.QUESTIONS) == list(ACC.CHECKS) == required and ACC.main(["--list"]) == 0 and json.loads(capsys.readouterr().out) == required
 
 
 def test_an_answer_without_the_contract_is_rejected_and_identifiers_are_compared(answers):
@@ -103,7 +110,7 @@ def test_a_run_writes_evidence_once_and_never_the_key(world, monkeypatch, tmp_pa
     assert ACC.main(args) == 0
     m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     run = m["runs"][0]
-    assert m["questions"] == list(ACC.QUESTIONS) != [r["id"] for r in m["runs"]], "release.sh compares the two, so a partial run promotes nothing"
+    assert [r["id"] for r in m["runs"]] == ["3_custom_game"] and all(c["passed"] for c in run["checks"])
     assert m["all_passed"] and run["job_id"] and run["sha256"]["3_custom_game_answer.json"]
     table = (out / "coverage.md").read_text(encoding="utf-8")
     assert "| 3_custom_game | user_game | user_game | complete | sound |" in table

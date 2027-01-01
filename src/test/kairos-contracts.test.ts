@@ -29,15 +29,15 @@ describe("Preserved Kairos contracts", () => {
     expect(snapshotSchema.safeParse({ ...snapshot, snapshot_id: "" }).success).toBe(false);
   });
   it("names the columns of real investment in Greek and not in English", () => {
-    const pair = "sector name pair growth_correlation fe_loglog_elasticity fe_within_r2 n_obs n_loglog";
-    const trend = "n_countries years investment_trend measure_trend n_countries_trend";
-    const alone = "country lowest lowest_trend highest highest_trend";
-    for (const c of `${pair} ${trend} ${alone}`.split(" ")) {
+    const pair = "sector name pair growth_correlation fe_loglog_elasticity fe_within_r2 n_obs";
+    const other = "n_elasticity n_countries years country cagr";
+    const ends = "highest highest_cagr lowest lowest_cagr";
+    for (const c of `${pair} ${other} ${ends}`.split(" ")) {
       expect(columnLabel(c, "el")).not.toBe(c);
       expect(columnLabel(c, "en")).toBe(c);
     }
-    const caption = chartCaption("investment_trend", "country", "el");
-    expect(caption.name).toBe("Ρυθμός πραγματικών επενδύσεων");
+    const caption = chartCaption("cagr", "country", "el");
+    expect(caption.name).toBe("Μέσος ετήσιος ρυθμός");
     expect(caption.by).toBe("ανά χώρα");
   });
 });

@@ -98,51 +98,75 @@ pair on its own, and writes the lines of the answer from the results.
 |---|---|---|
 | One sector, and employment, hours or both | `variable_analysis` on the investment volume (`Iq_GFCF`, or the asset the question names) and each measure (`EMP`, `H_EMP`), next to `capital_labour` and any other workflow the question names | One row for each pair in `request_plan`: `investment_employment`, `investment_hours` |
 | Several sectors, all of them, "by sector", "in which sectors", or all without some | The same in every one of them, whether they are given as codes, as words or as both | One row for each sector and pair: `investment_employment [F]` |
-| No measure of labour | The trend growth of the investment volume, by country for one sector and by sector for several | `investment_growth`, or `investment_growth [F]` |
+| No measure of labour | `variable_analysis` on the investment volume alone, in each sector: the growth rate of countries | `investment_growth`, or `investment_growth [F]` |
 | Another variable, in a question about investment only | That variable with the investment volume | `investment_<code>` |
 | "Labour" without a measure, or a kind of asset that is not one series | Nothing. The answer asks which | `CLARIFICATION_REQUIRED`, slot `variables` |
 | No sector, or one that cannot be read | Nothing. The answer asks for it, then runs the whole request in every sector of the reply | `CLARIFICATION_REQUIRED`, slot `sector` |
 | A code that the application does not have | Nothing. The answer names it and asks | `CLARIFICATION_REQUIRED`, slot `sector_codes` |
 
 In the API, `sectors` and `all_sectors` with `sector_scope` choose the sectors, as they do for the other workflows. The body has one more
-field, `investment_flows`, with the sectors asked for, completed and failed, and every result. It is present only when this analysis ran.
+field, `investment_flows`, with the sectors asked for, completed and failed, and every cell. It is present only when this analysis ran.
 
-What an analysis reports, and why nothing else:
+### One calculation
 
-- The trend growth of each country, 2000 to 2019, and its median, with the function, the period and the minimum numbers of years and
-  countries of `capital_labour`. For a pair both rates rest on the country-years that have both quantities, so they can differ from the
-  rate of the same quantity in `capital_labour`.
-- The correlation of annual growth rates, and the elasticity within countries with its R², from `analyze_variables`. Its calculation did not
-  change. It also returns how many observations the elasticity uses, because a logarithm needs positive values.
-- With several sectors, a line groups them by the direction of the two medians, with the tolerance of `capital_labour`.
-- Investment is in national currency. So there is no trend of a European mean, no correlation of levels and no Granger test: they would
-  mostly compare the size of currencies. The answer says so. The figures are co-movement, not a cause, substitution or automation.
+Every cell (a sector and a pair) is one call of `var_analysis.analyze_variables` for that sector. There is no other formula for several
+sectors, and `core/investment.py` computes nothing. What is copied from the result:
 
-What did not run:
+| Figure | How the application computes it | In the application since |
+|---|---|---|
+| `growth_correlation` | Annual growth rates inside each country, then one correlation over the rates of all countries of the sector | `a95bdec`, 11/12/2026 |
+| `fe_loglog_elasticity` | Least squares on logarithms with country fixed effects, first variable on the second | `a95bdec` |
+| `fe_within_r2` | The share of the variation within countries that the same regression explains | `a95bdec` |
+| `cagr_top5`, `cagr_bottom5` | Investment alone: growth of each country from its first to its last year, the five fastest and the five slowest | `a95bdec` |
 
-- A sector or a pair without data is `MISSING_DATA`, one that broke is `EXECUTION_ERROR`, and it is listed by its name
-  (`variable_analysis [M]`, `variable_analysis [F, investment_hours]`). The others stay in the answer. Either one makes the execution
-  incomplete. If the routing ever left investment out, that would be a `ROUTING_ERROR`. No rule of the status and no other reason changed.
-- Question 4 now runs `resilience_all`, `capital_labour` and `variable_analysis` in its four sectors. What is left unmet is HC3,
-  leave-one-out and the bootstrap of the institutional model, so its status is `complete_with_disclosed_limitations`. This is about
-  coverage. It does not say that the answer was accepted.
+The one addition is a count: `analyze_variables` also returns how many observations the elasticity uses (`n_loglog`), because a logarithm
+needs positive values. The line shows it when it is smaller than n.
 
-Not changed:
+An earlier version of this change also gave the median trend growth of each sector for 2000 to 2019. It was a new statistic, so it was
+taken out.
 
-- "Real investment" selects this analysis, and so does the code of an investment volume (`Iq_GFCF`) for several sectors. For one sector a
-  request by code stays the pair of `variable_analysis`, with every statistic it had.
-- Plain "investment" is what it was. With employment it is `capital_labour`, whose answer says that it is the stock and not the flow. Alone
-  it is the current-price series (`I_GFCF`) of `variable_analysis`: one sector, the others named as a `WORKFLOW_LIMIT`, and an "EU trend" over
-  a mean of national currencies. The same holds for the other variables of the workbooks.
-- A code that `capital_labour` does not have and that arrives in the API field `sectors` is reported there as "unsupported sector code". The
-  check of the words then asks for a second look (`questionable`), as it did before.
+Each result has `sector`, `variables`, `period`, `observations`, `method` and `units` beside its figures. The units of the workbooks were
+checked against the same series of Eurostat (`nama_10_a64_e`, `nama_10_a64_p5`; Austria, section A, 1995): thousand persons, thousand
+hours, million units of national currency. The reference year of the volumes is 2020: that year the volume equals the current price.
+
+### What is not given
+
+Investment is in national currency. So there is no trend of a European mean, no correlation of levels and no Granger test, and the answer
+says so. `analyze_variables` still computes them, and they are discarded here. When the question asks for one of them by name, or whether
+investment rose or fell in a whole sector, that is an unmet request with `UNSUPPORTED_METHOD`. The correlation of growth rates does join
+the countries of one sector, as it always did. It joins rates, which have no currency, and never levels or sectors. The figures are
+co-movement, not a cause, substitution or automation.
+
+### What did not run
+
+- A cell without data is `MISSING_DATA`, one that broke is `EXECUTION_ERROR`. It is listed by itself (`investment_hours [M]`; with one sector
+  `variable_analysis [investment_hours]`) in the record, in its row and in the text, and every other cell stays in the answer. Either one
+  makes the execution incomplete. If the routing ever left investment out, that would be a `ROUTING_ERROR`.
+- A code that is not valid is asked about. In the API field `sectors` nobody can be asked, so its cells are `CLARIFICATION_REQUIRED` and the
+  other sectors run.
+- No rule of the status and no other reason changed.
+
+Question 4 runs `resilience_all`, `capital_labour` and `variable_analysis` in its four sectors. What is left unmet is HC3, leave-one-out
+and the bootstrap of the institutional model, so its status is `complete_with_disclosed_limitations`. This is about coverage. It does not
+say that the answer was accepted.
+
+### Not changed
+
+- "Real investment", and the code of an investment volume (`Iq_GFCF`), select this analysis. Plain "investment" is what it was. With
+  employment it is `capital_labour`, whose answer says that it is the stock and not the flow. Alone it is the current-price series
+  (`I_GFCF`) of `variable_analysis`: one sector, the others named as a `WORKFLOW_LIMIT`, and an "EU trend" over a mean of national
+  currencies. The same holds for the other variables of the workbooks.
+- `capital_labour` calls a code that is not valid in the API field `sectors` an "unsupported sector code", with `EXECUTION_ERROR`. The check
+  of the words then asks for a second look (`questionable`), as it did before.
 
 ## Tests
 
-`tests/test_investment_flow.py`: one, several and all sectors with the real analysis on synthetic panels, against numbers computed in
-another way; question 4 word for word; sectors given as codes, words, ranges and exclusions; the fields of the API; the words against the
-structured result; the questions back; the failure of one sector, of one pair and of all; the plans of the other questions. With
-`KAIROS_KLEMS_TEST_DIR` it also checks the eight pairs of question 4 and all sectors on the real workbooks.
+`tests/test_investment_flow.py`: one sector, with the real analysis on synthetic panels, against numbers computed in another way.
+`tests/test_investment_sectors.py`: several and all sectors; question 4 word for word; every cell against the analysis of its sector alone;
+duplicates and order; every figure in the line of its own cell; what is not given; one missing series, one broken cell, all of them; the
+questions back. With `KAIROS_KLEMS_TEST_DIR` both also read the real workbooks, and every cell of the 19 sections and of question 4 is
+compared with a calculation outside the application. `tests/test_release_script.py`: the release needs every question of
+`tests/accept_answers.py`, once, and no other.
 
 `tests/test_integrated_request.py`, on the verbatim questions: the equilibrium with its payoffs or the reason it is missing, each
 robustness estimate or its reason, no contradiction about the scenario, the scope of the leading indicators in six cases, the words
