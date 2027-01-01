@@ -104,6 +104,14 @@ pair on its own, and writes the lines of the answer from the results.
 | No sector, or one that cannot be read | Nothing. The answer asks for it, then runs the whole request in every sector of the reply | `CLARIFICATION_REQUIRED`, slot `sector` |
 | A code that the application does not have | Nothing. The answer names it and asks | `CLARIFICATION_REQUIRED`, slot `sector_codes` |
 
+How the sectors are read (`investment._mentions`). Codes and words are read once, in the order of the text, and a list may mix them: "sectors
+C13-C15 and food manufacturing", "F versus manufacturing". One sector said twice is one (`F (construction)`, "retail trade", "manufacturing of
+furniture"), and the finer name counts: "food manufacturing" is C10-C12. A list shares what is said of its first item, so "all sectors except
+construction and manufacturing" leaves out both. In a reply to "which sector?" every part is read. If one part names no sector, nothing runs:
+the answer names that part and asks for all of them again. The sectors of a "change" and those of the API's own fields replace the ones in the
+question, and every workflow that the question names still runs. Limit: in a question, unlike a reply, a word that is no known sector name cannot be
+told from the rest of the sentence. The answer always lists the sectors it analysed.
+
 In the API, `sectors` and `all_sectors` with `sector_scope` choose the sectors, as they do for the other workflows. The body has one more
 field, `investment_flows`, with the sectors asked for, completed and failed, and every cell. It is present only when this analysis ran.
 

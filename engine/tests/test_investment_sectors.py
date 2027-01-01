@@ -14,6 +14,7 @@ from kairos.core import investment as INV
 from kairos.core import var_analysis as VA
 from kairos.core.greek_text import _g, num
 from kairos.core.nace import SECTIONS
+from kairos.core.sector_request import parse_constraints
 from live_questions import Q4
 from test_capital_labour import _real_dir
 from test_investment_flow import ANALYZE, BOTH, MEASURES, NUMBERS, REAL, codes, consistent, expected, outcome, panel, rows, section
@@ -134,6 +135,68 @@ def test_the_order_of_the_sectors_changes_the_order_and_no_result(flow):
     assert outcome(a) == outcome(z) == ("complete", "sound")
 
 
+def without(*out):
+    return [s for s in ALL if s not in out]
+
+
+@pytest.mark.parametrize("q,sectors", [
+    # codes and words in one list, whatever joins them
+    ("Real investment in sectors C13-C15 and food manufacturing", ["C13-C15", "C10-C12"]),
+    ("Real investment in food products, furniture and tourism", ["C10-C12", "C31-C33", "I"]),
+    ("Real investment in furniture and tourism", ["C31-C33", "I"]),
+    ("Real investment in retail and tourism", ["G47", "I"]),
+    ("Compare real investment and employment in sector F versus manufacturing", ["F", "C"]),
+    ("Real investment in sector F and employment in manufacturing", ["F", "C"]),
+    ("Real investment and employment in sector F as well as in manufacturing", ["F", "C"]),
+    ("Σύγκρινε τις πραγματικές επενδύσεις του κλάδου F με τη μεταποίηση", ["F", "C"]),
+    ("Πραγματικές επενδύσεις στον κλάδο F αλλά και στη μεταποίηση", ["F", "C"]),
+    ("Πραγματικές επενδύσεις όχι μόνο στις κατασκευές αλλά και στη μεταποίηση", ["F", "C"]),
+    ("Πραγματικές επενδύσεις και απασχόληση στο λιανικό εμπόριο και στον τουρισμό", ["G47", "I"]),
+    ("Πραγματικές επενδύσεις στη βιομηχανία τροφίμων και στις ελληνικές κατασκευές", ["C10-C12", "F"]),
+    ("Πραγματικές επενδύσεις στον κατασκευαστικό και τον τουριστικό κλάδο", ["F", "I"]),
+    ("Real investment in Greek construction and German furniture", ["F", "C31-C33"]),
+    ("Real investment in construction and M", ["F", "M"]),
+    ("Real investment in sector C10-C12 (food) and manufacturing", ["C10-C12", "C"]),
+    ("Real investment in sectors C to F and tourism", ["C", "D", "E", "F", "I"]),
+    ("Real investment in sectors A to C and F to H", ["A", "B", "C", "F", "G", "H"]),
+    ("Πραγματικές επενδύσεις στους κλάδους C έως F", ["C", "D", "E", "F"]),
+    # one sector said twice is one
+    ("Real investment in C10-C12 food manufacturing", ["C10-C12"]),
+    ("Real investment in J - software, K - finance and G - retail", ["J", "K", "G"]),
+    ("Real investment in manufacturing (C), construction (F) and ICT (J)", ["C", "F", "J"]),
+    ("Real investment in wholesale and retail trade", ["G"]),
+    ("Real investment in furniture manufacturing and construction", ["C31-C33", "F"]),
+    ("Real investment and employment in retail", ["G47"]),
+    # a list shares what is said of its first item
+    ("Real investment in all sectors except construction and manufacturing", without("F", "C")),
+    ("Real investment in all sectors except construction, C and tourism", without("F", "C", "I")),
+    ("Real investment in all sectors except F and manufacturing", without("F", "C")),
+    ("Real investment in all sectors except tourism", without("I")),
+    ("Real investment in all sectors but F", without("F")),
+    ("Real investment in all sectors with the exception of construction and tourism", without("F", "I")),
+    ("Πραγματικές επενδύσεις σε όλους τους κλάδους εκτός από τις κατασκευές και τη μεταποίηση", without("F", "C")),
+    ("Πραγματικές επενδύσεις σε όλους πλην κατασκευών και τουρισμού", without("F", "I")),
+    ("Compare real investment in sectors C, F and M except construction", ["C", "M"]),
+    ("Real investment in all sectors, especially F", ALL),
+    ("Real investment and employment in each industry", ALL),
+    # words that describe the investment or the question
+    ("Real investment in construction for scientific purposes", ["F"]),
+    ("Co-movement of real investment, employment and software in construction", ["F"]),
+    ("Real investment, employment and new technologies in sector F", ["F"]),
+    ("Real investment in sector F for the banking project", ["F"]),
+    ("Φέτος θέλω πραγματικές επενδύσεις και ώρες εργασίας στις κατασκευές και στη γεωργία", ["F", "A"])])
+def test_no_sector_of_the_question_is_left_out_added_or_turned_around(q, sectors):
+    assert INV.requested(q) == sectors
+
+
+@pytest.mark.parametrize("q", [Q4, SEVERAL.format("F, M και C"), "Real investment in sectors C, D, E and not F", "Πραγματικές επενδύσεις σε όλους τους κλάδους εκτός των M, N και O",
+                               "Πραγματικές επενδύσεις στους κλάδους C10–C12, R–S, M και F", "Real investment with N = no investment, in sectors F and J", "Do not choose only sector M: real investment"])
+def test_codes_are_read_as_every_other_workflow_reads_them(q):
+    c, found = parse_constraints(q), INV._mentions(q)
+    assert [m["code"] for m in found if m["role"] == "requested"] == c["requested_sectors"]
+    assert [m["code"] for m in found if m["role"] == "excluded"] == c["excluded_sectors"]
+
+
 @pytest.mark.parametrize("q", ["Real investment and employment in construction after the energy crisis", "Real investment in research and employment in construction",
                                "Real investment and employment in the construction industry", "Real investment and employment in sector F and food prices"])
 def test_a_word_that_names_something_else_adds_no_sector(q):
@@ -242,7 +305,8 @@ def test_investment_alone_in_one_sector_keeps_the_rates_it_had(flow):
 @pytest.mark.parametrize("q,item", [
     ("Σε ποιους κλάδους αυξήθηκαν οι πραγματικές επενδύσεις ενώ μειώθηκε η απασχόληση;", "sector_growth_of_investment"), ("In which sectors did real investment rise while employment fell?", "sector_growth_of_investment"),
     ("Κάνε έλεγχο Granger για τις πραγματικές επενδύσεις και την απασχόληση στους κλάδους F και M.", "granger_test_of_investment"),
-    ("Δώσε τη συσχέτιση επιπέδων πραγματικών επενδύσεων και απασχόλησης στους κλάδους F και M.", "level_correlation_of_investment")], ids=("rise-el", "rise-en", "granger", "levels"))
+    ("Δώσε τη συσχέτιση επιπέδων πραγματικών επενδύσεων και απασχόλησης στους κλάδους F και M.", "level_correlation_of_investment"),
+    ("Compute the EU trend for Iq_GFCF in sector F", "sector_growth_of_investment")], ids=("rise-el", "rise-en", "granger", "levels", "trend-by-code"))
 def test_what_is_asked_by_name_and_left_out_is_an_unmet_request_and_not_a_complete_answer(flow, q, item):
     b = flow.ask(q)
     assert codes(b) == {item: "UNSUPPORTED_METHOD"} and outcome(b) == ("complete_with_disclosed_limitations", "sound_with_disclosed_limits") and consistent(b)
@@ -267,6 +331,22 @@ def test_the_all_sectors_mode_runs_the_investment_beside_the_workflow_it_names(f
     assert b["investment_flows"]["completed_sectors"] == sectors and outcome(b) == ("complete", "sound") and consistent(b)
 
 
+@pytest.mark.parametrize("fields,sectors", [({"sectors": ["F", "M"]}, ["F", "M"]), ({"all_sectors": True}, ALL)])
+def test_the_sectors_of_the_api_keep_every_workflow_of_question_4(flow, fields, sectors):
+    b, plain = flow.ask(Q4, **fields), flow.ask(Q4)
+    assert b["coverage"]["executed_workflows"] == plain["coverage"]["executed_workflows"] == ["resilience_all", "capital_labour", "variable_analysis"]
+    assert codes(b) == codes(plain) and outcome(b) == outcome(plain) and "ROUTING_ERROR" not in json.dumps(b)
+    assert list(cells(b)) == [(s, m) for s in sectors for m in ("EMP", "H_EMP")] and consistent(b)
+
+
+@pytest.mark.parametrize("q,pairs", [
+    ("Show resilience and the regression of Iq_GFCF on EMP in sectors F and M", [["Iq_GFCF", "EMP"]]), ("Show resilience and the regression of EMP on Iq_GFCF in sectors F and M", [["EMP", "Iq_GFCF"]]),
+    ("Resilience and real investment with EMP and H_EMP in sectors F and M", [["Iq_GFCF", "EMP"], ["Iq_GFCF", "H_EMP"]]), ("Real investment, employment and H_EMP in sectors F and M", [["Iq_GFCF", "EMP"], ["Iq_GFCF", "H_EMP"]])])
+def test_a_measure_named_by_its_code_is_analysed_beside_other_workflows_too(flow, q, pairs):
+    b = flow.ask(q)
+    assert [(r["sector"], r["variables"]) for r in b["investment_flows"]["results"]] == [(s, p) for s in ("F", "M") for p in pairs]
+
+
 def test_the_all_sectors_mode_without_investment_in_the_question_is_what_it_was(flow):
     b = flow.ask("Κοινές κινήσεις κεφαλαίου και απασχόλησης", sectors=["M", "F"])
     assert b["skill_id"] == "capital_labour" and flow.calls == [] and "investment_flows" not in b and b["sectors"] == ["M", "F"]
@@ -284,6 +364,38 @@ def test_a_reply_that_names_several_sectors_runs_every_one_of_them(flow, reply, 
     b = flow.ask(reply, session=first["session"])
     assert flow.calls == calls(sectors, ("H_EMP",)) and b["coverage"]["analyzed_sectors"] == b["coverage"]["requested_sectors"] == sectors
     assert b["coverage"]["executed_workflows"] == ["capital_labour", "variable_analysis"] and outcome(b) == ("complete", "sound") and consistent(b) and b["sector"] is None
+
+
+@pytest.mark.parametrize("reply,sectors", [
+    ("τρόφιμα, έπιπλα και τουρισμός", ["C10-C12", "C31-C33", "I"]), ("construction and engineering", ["F", "M"]), ("Construction sector and the tourism sector", ["F", "I"]),
+    ("C έως F και M", ["C", "D", "E", "F", "M"]), ("A construction company and a hotel", ["F", "I"]), ("F και M, παρακαλώ", ["F", "M"]),
+    ("όλους εκτός από κατασκευές και μεταποίηση", without("F", "C")), ("all except construction and manufacturing", without("F", "C")), ("M και όχι κατασκευές", ["M"])])
+def test_every_part_of_a_reply_is_read(reply, sectors):
+    assert INV.with_reply("Ανάλυσε τις ετήσιες πραγματικές επενδύσεις.", reply) == (sectors, [])
+
+
+@pytest.mark.parametrize("reply", ["κατασκευές", "M", "G — Wholesale & retail trade", "Accommodation and food service activities", "κατασκευές στην Ελλάδα", "X99"])
+def test_a_reply_with_one_sector_or_none_stays_with_the_conversation(reply):
+    assert INV.with_reply("Ανάλυσε τις ετήσιες πραγματικές επενδύσεις.", reply) is None
+
+
+@pytest.mark.parametrize("reply,unread", [("κατασκευές και X99", "X99"), ("κατασκευές και κηπουρική", "κηπουρική"), ("F, M και X99", "X99")])
+def test_a_reply_with_a_part_that_is_no_sector_is_asked_again_and_runs_nothing(flow, reply, unread):
+    first = flow.ask("Ανάλυσε τις ετήσιες πραγματικές επενδύσεις.")
+    b = flow.ask(reply, session=first["session"])
+    assert b["needs_clarification"] and b["coverage"]["coverage_status"] == "clarification_required" and not b["coverage"]["executed_workflows"]
+    assert f"«{unread}»" in b["text"] and "Αναγνώρισα: F" in b["text"] and flow.ran == []
+    done = flow.ask("κατασκευές και τουρισμός", session=b["session"])
+    assert done["coverage"]["analyzed_sectors"] == ["F", "I"] and outcome(done) == ("complete", "sound")
+
+
+@pytest.mark.parametrize("reply,sectors", [("C and M", ["C", "M"]), ("food and furniture", ["C10-C12", "C31-C33"]), ("manufacturing", ["C"])])
+def test_the_sectors_of_a_change_replace_those_of_the_question(flow, reply, sectors):
+    first = flow.ask("Analyse annual real investment in sector F (construction).")
+    assert first["coverage"]["analyzed_sectors"] == ["F"]
+    b = flow.ask(reply, session=flow.ask("change", session=first["session"])["session"])
+    assert b["coverage"]["analyzed_sectors"] == b["coverage"]["requested_sectors"] == sectors and outcome(b) == ("complete", "sound")
+    assert flow.ask("Analyse annual real investment in sector M.", session=b["session"])["coverage"]["analyzed_sectors"] == ["M"]      # and not those of the next question
 
 
 def test_a_sector_understood_from_a_word_can_be_changed_to_several(flow):
@@ -310,11 +422,6 @@ def test_a_code_that_is_not_valid_is_asked_about_and_not_left_out(flow, q):
     b = flow.ask(q)
     assert "Δεν αντιστοιχίζεται σε υποστηριζόμενο κωδικό κλάδου: X99. Αναγνώρισα: F." in b["text"]
     assert b["needs_clarification"] and b["slot"] == "sector_codes" and flow.ran == [] and outcome(b)[0] == "clarification_required"
-
-
-def test_a_reply_with_a_code_that_is_not_valid_runs_nothing(flow):
-    first = flow.ask("Ανάλυσε τις ετήσιες πραγματικές επενδύσεις.")
-    assert flow.ask("F, M και X99", session=first["session"])["needs_clarification"] and flow.ran == []
 
 
 def test_a_code_that_is_not_valid_in_the_field_of_the_api_needs_a_clarification_and_is_no_technical_error(flow):

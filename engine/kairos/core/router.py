@@ -900,13 +900,14 @@ def _is_discussion(question: str) -> bool:
 
 
 def _with_investment(question: str, skill_id: str) -> dict | None:
-    """The all-sectors mode of the API names one workflow. When its question also asks for annual real investment, that runs beside it."""
+    """The all-sectors mode of the API names one workflow. When its question also asks for annual real investment, that runs beside it,
+    and so does every other workflow the question names."""
     from .investment import read
-    from .workflow_plan import requested_workflows
-    if read(question) is None:
+    from .workflow_plan import make_plan, requested_workflows
+    if read(question) is None or skill_id == "variable_analysis":
         return None
-    named = list(dict.fromkeys([*requested_workflows(question), skill_id, "variable_analysis"]))
-    return {"mode": "combined", "run": [skill_id, "variable_analysis"], "requested": named, "named": named}
+    plan = make_plan(question) or {"mode": "combined", "run": [], "requested": requested_workflows(question), "named": requested_workflows(question)}
+    return {**plan, **{k: list(dict.fromkeys([*plan[k], skill_id, "variable_analysis"])) for k in ("run", "requested", "named")}}
 
 
 def _ask_variables(question: str, intended: str, **review) -> dict:

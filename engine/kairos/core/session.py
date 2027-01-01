@@ -24,6 +24,7 @@ class Session:
     home_country: str | None = None            # ISO3
     sector: str | None = None                  # analysis sector code, e.g. "C10-C12" or "C"
     section: str | None = None                 # NACE section letter the user would recognise
+    sectors: list | None = None                # several sectors of the user's answer (annual real investment, core/investment.py)
     sector_locked: bool = False                # sector came from the user's slot answer (beats words in the question)
     pending_clarification: str | None = None   # "home_country" | "sector" | "change_sector" | None
     skill_id: str | None = None                # skill chosen for the ORIGINAL question (router bypass)
