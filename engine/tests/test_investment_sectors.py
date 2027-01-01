@@ -302,6 +302,14 @@ def test_investment_alone_in_one_sector_keeps_the_rates_it_had(flow):
     assert (profile["cagr_top5"], profile["cagr_bottom5"]) == (top, low) and outcome(b) == ("complete", "sound") and consistent(b)
 
 
+def test_growth_by_country_is_given_and_is_no_unmet_request(flow):
+    b = flow.ask("Δώσε τον μέσο ετήσιο ρυθμό αύξησης των πραγματικών επενδύσεων ανά χώρα στον κλάδο F.")
+    assert codes(b) == {} and outcome(b) == ("complete", "sound") and "μέσος ετήσιος ρυθμός ανά χώρα" in b["text"]
+    b = flow.ask("Δώσε την αύξηση των πραγματικών επενδύσεων ανά χώρα και τη συσχέτισή τους με την απασχόληση στους κλάδους F και M.")
+    assert [(r["sector"], r["variables"]) for r in b["investment_flows"]["results"]] == [(s, v) for s in ("F", "M") for v in (["Iq_GFCF", "EMP"], ["Iq_GFCF"])]
+    assert codes(b) == {} and outcome(b) == ("complete", "sound") and consistent(b) and len(bullets(b)) == 4
+
+
 @pytest.mark.parametrize("q,item", [
     ("Σε ποιους κλάδους αυξήθηκαν οι πραγματικές επενδύσεις ενώ μειώθηκε η απασχόληση;", "sector_growth_of_investment"), ("In which sectors did real investment rise while employment fell?", "sector_growth_of_investment"),
     ("Κάνε έλεγχο Granger για τις πραγματικές επενδύσεις και την απασχόληση στους κλάδους F και M.", "granger_test_of_investment"),
@@ -369,6 +377,7 @@ def test_a_reply_that_names_several_sectors_runs_every_one_of_them(flow, reply, 
 @pytest.mark.parametrize("reply,sectors", [
     ("τρόφιμα, έπιπλα και τουρισμός", ["C10-C12", "C31-C33", "I"]), ("construction and engineering", ["F", "M"]), ("Construction sector and the tourism sector", ["F", "I"]),
     ("C έως F και M", ["C", "D", "E", "F", "M"]), ("A construction company and a hotel", ["F", "I"]), ("F και M, παρακαλώ", ["F", "M"]),
+    ("όλους, παρακαλώ", ALL), ("all except engineering", without("M")),
     ("όλους εκτός από κατασκευές και μεταποίηση", without("F", "C")), ("all except construction and manufacturing", without("F", "C")), ("M και όχι κατασκευές", ["M"])])
 def test_every_part_of_a_reply_is_read(reply, sectors):
     assert INV.with_reply("Ανάλυσε τις ετήσιες πραγματικές επενδύσεις.", reply) == (sectors, [])
@@ -379,7 +388,7 @@ def test_a_reply_with_one_sector_or_none_stays_with_the_conversation(reply):
     assert INV.with_reply("Ανάλυσε τις ετήσιες πραγματικές επενδύσεις.", reply) is None
 
 
-@pytest.mark.parametrize("reply,unread", [("κατασκευές και X99", "X99"), ("κατασκευές και κηπουρική", "κηπουρική"), ("F, M και X99", "X99")])
+@pytest.mark.parametrize("reply,unread", [("κατασκευές και X99", "X99"), ("κατασκευές και κηπουρική", "κηπουρική"), ("F, M και X99", "X99"), ("όλους εκτός από κατασκευές και κηπουρική", "κηπουρική")])
 def test_a_reply_with_a_part_that_is_no_sector_is_asked_again_and_runs_nothing(flow, reply, unread):
     first = flow.ask("Ανάλυσε τις ετήσιες πραγματικές επενδύσεις.")
     b = flow.ask(reply, session=first["session"])
@@ -422,6 +431,23 @@ def test_a_code_that_is_not_valid_is_asked_about_and_not_left_out(flow, q):
     b = flow.ask(q)
     assert "Δεν αντιστοιχίζεται σε υποστηριζόμενο κωδικό κλάδου: X99. Αναγνώρισα: F." in b["text"]
     assert b["needs_clarification"] and b["slot"] == "sector_codes" and flow.ran == [] and outcome(b)[0] == "clarification_required"
+
+
+@pytest.mark.parametrize("q,unknown,known", [
+    ("Analyze annual real investment in sectors Atlantis.", "“Atlantis”", ""), ("Real investment and employment in the sectors construction and gardening", "“gardening”", "I did recognise: F."),
+    ("Πραγματικές επενδύσεις στους κλάδους κηπουρικής και φωτογραφίας", "«κηπουρικής», «φωτογραφίας»", ""), ("Real investment in all sectors except construction and gardening", "“gardening”", "I did recognise: F."),
+    ("Ανθεκτικότητα και πραγματικές επενδύσεις με απασχόληση στους κλάδους F, M και Ατλαντίδας", "«Ατλαντίδας»", "Αναγνώρισα: F, M.")])
+def test_a_listed_name_that_is_no_sector_is_asked_about_and_does_not_become_all(flow, q, unknown, known):
+    b = flow.ask(q)
+    assert b["needs_clarification"] and b["slot"] == "sector_codes" and flow.ran == [] and flow.calls == [] and outcome(b)[0] == "clarification_required"
+    assert unknown in b["text"] and known in b["text"]
+
+
+@pytest.mark.parametrize("q", [Q4, "Σε ποιους κλάδους αυξήθηκαν οι πραγματικές επενδύσεις;", "Do sectors differ in real investment?", "Real investment in sectors overall", "Πραγματικές επενδύσεις σε όλους τους κλάδους και χώρες",
+                               "Πραγματικές επενδύσεις στους κλάδους F, M και σύγκρινέ τους.", "Πραγματικές επενδύσεις σε όλους τους κλάδους εκτός αν λείπουν δεδομένα", "Real investment in sectors F and M in Germany and France",
+                               "Real investment in sectors (F, M)", "Πραγματικές επενδύσεις στους κλάδους F, M και απασχόληση", *(q for q, _ in SETS)])
+def test_words_that_follow_the_sectors_and_name_none_are_no_reason_to_ask(q):
+    assert INV.unread(q) == [] and INV.scope(q) == "many"
 
 
 def test_a_code_that_is_not_valid_in_the_field_of_the_api_needs_a_clarification_and_is_no_technical_error(flow):

@@ -98,7 +98,7 @@ pair on its own, and writes the lines of the answer from the results.
 |---|---|---|
 | One sector, and employment, hours or both | `variable_analysis` on the investment volume (`Iq_GFCF`, or the asset the question names) and each measure (`EMP`, `H_EMP`), next to `capital_labour` and any other workflow the question names | One row for each pair in `request_plan`: `investment_employment`, `investment_hours` |
 | Several sectors, all of them, "by sector", "in which sectors", or all without some | The same in every one of them, whether they are given as codes, as words or as both | One row for each sector and pair: `investment_employment [F]` |
-| No measure of labour | `variable_analysis` on the investment volume alone, in each sector: the growth rate of countries | `investment_growth`, or `investment_growth [F]` |
+| No measure of labour, or growth "by country" | `variable_analysis` on the investment volume alone, in each sector: the growth rate of countries | `investment_growth`, or `investment_growth [F]` |
 | Another variable, in a question about investment only | That variable with the investment volume | `investment_<code>` |
 | "Labour" without a measure, or a kind of asset that is not one series | Nothing. The answer asks which | `CLARIFICATION_REQUIRED`, slot `variables` |
 | No sector, or one that cannot be read | Nothing. The answer asks for it, then runs the whole request in every sector of the reply | `CLARIFICATION_REQUIRED`, slot `sector` |
@@ -107,10 +107,11 @@ pair on its own, and writes the lines of the answer from the results.
 How the sectors are read (`investment._mentions`). Codes and words are read once, in the order of the text, and a list may mix them: "sectors
 C13-C15 and food manufacturing", "F versus manufacturing". One sector said twice is one (`F (construction)`, "retail trade", "manufacturing of
 furniture"), and the finer name counts: "food manufacturing" is C10-C12. A list shares what is said of its first item, so "all sectors except
-construction and manufacturing" leaves out both. In a reply to "which sector?" every part is read. If one part names no sector, nothing runs:
-the answer names that part and asks for all of them again. The sectors of a "change" and those of the API's own fields replace the ones in the
-question, and every workflow that the question names still runs. Limit: in a question, unlike a reply, a word that is no known sector name cannot be
-told from the rest of the sentence. The answer always lists the sectors it analysed.
+construction and manufacturing" leaves out both. Every item of a reply to "which sector?", and of a list that
+follows "sectors" or "all except", has to be a sector. If one is not ("the sectors construction and gardening"), nothing runs: the answer names
+it and asks for all of them again. The sectors of a "change" and those of the API's own fields replace the ones in the question, and every
+workflow that the question names still runs. Limit: elsewhere in a question ("in construction and gardening") a word that is no known name cannot
+be told from the rest of the sentence. The answer always lists the sectors it analysed.
 
 In the API, `sectors` and `all_sectors` with `sector_scope` choose the sectors, as they do for the other workflows. The body has one more
 field, `investment_flows`, with the sectors asked for, completed and failed, and every cell. It is present only when this analysis ran.

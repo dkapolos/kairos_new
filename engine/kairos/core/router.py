@@ -919,6 +919,15 @@ def _ask_variables(question: str, intended: str, **review) -> dict:
             "intended_skill": intended, "clarification": clarification(question, question_language(question) == "el"), "router_critic": None, "rerouted_from": None, **review}
 
 
+def _ask_sectors(question: str, unknown: list[str], intended: str, **review) -> dict:
+    """The question back when it lists something as a sector that is none (core/investment.unread)."""
+    from .investment import _mentions, unread_clarification
+    from .text_qa import question_language
+    return {"question": question, "skill_id": "clarify", "skill_title": "Clarification needed", "rationale": "The question lists something as a sector that is not a known one.",
+            "needs_clarification": True, "slot": "sector_codes", "intended_skill": intended, "router_critic": None, "rerouted_from": None,
+            "clarification": unread_clarification(list(dict.fromkeys(m["code"] for m in _mentions(question))), unknown, question_language(question) == "el", reply=False), **review}
+
+
 def _run_plan(plan: dict, question: str, sector: str | None, quarter: str, on_progress, home_country: str | None, multi_sector: dict | None = None) -> dict:
     """Run the planned workflows one after the other. One that fails is reported and never stops the others, and a
     single-sector workflow never decides a sector silently: it runs on the first sector the user named. In a general
@@ -947,6 +956,9 @@ def _run_plan(plan: dict, question: str, sector: str | None, quarter: str, on_pr
                 "slot": "sector_codes", "intended_skill": plan["run"][0],
                 "clarification": clarification_text({"unsupported": cons["unsupported"], "sectors": named}, el),
                 "router_critic": None, "rerouted_from": None}
+    unknown = INV.unread(question) if flow and multi_sector is None else []
+    if unknown:
+        return _ask_sectors(question, unknown, plan["run"][0])
     undefined = bool(flow and flow["missing"])       # annual real investment: compared with what, or in which asset?
     if undefined and plan["mode"] == "combined":
         return _ask_variables(question, PLAN)
@@ -1150,6 +1162,9 @@ def _answer_one(question: str, sector: str | None = None, quarter: str = current
                         "rationale": "Resilience question naming several sectors -> multi-sector workflow "
                                      "over exactly the sectors named."}
     unsupported_code = flow and cons["unsupported"] and not sector_locked and multi_sector is None
+    unknown = INV.unread(question) if flow and not (sector_locked or multi_sector or unsupported_code) else []
+    if unknown:
+        return _ask_sectors(question, unknown, skill.id, router_critic=router_critic, rerouted_from=rerouted_from)
     if (sector is None and not extract_sectors(question) and not flow_sectors and skill.id not in _SECTOR_AGNOSTIC_SKILLS) or unsupported_code:
         if cons["unsupported"] and not sector_locked:       # a code that is not supported is named, never replaced
             from .sector_request import clarification_text as _codes_text

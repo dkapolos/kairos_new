@@ -191,10 +191,10 @@ def _fill_slot(msg: str, s: Session, notes: list[str]):
     if _YES.match(msg) and s.suggested_sector:
         _apply_sector(s, s.suggested_sector, notes)
         return None
-    from .investment import reply_clarification, with_reply
+    from .investment import unread_clarification, with_reply
     several = with_reply(s.original_question or "", msg)      # annual real investment is analysed in every sector of the answer
     if several and several[1]:
-        return _clarify(s.original_question, reply_clarification(*several, el), "sector", s)
+        return _clarify(s.original_question, unread_clarification(*several, el), "sector", s)
     if several:
         s.sectors = several[0]
         s.sector = s.section = s.suggested_sector = s.pending_clarification = s.last_fuzzy = None

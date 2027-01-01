@@ -71,6 +71,9 @@ _NOT_GIVEN = (
      ("συσχέτιση επιπέδων για πραγματικές επενδύσεις", "correlation of levels for real investment"), ("θα ένωνε επίπεδα σε εθνικά νομίσματα", "it would pool levels in national currencies")))
 
 
+_BY_COUNTRY = re.compile(r"(?:ανά|κατά|κάθε)\s+χώρα|(?:ποιες|ποιων|των)\s+χ[ωώ]ρ(?:ες|ών)|(?:by|per|each|every|which|what)\s+countr(?:y|ies)", re.I)
+
+
 # ------------------------------------------------------------------ the request
 def read(question: str) -> dict[str, Any] | None:
     """{"investment": code, "labour": [codes the question names], "missing": what has to be asked}, or None when it does not ask for
@@ -120,14 +123,20 @@ def variables(question: str, request: dict[str, Any]) -> list[list[str]]:
         found = extract_variable_codes(question, max_vars=99)
     others = [c for c in found if not c.startswith(("I_", "Iq_")) and c not in request["labour"] and (only or by_code or c in OUTPUTS)]
     first = bool(request["labour"]) or not (only or by_code)       # named in words: investment comes first
-    return [[i, v] for v in request["labour"]] + [[i, c] if first or (i in found and found.index(i) < found.index(c)) else [c, i] for c in others] or [[i]]
+    pairs = [[i, v] for v in request["labour"]] + [[i, c] if first or (i in found and found.index(i) < found.index(c)) else [c, i] for c in others]
+    return pairs + [[i]] if not pairs or _growth_by_country(question) else pairs
+
+
+def _growth_by_country(question: str) -> bool:
+    from .workflow_plan import asks
+    return any(_BY_COUNTRY.search(s) and _NOT_GIVEN[0][1].search(s) for s in re.split(r"[.;!?\n]", asks(question)))
 
 
 def not_given(question: str, el: bool) -> list[tuple[str, str, str]]:
     """(item, label, reason) for what the question asks of real investment by name and the answer leaves out because of the currencies."""
     from .workflow_plan import asks
     q, k = asks(question), 0 if el else 1
-    return [(item, label_[k], why[k]) for item, rx, label_, why in _NOT_GIVEN if rx.search(q)]
+    return [(item, label_[k], why[k]) for item, rx, label_, why in _NOT_GIVEN if rx.search(q) and not (rx is _NOT_GIVEN[0][1] and _growth_by_country(question))]
 
 
 def sectors(question: str) -> list[str]:
@@ -193,7 +202,12 @@ def _mentions(question: str) -> list[dict[str, Any]]:
     # "construction and M", "J - software", "sectors C to F", "all but F": these letters are codes too
     for m in re.finditer(r"(?<![\w-])([A-S])(?![\w-])", text):
         c = {"start": m.start(), "end": m.end(), "code": m.group(1), "word": False, "sure": True}
-        if m.group(1) in _PRONOUN_LIKE | symbols(text) or any(c["end"] > a and c["start"] < b for a, b in taken):
+        if any(c["end"] > a and c["start"] < b for a, b in taken):
+            continue
+        if any(listed(x, c) and _SECTORS.search(text[:x["start"]]) for x in codes):      # "sectors (F, M)" is no pair of symbols
+            codes.append(c)
+            continue
+        if m.group(1) in _PRONOUN_LIKE | symbols(text):
             continue
         if _EXCEPTION.search(text[:c["start"]]) or any(ranged(x, c) for x in codes) or any(
                 w["sure"] and (listed(w, c) if w["end"] <= c["start"] else listed(c, w))
@@ -310,46 +324,94 @@ _ALL_REPLY = re.compile(r"^(?:για\s+|σε\s+|for\s+|in\s+)?(?:όλ(?:οι|ο�
 
 
 _AND = re.compile(r"[,;/&+\n]|\b(?:και|ή|and|or|plus)\b", re.I)
-_ASIDE = re.compile(r"^(?:please|thanks?(?:\s+you)?|ok|yes|both|etc|(?:σε\s+)?παρακαλώ|ευχαριστώ|ναι|κτλ|\d.*)?$", re.I)
+_ASIDE = re.compile(r"^(?:please|thanks?(?:\s+you)?|ok|yes|both|etc|(?:σε\s+)?παρακαλώ|ευχαριστώ|ναι|κτλ|EU|ΕΕ|NACE|(?:EU\s+)?KLEMS|OECD|ΟΟΣΑ|KAIROS|χ[ωώ]ρ\w+|countr\w+|years?|έτη|\d.*)?$", re.I)
+# what stands before the name of a sector in one item of a list
+_LEAD = re.compile(rf"^(?:(?:{_PLACE}|of|for|για|the|an?|τ\w{{1,3}}|η|οι|ο|my|our|only|just|μόνο|maybe|perhaps|ίσως|all|every|each|όλ\w+|κάθε|except|but|excluding|other|than|εκτός|από|πλην|not|όχι|{_KIND})"
+                   r"(?!\w)[\s:«\"'“(]*)+", re.I)
+_ALL_BUT = re.compile(r"\b(?:all|every|each|όλ(?:οι|ους|α|ων)|κάθε)\b[^.;!?\n]{0,25}?\b(?:except(?:\s+for)?|but|excluding|other\s+than|εκτός(?:\s+από)?|πλην)(?!\w)", re.I)
+# "in the sectors X and Y", and what may follow these words without being the name of one
+_LIST_OF = re.compile(r"(?P<of>\b(?:in|for|of|across|between|compare|σε|στους|τους|των|για)\s+(?:all\s+)?(?:όλους\s+τους\s+)?(?:the\s+)?)?\b(?:κλάδ(?:οι|ους|ων)|τομείς|sectors)\b\s*:?", re.I)
+_GOES_ON = re.compile(r"^(?:που|όπου|ως|κατά|μετά|πριν|ώστε|ε?άν|αν|όταν|ενώ|με|ανά|μεταξύ|χωρίς|μαζί|επίσης|ξεχωριστά|χωριστά|συνολικά|αναλυτικά|γενικά|είναι|ήταν|έχ\w+|υπάρχ\w+|μην?|δεν|"
+                      r"where|that|which|with|after|before|during|since|while|if|when|on|by|from|between|as|is|are|were|was|did|do|have|has|had|without|separately|individually|overall|together|also|only|not|to|"
+                      r"especially|particularly|mainly|above|ιδίως|ιδιαίτερα|ειδικά|κυρίως|"
+                      r"(?:ανάλυσ|σύγκριν|συγκρίν|δείξ|δώσ|υπολόγισ|εξήγησ|πες|γράψ|εκτίμησ|τρέξ|κατάταξ|παρουσίασ|σχολίασ|ανάφερ|compar|show|analy[sz]|comput|calculat|giv|explain|run|tell|report|describ|list|rank)\w*)(?!\w)", re.I)
+
+
+def _names_no_sector(name: str) -> bool:
+    """Whether an item of a list is something else than the name of a sector: a country, a year, a measure, a variable, a movement."""
+    from ..data.variables import extract_variable_codes
+    from .session import resolve_country
+    return bool(_ASIDE.match(name) or resolve_country(name) or extract_variable_codes(name) or _ANY_LABOUR.search(name) or re.search(rf"\b(?:{_MOVED}|επενδύσ\w+|invest\w*)\b", name, re.I)
+                or any(rx.search(name) for _, rx in _LABOUR))
+
+
+def _without_sectors(text: str) -> str:
+    """The text with "§" for every sector that has been read, so that only the rest is looked at."""
+    from .sector_request import normalise_dashes
+    text = normalise_dashes(text)
+    for m in sorted({(m["start"], m["end"]) for m in _mentions(text)}, reverse=True):
+        text = f"{text[:m[0]]} § {text[m[1]:]}"
+    return text
+
+
+def unread(question: str) -> list[str]:
+    """What a question lists as a sector, after "sectors" or "all except", and is none that the application knows. It is asked about:
+    the analysis does not run with fewer sectors, and "sectors X" does not become all of them. Elsewhere in a sentence a word that is no
+    known name cannot be told from the rest."""
+    from .nace import SECTIONS
+    text, out = _without_sectors(question), []
+    for cue in (*_LIST_OF.finditer(text), *_ALL_BUT.finditer(text)):
+        for part in _AND.split(re.split(r"[.;!?\n]", text[cue.end():])[0]):
+            part = part.strip(" «»\"'“”()")
+            name = _LEAD.sub("", part).strip(" «»\"'“”()")
+            if _GOES_ON.match(part) or len(name.split()) > 2 or (name and "§" not in part and _names_no_sector(name)):
+                break
+            if name and "§" not in part and name not in SECTIONS:
+                if name[0].islower() and not cue.groupdict().get("of", "all but"):
+                    break                         # "sectors differ"
+                out.append(name)
+    # "sectors Α and Ε" in Greek letters and nothing else: the ordinary question about the sector (``scope``)
+    return [] if "§" not in text and all(len(n) < 3 for n in out) else list(dict.fromkeys(out))
 
 
 def with_reply(question: str, reply: str) -> tuple[list[str], list[str]] | None:
     """(the sectors, the parts that name no sector) of the user's answer to "which sector?", when the question is about annual real
     investment and the answer names several sectors, all of them, or something that cannot be read beside one that can. None for one
     sector, which the conversation keeps by itself (core/conversation.py), and for other questions."""
-    from .sector_request import parse_constraints
+    from .sector_request import expand_all, parse_constraints
     from .sector_resolver import _LABELS, _label_key, resolve_sector
-    from .session import resolve_country
     hit = resolve_sector(reply)
     if read(question) is None or (hit and (hit["kind"] in ("verbatim", "letter") or _label_key(reply) == _LABELS[hit["section"]])):
         return None
     text = "κλάδοι: " + re.sub(r"^\s*[IA]\s+(?!and\b|or\b)(?=[a-z])", "", reply)      # "A hotel", "I mean construction"
     found = _mentions(text)
-    listed = named(text) or list(dict.fromkeys(m["code"] for m in found if m["role"] in _WANTED))
-    if _ALL_REPLY.match(reply.strip()) or (scope(reply) == "many" and not listed and not parse_constraints(text)["unsupported"]):
-        return every(text), []
-    for m in reversed(found):                     # what has been read, so that only the rest of the answer is looked at
-        text = f"{text[:m['start']]} § {text[m['end']:]}"
-    unread = []
-    for part in (p.strip(" .!«»\"'()") for p in _AND.split(text.removeprefix("κλάδοι:"))):
+    out, unknown, all_but = _ruled_out(found), [], bool(_ALL_BUT.search(text))
+    listed = named(text) or ([] if all_but else list(dict.fromkeys(m["code"] for m in found if m["role"] in _WANTED)))
+    for part in _AND.split(_without_sectors(text).removeprefix("κλάδοι:")):
+        name = _LEAD.sub("", part.strip(" .!«»\"'()")).strip(" .!«»\"'()")
         bad = parse_constraints(f"κλάδοι: {part}")["unsupported"]
-        hit = resolve_sector(part)
+        hit = resolve_sector(name) if "§" not in part else None
         if bad or "§" in part:
-            unread += bad
+            unknown += bad
         elif hit:
-            listed += [hit["sector"]] if hit["sector"] not in listed else []
-        elif not _ASIDE.match(part) and len(part.split()) <= 3 and not resolve_country(part) and not any(rx.search(part) for _, rx in _LABOUR):
-            unread.append(part)
-    return (listed, unread) if len(listed) > 1 or (listed and (unread or _ruled_out(found))) else None
+            (out if all_but else listed).append(hit["sector"])
+        elif len(name.split()) <= 3 and not _names_no_sector(name):
+            unknown.append(name)
+    listed = list(dict.fromkeys(listed))
+    if unknown:
+        return (listed or out, unknown) if listed or all_but else None
+    if not listed and (any(_ALL_REPLY.match(p.strip()) for p in _AND.split(reply)) or all_but or scope(reply) == "many"):
+        return expand_all(out), []
+    return (listed, []) if len(listed) > 1 or (listed and out) else None
 
 
-def reply_clarification(codes: list[str], unread: list[str], el: bool) -> str:
-    """The question again, when a part of the answer names no sector: nothing is left out and nothing is put in its place."""
-    bad, good = ", ".join(f"«{u}»" if el else f"“{u}”" for u in unread), ", ".join(codes)
-    return (f"Δεν αντιστοιχίζεται σε υποστηριζόμενο κλάδο: {bad}. Αναγνώρισα: {good}. Δεν θα τρέξω την ανάλυση με λιγότερους κλάδους ή με άλλον στη θέση του. "
-            "Γράψε ξανά όλους τους κλάδους που θέλεις, με λέξη κλάδου ή με κωδικό." if el else
-            f"I could not match {bad} to a supported sector. I did recognise: {good}. I will not run the analysis with fewer sectors or with another one in its place. "
-            "Please name again all the sectors you want, by an industry word or by code.")
+def unread_clarification(codes: list[str], unknown: list[str], el: bool, reply: bool = True) -> str:
+    """The question back, when an item of a list names no sector: nothing is left out and nothing is put in its place."""
+    bad, good = ", ".join(f"«{u}»" if el else f"“{u}”" for u in unknown), ", ".join(codes)
+    return (f"Δεν αντιστοιχίζεται σε υποστηριζόμενο κλάδο: {bad}. " + (f"Αναγνώρισα: {good}. " if codes else "") + "Δεν θα τρέξω την ανάλυση με άλλους κλάδους από αυτούς που ζητάς. "
+            + ("Γράψε ξανά όλους τους κλάδους που θέλεις" if reply else "Στείλε ξανά την ερώτηση με όλους τους κλάδους που θέλεις") + ", με λέξη κλάδου ή με κωδικό." if el else
+            f"I could not match {bad} to a supported sector. " + (f"I did recognise: {good}. " if codes else "") + "I will not run the analysis on other sectors than those you ask for. "
+            + ("Please name again all the sectors you want" if reply else "Please send the question again with all the sectors you want") + ", by an industry word or by code.")
 
 
 def unseen(question: str, analysed: list[str]) -> list[str] | None:
@@ -504,7 +566,7 @@ def text(va: dict[str, Any], el: bool) -> str:
     from .greek_text import sector_name
     rows = [r for r in va["analyses"] if "error" not in r]
     many, secs = several(va), va["completed_sectors"]
-    paired = any(r["measure"] is not None for r in rows)
+    paired, growth = any(r["measure"] is not None for r in rows), any(r["measure"] is None for r in rows)
     code = va["investment"]
     asset = "" if code == "Iq_GFCF" else f" {'σε' if el else 'in'} {_ASSETS[code][1][0 if el else 1]}" if code in _ASSETS else f" ({code})"
     # in the order of the pairs, so that the sectors of one pair stand together
@@ -520,7 +582,8 @@ def text(va: dict[str, Any], el: bool) -> str:
         if many and paired:
             L.append("Οι σειρές είναι παρατηρούμενα στοιχεία. Συσχετίσεις και ελαστικότητες είναι διερευνητικές εκτιμήσεις.")
         L.append("Δεν δίνονται κοινή ευρωπαϊκή τάση και σύγκριση επιπέδων ανάμεσα σε χώρες, γιατί οι επενδύσεις είναι σε εθνικό νόμισμα. Ο ρυθμός συγκρίνει μόνο το πρώτο και το τελευταίο έτος." if not paired else
-                 f"Δεν δίνονται συσχέτιση επιπέδων{', έλεγχος Granger και κοινή ευρωπαϊκή τάση' if many else ' και έλεγχος Granger'}, γιατί οι επενδύσεις είναι σε εθνικό νόμισμα. Τα μεγέθη περιγράφουν κοινή κίνηση, όχι αιτία, υποκατάσταση ή αυτοματοποίηση.")
+                 f"Δεν δίνονται συσχέτιση επιπέδων{', έλεγχος Granger και κοινή ευρωπαϊκή τάση' if many else ' και έλεγχος Granger'}, γιατί οι επενδύσεις είναι σε εθνικό νόμισμα. Τα μεγέθη περιγράφουν κοινή κίνηση, όχι αιτία, υποκατάσταση ή αυτοματοποίηση."
+                 + (" Ο ρυθμός ανά χώρα συγκρίνει μόνο το πρώτο και το τελευταίο έτος." if growth else ""))
     else:
         L = [f"Annual real investment{asset} in " + (f"{len(secs)} sectors" if len(secs) > 1 else f"sector {nace.describe(secs[0])}")
              + ", EU KLEMS. It is the flow of each year in volume, not the capital stock.", *lines]
@@ -532,15 +595,17 @@ def text(va: dict[str, Any], el: bool) -> str:
             L.append("The series are observed data. Correlations and elasticities are exploratory estimates.")
         L.append("A common European trend and a comparison of levels between countries are not given, because investment is in national currency. The rate compares only the first and the last year." if not paired else
                  f"The correlation of levels{', the Granger test and a common European trend' if many else ' and the Granger test'} are not given, because investment is in national currency. "
-                 "These figures describe co-movement, not a cause, substitution or automation.")
+                 "These figures describe co-movement, not a cause, substitution or automation."
+                 + (" The rate by country compares only the first and the last year." if growth else ""))
     return "\n".join(L)
 
 
 def table(va: dict[str, Any], el: bool) -> Any:
-    """One row for each cell; for investment alone in one sector, one row for each country."""
+    """One row for each pair, or, for investment alone, one for each sector, and with one sector one for each country."""
     import pandas as pd
     from .resilience_all import sector_name
     rows, many = [r for r in va["analyses"] if "error" not in r], several(va)
+    rows = [r for r in rows if r["measure"] is not None] or rows       # the growth of countries beside a pair is in the text
     if rows[0]["measure"] is None:
         if not many:
             rates = {**rows[0]["cagr_bottom5"], **rows[0]["cagr_top5"]}
