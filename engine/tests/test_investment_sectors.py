@@ -388,6 +388,23 @@ def test_growth_by_country_is_given_and_is_no_unmet_request(flow):
     assert codes(b) == {} and outcome(b) == ("complete", "sound") and consistent(b) and len(bullets(b)) == 4
 
 
+AFTER_EN = ["in constant prices", "over time", "and a short comment", "and policy advice", "and productivity", "in plain language", "and the strongest correlation", "first and last year", "and nothing else", "and no forecast"]
+AFTER_EL = ["σε σταθερές τιμές", "διαχρονικά", "και σύντομη περίληψη", "και τις βασικές διαφορές τους", "και το απόθεμα κεφαλαίου", "μόνο παρατηρούμενα στοιχεία", "και όχι πρόβλεψη", "με πίνακα", "πριν και μετά την κρίση"]
+
+
+@pytest.mark.parametrize("lists,after", [(("Real investment in sectors F and M", "Real investment in the sectors construction and tourism", "Real investment in all sectors except F", "Real investment in all sectors"), AFTER_EN),
+                                         (("Πραγματικές επενδύσεις στους κλάδους F και M", "Πραγματικές επενδύσεις σε όλους τους κλάδους", "Πραγματικές επενδύσεις σε όλους τους κλάδους εκτός από τις κατασκευές"), AFTER_EL)], ids=("en", "el"))
+def test_what_follows_a_list_of_sectors_does_not_stop_the_analysis(lists, after):
+    for start in lists:
+        for q in (f"{start}{joint}{rest}" for rest in after for joint in (", ", " ")):
+            assert INV.unread(q) == [] and INV.requested(q) == INV.requested(start) != [], q
+
+
+@pytest.mark.parametrize("q", ["Investment in machinery and in buildings with employment in sector F", "Επενδύσεις σε λογισμικό και σε μηχανήματα και απασχόληση στον κλάδο F"])
+def test_plain_investment_is_not_read_as_real_investment(q):
+    assert INV.read(q) is None
+
+
 @pytest.mark.parametrize("q,item", [
     ("Σε ποιους κλάδους αυξήθηκαν οι πραγματικές επενδύσεις ενώ μειώθηκε η απασχόληση;", "sector_growth_of_investment"), ("In which sectors did real investment rise while employment fell?", "sector_growth_of_investment"),
     ("Κάνε έλεγχο Granger για τις πραγματικές επενδύσεις και την απασχόληση στους κλάδους F και M.", "granger_test_of_investment"),
@@ -517,6 +534,9 @@ def test_a_code_that_is_not_valid_is_asked_about_and_not_left_out(flow, q):
     ("Analyze annual real investment in sectors Atlantis.", "“Atlantis”", ""), ("Real investment and employment in the sectors construction and gardening", "“gardening”", "I did recognise: F."),
     ("Πραγματικές επενδύσεις στους κλάδους κηπουρικής και φωτογραφίας", "«κηπουρικής», «φωτογραφίας»", ""), ("Real investment in all sectors except construction and gardening", "“gardening”", "I did recognise: F."),
     ("Real investment in sectors F and garden maintenance services", "“garden maintenance services”", "I did recognise: F."),
+    ("Real investment in sectors F, garden maintenance services and M", "“garden maintenance services”", "I did recognise: F, M."),
+    ("Πραγματικές επενδύσεις στους κλάδους κατασκευών, φύλαξης μικρών παιδιών και τουρισμού", "«φύλαξης μικρών παιδιών»", "Αναγνώρισα: F, I."),
+    ("Πραγματικές επενδύσεις σε όλους τους κλάδους εκτός από κηπουρική", "«κηπουρική»", ""),
     ("Ανθεκτικότητα και πραγματικές επενδύσεις με απασχόληση στους κλάδους F, M και Ατλαντίδας", "«Ατλαντίδας»", "Αναγνώρισα: F, M.")])
 def test_a_listed_name_that_is_no_sector_is_asked_about_and_does_not_become_all(flow, q, unknown, known):
     b = flow.ask(q)

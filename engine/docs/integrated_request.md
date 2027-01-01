@@ -111,8 +111,10 @@ construction and manufacturing" leaves out both. "Sector F and all the others" i
 tourism sectors") is that one sector. Every item of a reply to "which sector?", and of a list that
 follows "sectors" or "all except", has to be a sector. If one is not ("the sectors construction and gardening"), nothing runs: the answer names
 it and asks for all of them again. The sectors of a "change" and those of the API's own fields replace the ones in the question, and every
-workflow that the question names still runs. Limit: elsewhere in a question ("in construction and gardening") a word that is no known name cannot
-be told from the rest of the sentence. The answer always lists the sectors it analysed.
+workflow that the question names still runs. What merely follows a list ("in
+constant prices", "and a short comment") is no reason to ask: a known sector after it, a capital letter, the form of the word or its place
+right after "sectors" has to show that a name is meant. Limit: elsewhere in a question ("in construction and gardening") a word that is no
+known name cannot be told from the rest of the sentence. The answer always lists the sectors it analysed.
 
 In the API, `sectors` and `all_sectors` with `sector_scope` choose the sectors, as they do for the other workflows. The body has one more
 field, `investment_flows`, with the sectors asked for, completed and failed, and every cell. It is present only when this analysis ran.

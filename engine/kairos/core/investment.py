@@ -92,9 +92,10 @@ def read(question: str) -> dict[str, Any] | None:
     from .workflow_plan import asks, names_real_investment
     q = asks(question)
     code = _code(q)                               # "Iq_GFCF and EMP in sectors F and M"
-    two = len([c for c in _literal(q) if c.startswith("Iq_")]) > 1 or bool(_TWO_ASSETS.search(q))
-    if not names_real_investment(question) and not code and not two:
+    codes = [c for c in _literal(q) if c.startswith("Iq_")]
+    if not names_real_investment(question) and not codes:
         return None
+    two = len(codes) > 1 or _TWO_ASSETS.search(q)
     labour = [v for v, rx in _LABOUR if rx.search(q)]
     asset = code or next((c for c, (rx, _) in _ASSETS.items() if rx.search(q)), None)
     by_code = [c for c in _literal(q) if c in OUTPUTS]
@@ -250,7 +251,7 @@ def _mentions(question: str) -> list[dict[str, Any]]:
         else:
             out.append(m)
     for m in out:
-        m["role"] = "excluded" if _EXCEPTION.search(text[:m["start"]]) else role_at(text, m["start"], m["end"])
+        m["role"] = "excluded" if _EXCEPTION.search(text[:m["start"]]) or _ALL_BUT_THIS.search(text[:m["start"]]) else role_at(text, m["start"], m["end"])
     for a, b in list(zip(out, out[1:], strict=False)):
         if not (a["word"] or b["word"]) and {a["code"], b["code"]} <= set(SECTIONS) and ranged(a, b):
             between = [{**a, "code": s} for s in SECTIONS if a["code"] < s < b["code"]]
@@ -365,15 +366,21 @@ _ASIDE = re.compile(r"^(?:please|thanks?(?:\s+you)?|ok|yes|both|etc|(?:σε\s+)?
 _LEAD = re.compile(rf"^(?:(?:{_PLACE}|of|for|για|the|an?|τ\w{{1,3}}|η|οι|ο|my|our|only|just|μόνο|maybe|perhaps|ίσως|all|every|each|όλ\w+|κάθε|except|but|excluding|other|than|εκτός|από|πλην|not|όχι|{_KIND})"
                    r"(?!\w)[\s:«\"'“(]*)+", re.I)
 _ALL_BUT = re.compile(r"\b(?:all|every|each|όλ(?:οι|ους|α|ων)|κάθε)\b[^.;!?\n]{0,25}?\b(?:except(?:\s+for)?|but|excluding|other\s+than|εκτός(?:\s+από)?|πλην)(?!\w)", re.I)
+_ALL_BUT_THIS = re.compile(_ALL_BUT.pattern + r"\s+(?:(?:for|the|sectors?|κλάδ\w+|τ\w{1,3})\s+)*$", re.I)      # "all except F, and a summary" is no "besides F, also"
 # "in the sectors X and Y", and what may follow these words without being the name of one
 _LIST_OF = re.compile(r"(?P<of>\b(?:in|for|of|across|between|compare|σε|στους|τους|των|για)\s+(?:all\s+)?(?:όλους\s+τους\s+)?(?:the\s+)?)?\b(?:κλάδ(?:οι|ους|ων)|τομείς|sectors)\b\s*:?", re.I)
 _GOES_ON = re.compile(r"^(?:που|όπου|ως|κατά|μετά|πριν|ώστε|ε?άν|αν|όταν|ενώ|αλλά|επειδή|δηλαδή|τι|πώς|πόσ\w+|ποι\w+|γιατί|πού|βάσει|σύμφωνα|έπειτα|ύστερα|με|ανά|μεταξύ|χωρίς|μαζί|επίσης|ξεχωριστά|χωριστά|συνολικά|αναλυτικά|γενικά|είναι|ήταν|έχ\w+|υπάρχ\w+|μην?|δεν|"
-                      r"where|that|which|with|after|before|during|since|while|if|when|on|by|from|between|as|is|are|were|was|did|do|have|has|had|without|separately|individually|overall|together|also|only|not|to|"
+                      r"over|through\w*|where|that|which|with|after|before|during|since|while|if|when|on|by|from|between|as|is|are|were|was|did|do|have|has|had|without|separately|individually|overall|together|also|only|not|to|"
                       r"those|ones|their|its|differ\w+|similar\w+|relation\w*|όσ\w+|αυτ\w+|διαφορ\w+|ομοιότητ\w+|σχέσ\w+|how|what|why|who|whether|then|because|so|using|including|based|according|namely|χρησιμοποι\w+|συμπεριλαμβ\w+|"
                       r"real|annual|average|growth|rates?|data|periods?|tables?|charts?|results?|summar\w+|interpret\w*|πραγματικ\w+|ετήσι\w+|μέσ\w+|ρυθμ\w+|ανάπτυξ\w+|στοιχεί\w+|δείκτ\w+|"
                       r"περίοδ\w+|διάστημ\w+|πίνακ\w+|γραφήμ\w+|γράφημ\w*|διάγραμμ\w*|διαγράμμ\w+|αποτελέσμ\w+|σύνοψ\w+|ερμηνε\w+|"
                       r"especially|particularly|mainly|above|ιδίως|ιδιαίτερα|ειδικά|κυρίως|"
                       r"(?:ανάλυσ|σύγκριν|συγκρίν|δείξ|δώσ|υπολόγισ|εξήγησ|πες|γράψ|εκτίμησ|τρέξ|κατάταξ|παρουσίασ|σχολίασ|ανάφερ|compar|show|analy[sz]|comput|calculat|giv|explain|run|tell|report|describ|list|rank)\w*)(?!\w)", re.I)
+
+
+# a word that looks like the name of a trade: "Atlantis", "X99", "garden maintenance services", and in Greek the genitive after "κλάδους"
+_A_NAME = re.compile(r"^(?:[A-ZΑ-ΩΆ-Ώ][a-zα-ωά-ώ]|\w*\d|[A-ZΑ-Ω]\w?(?!\w)|\w+-\w+$)|^[α-ωά-ώ]+(?:ης|ής|ου|ού|ων|ών|ας|άς)(?!\w)|"
+                     r"(?<!th)(?:ing|services?|industry|industries|activities|production|trade|works|repair|maintenance|care|crafts?)$")
 
 
 def _names_no_sector(name: str) -> bool:
@@ -396,22 +403,26 @@ def _without_sectors(text: str) -> str:
 
 def unread(question: str) -> list[str]:
     """What a question lists as a sector, after "sectors" or "all except", and is none that the application knows. It is asked about:
-    the analysis does not run with fewer sectors, and "sectors X" does not become all of them. Elsewhere in a sentence a word that is no
-    known name cannot be told from the rest."""
+    the analysis does not run with fewer sectors, and "sectors X" does not become all of them. Words that merely follow a list ("in
+    constant prices", "and a short comment") are no reason to ask, so something has to show that a name is meant: a sector that comes
+    after it in the same list, a capital letter, the form of the word, or its place right after "in sectors"."""
     from .nace import SECTIONS
     text, out = _without_sectors(question), []
     for cue in (*_LIST_OF.finditer(text), *_ALL_BUT.finditer(text)):
-        clause, start = re.split(r"[.;!?\n]", text[cue.end():])[0], 0
-        for m in (*_AND.finditer(clause), None):
-            part, after_comma = clause[start:m.start() if m else None].strip(" «»\"'“”()"), start and clause[start - 1] == ","
-            start = m.end() if m else start
+        items: list[tuple[str, str]] = []
+        for part in _AND.split(re.split(r"[.;!?\n]", text[cue.end():])[0]):
+            part = part.strip(" «»\"'“”()")
             name = _LEAD.sub("", part).strip(" «»\"'“”()")
-            # a comma may also end the list, so a longer item counts as a name only after "and"
-            if _GOES_ON.match(part) or _GOES_ON.match(name) or len(name.split()) > (2 if after_comma else 4) or (name and "§" not in part and _names_no_sector(name)):
+            if _GOES_ON.match(part) or _GOES_ON.match(name) or len(name.split()) > 4 or (name and "§" not in part and _names_no_sector(name)):
                 break
-            if name and "§" not in part and name not in SECTIONS:
-                if name[0].islower() and not cue.groupdict().get("of", "all but"):
-                    break                         # "sectors differ"
+            items.append((part, name))
+        last = max((k for k, (_, name) in enumerate(items) if name == "§"), default=-1)
+        in_sectors = bool(cue.groupdict().get("of")) and not re.search(r"\b(?:all|όλους)\b", cue.group(), re.I)
+        for k, (part, name) in enumerate(items):
+            if not name or "§" in part or name in SECTIONS:
+                continue
+            first = k == 0 and last < 0 and ("of" not in cue.groupdict() or (in_sectors and name.isascii() and not re.match(rf"{_PLACE}\b", part, re.I)))
+            if k < last or _A_NAME.search(name) or first:
                 out.append(name)
     # "sectors Α and Ε" in Greek letters and nothing else: the ordinary question about the sector (``scope``)
     return [] if "§" not in text and all(len(n) < 3 for n in out) else list(dict.fromkeys(out))
